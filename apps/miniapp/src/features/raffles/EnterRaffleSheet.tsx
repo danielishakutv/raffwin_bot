@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { errorMessage, isApiError } from '@/api/errors'
 import { AnimatedNumber } from '@/components/ui/AnimatedNumber'
+import { BalanceAmount, BalanceToggle } from '@/components/ui/Balance'
 import { BouncyButton } from '@/components/ui/BouncyButton'
 import { Stepper } from '@/components/ui/Field'
 import { RaffsCoin } from '@/components/ui/RaffsCoin'
@@ -206,10 +207,13 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
                   <AnimatedNumber value={result.entries} countUpOnMount={false} className="text-[26px] font-extrabold" />
                 </div>
                 <div className="rounded-card bg-white/5 p-4">
-                  <p className="text-[12px] font-semibold text-mist">My balance</p>
+                  <p className="flex items-center gap-1 text-[12px] font-semibold text-mist">
+                    My balance
+                    <BalanceToggle size={14} className="-my-2 h-7 w-7 text-mist" />
+                  </p>
                   <p className="flex items-center gap-1.5 text-[26px] font-extrabold">
                     <RaffsCoin size={18} />
-                    <AnimatedNumber value={balance} countUpOnMount={false} />
+                    <BalanceAmount value={balance} countUpOnMount={false} />
                   </p>
                 </div>
               </div>

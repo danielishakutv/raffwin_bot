@@ -7,6 +7,7 @@ import {
   accountResponse,
   creditResponse,
   flagResponse,
+  rateResponse,
   RELAY_REFUSALS,
   signRelay,
   type AccountRequest,
@@ -14,6 +15,7 @@ import {
   type CreditRequest,
   type CreditResponse,
   type FlagRequest,
+  type RateResponse,
   type RelayOperation,
   type RelayRefusal,
 } from '@raffwin/relay'
@@ -30,6 +32,8 @@ export interface MainApi {
   account(req: AccountRequest): Promise<RelayResult<AccountResponse>>
   credit(req: CreditRequest): Promise<RelayResult<CreditResponse>>
   flag(req: FlagRequest): Promise<RelayResult<{ recorded: boolean }>>
+  /** This hour's rate and the sales options, with no account (the front page) */
+  rate(): Promise<RelayResult<RateResponse>>
 }
 
 export function createMainApi(config: { MAIN_API_URL: string; RELAY_PATH: string; RELAY_SECRET: string }, now: () => number = Date.now): MainApi {
@@ -61,5 +65,6 @@ export function createMainApi(config: { MAIN_API_URL: string; RELAY_PATH: string
     account: (req) => send('account', req, accountResponse),
     credit: (req) => send('credit', req, creditResponse),
     flag: (req) => send('flag', req, flagResponse),
+    rate: () => send('rate', {}, rateResponse),
   }
 }

@@ -8,6 +8,7 @@ import { Orbs } from '@/components/ui/Orbs'
 import { StagingBadge } from '@/components/ui/StagingBadge'
 import { Toaster } from '@/components/ui/Toast'
 import { useLiveSync } from '@/hooks/useLiveSync'
+import { useRateLifecycle } from '@/hooks/useRateLifecycle'
 import { env } from '@/services/env'
 import { installAudioUnlock } from '@/services/sound'
 import { initTelegram, isInsideTelegram } from '@/services/telegram'
@@ -31,10 +32,13 @@ function AdminTicket() {
 // Desktop admin (#/admin in a normal browser): its own sign-in, no player boot, no gate
 const BrowserAdmin = lazy(() => import('@/features/admin/BrowserAdmin').then((m) => ({ default: m.BrowserAdmin })))
 
-/** Mounted inside the gate so the rate loop only runs for real sessions. */
+/** Mounted inside the gate so these loops only run for real sessions. */
 function RateLifecycle() {
   // Counts, balance and raffle states stay current without a refresh
   useLiveSync()
+  // The hourly Raff rate (Home and Wallet); GET /v1/rate needs a signed-in player
+  const signedIn = useAppStore((s) => s.booted && s.profile !== null)
+  useRateLifecycle(signedIn)
   return null
 }
 

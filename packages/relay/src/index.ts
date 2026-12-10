@@ -26,7 +26,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
 
-export const RELAY_OPERATIONS = ['account', 'credit', 'flag'] as const
+export const RELAY_OPERATIONS = ['account', 'credit', 'flag', 'rate'] as const
 export type RelayOperation = (typeof RELAY_OPERATIONS)[number]
 
 export const TIMESTAMP_HEADER = 'x-relay-timestamp'
@@ -110,6 +110,12 @@ export const relaySales = z.object({
   maxNaira: z.number().int().positive(),
 })
 export type RelaySales = z.infer<typeof relaySales>
+
+/** This hour's rate and what is on sale, with no account: the sales site's front page shows it to everyone */
+export const rateRequest = z.object({}).strict()
+export type RateRequest = z.infer<typeof rateRequest>
+export const rateResponse = z.object({ rate: relayRate, sales: relaySales })
+export type RateResponse = z.infer<typeof rateResponse>
 
 export const accountResponse = z.discriminatedUnion('exists', [
   z.object({ exists: z.literal(false), rate: relayRate, sales: relaySales }),

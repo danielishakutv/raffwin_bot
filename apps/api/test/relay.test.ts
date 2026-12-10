@@ -85,6 +85,19 @@ describe('relay signatures', () => {
     expect((await http.post(`/internal/${PATH}/delete`).set(signRelay(SECRET, 'account', raw)).send(raw)).status).toBe(404)
   })
 
+  it('gives this hour\'s rate and the sales options with no account, signed only', async () => {
+    const res = await relay('rate', {})
+    expect(res.status, JSON.stringify(res.body)).toBe(200)
+    expect(res.body).toMatchObject({ rate: { nairaPerRaffKobo: expect.any(Number), baseNairaPerRaffKobo: 1000 }, sales: { minNaira: 500, maxNaira: 500_000 } })
+    expect(Object.keys(res.body).sort()).toEqual(['rate', 'sales'])
+    // The same quote as an account lookup in the same hour
+    expect(res.body.rate.id).toBe((await account(telegramId())).rate.id)
+    // Nothing but an empty body, and never unsigned
+    expect((await relay('rate', { telegramId: 1 })).status).toBe(400)
+    const raw = '{}'
+    expect((await http.post(`/internal/${PATH}/rate`).set('content-type', 'application/json').send(raw)).status).toBe(401)
+  })
+
   it('reports a player, their balance and the sales options', async () => {
     const m = await open(http)
     const body = await account(m.telegramId)

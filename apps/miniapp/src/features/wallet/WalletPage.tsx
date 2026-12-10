@@ -3,10 +3,11 @@ import { ArrowUpRight, ChevronRight, Send } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { staggerContainer, popIn } from '@/components/motion'
-import { AnimatedNumber } from '@/components/ui/AnimatedNumber'
+import { BalanceAmount, BalanceToggle } from '@/components/ui/Balance'
 import { BouncyButton } from '@/components/ui/BouncyButton'
 import { cn } from '@/components/ui/cn'
 import { RaffsCoin } from '@/components/ui/RaffsCoin'
+import { RateChip } from '@/components/ui/RateChip'
 import { toast } from '@/components/ui/toastStore'
 import { formatInt, formatRelative } from '@/services/format'
 import { sound } from '@/services/sound'
@@ -17,8 +18,8 @@ import { RedeemCode } from './RedeemCode'
 
 /**
  * My Raffs: the balance, a voucher code to redeem, Send Raffs, and recent
- * activity. Raffs are not sold in the app (19 Oct): no prices, packages or
- * payment links here, by design.
+ * activity, with this hour's rate (information only). Raffs are not sold in
+ * the app (19 Oct): no packages or payment links here, by design.
  */
 export function WalletPage() {
   const balance = useAppStore((s) => s.balance)
@@ -45,17 +46,21 @@ export function WalletPage() {
 
       <motion.section variants={popIn} className="surface flex flex-col gap-4 rounded-card p-4">
         <div className="flex items-center justify-between">
-          <div>
-            <p className="text-[13px] font-semibold text-mist">My Raffs</p>
+          <div className="min-w-0">
+            <p className="flex items-center gap-1 text-[13px] font-semibold text-mist">
+              My Raffs
+              <BalanceToggle size={16} className="-my-2 h-8 w-8 text-mist" />
+            </p>
             <p className="mt-1 flex items-center gap-2 text-[32px] font-extrabold leading-none">
               <RaffsCoin size={24} />
-              <AnimatedNumber value={balance} />
+              <BalanceAmount value={balance} />
             </p>
           </div>
           <Link to="/profile/history" onClick={() => sound.play('click')} className="flex items-center gap-1 text-[13px] font-semibold text-mist">
             History <ChevronRight size={16} />
           </Link>
         </div>
+        <RateChip className="self-start" />
         {canSend && (
           <BouncyButton variant="secondary" block icon={<Send size={18} />} onClick={() => setSendOpen(true)}>
             Send Raffs to a friend

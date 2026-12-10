@@ -3,7 +3,7 @@ import { CheckCircle2, RotateCcw, Send, UserRound } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import * as api from '@/api'
 import { errorMessage, isApiError } from '@/api/errors'
-import { AnimatedNumber } from '@/components/ui/AnimatedNumber'
+import { BalanceAmount, BalanceToggle } from '@/components/ui/Balance'
 import { Avatar } from '@/components/ui/Avatar'
 import { BouncyButton } from '@/components/ui/BouncyButton'
 import { cn } from '@/components/ui/cn'
@@ -334,10 +334,13 @@ export function SendRaffsSheet({ open, onClose }: { open: boolean; onClose: () =
                 @{sent.to.username} now has your {formatInt(sent.raffs)} {raffsWord(sent.raffs)}. The bot lets them know in Telegram.
               </p>
               <div className="w-full rounded-card bg-white/5 p-4">
-                <p className="text-[12px] font-semibold text-mist">My balance</p>
+                <p className="flex items-center justify-center gap-1 text-[12px] font-semibold text-mist">
+                  My balance
+                  <BalanceToggle size={14} className="-my-2 h-7 w-7 text-mist" />
+                </p>
                 <p className="flex items-center justify-center gap-1.5 text-[26px] font-extrabold">
                   <RaffsCoin size={18} />
-                  <AnimatedNumber value={balance} countUpOnMount={false} />
+                  <BalanceAmount value={balance} countUpOnMount={false} />
                 </p>
               </div>
               <BouncyButton size="lg" block sfx="click" onClick={onClose}>

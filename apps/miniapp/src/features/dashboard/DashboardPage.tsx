@@ -4,12 +4,14 @@ import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { staggerContainer, popIn } from '@/components/motion'
 import { AnimatedNumber } from '@/components/ui/AnimatedNumber'
+import { BalanceAmount, BalanceToggle } from '@/components/ui/Balance'
 import { Avatar } from '@/components/ui/Avatar'
 import { BouncyButton } from '@/components/ui/BouncyButton'
 import { cn } from '@/components/ui/cn'
 import { Countdown } from '@/components/ui/Countdown'
 import { PrizeVisual } from '@/components/ui/PrizeVisual'
 import { RaffsCoin } from '@/components/ui/RaffsCoin'
+import { RateChip } from '@/components/ui/RateChip'
 import { Sparkline } from '@/components/ui/Sparkline'
 import { useNow } from '@/hooks/useNow'
 import { getRaffleStatus, isEnterable, isUrgent } from '@/data/raffleStatus'
@@ -109,14 +111,16 @@ export function DashboardPage() {
         <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full bg-white/15 blur-2xl" />
         <div className="pointer-events-none absolute -bottom-12 left-10 h-36 w-36 rounded-full bg-sun/25 blur-2xl" />
         <div className="relative flex items-start justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <p className="text-[13px] font-semibold text-white/80">My Raffs</p>
             <div className="mt-1 flex items-center gap-2">
               <RaffsCoin size={30} />
-              <AnimatedNumber value={balance} className="text-[40px] font-extrabold leading-none text-white" />
+              <BalanceAmount value={balance} className="text-[40px] font-extrabold leading-none text-white" />
             </div>
           </div>
+          <BalanceToggle className="-mr-1 -mt-1 bg-white/15 text-white" />
         </div>
+        <RateChip tone="brand" className="relative mt-3" />
         <div className="relative mt-5 flex flex-col gap-2 min-[380px]:flex-row">
           <BouncyButton variant="sun" size="md" icon={<Wallet size={18} />} onClick={() => navigate('/wallet')} className="flex-1">
             My wallet

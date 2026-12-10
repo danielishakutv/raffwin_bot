@@ -27,6 +27,16 @@ export interface Me {
   rate: { nairaPerRaff: number; validUntil: string } | null
 }
 
+/** This hour's rate and what is on sale: public, no sign-in (the front page) */
+export interface PublicRate {
+  nairaPerRaff: number
+  /** When this rate ends and the next one starts (ISO) */
+  validUntil: string
+  packages: Pack[]
+  minNaira: number
+  maxNaira: number
+}
+
 export interface Purchase {
   reference: string
   naira: number
@@ -69,6 +79,7 @@ export const api = {
   login: (widget: Record<string, unknown>) => call<{ buyer: Buyer }>('POST', '/auth/telegram', widget),
   logout: () => call<{ ok: true }>('POST', '/auth/logout', {}),
   me: () => call<Me>('GET', '/me'),
+  rate: () => call<PublicRate>('GET', '/rate'),
   saveDetails: (phone: string, email: string) => call<{ buyer: Buyer }>('PUT', '/me/details', { phone, email }),
   checkout: (choice: { packageIndex: number } | { naira: number }) =>
     call<{ reference: string; authorizationUrl: string; naira: number; raffs: number; bonusRaffs: number; expiresAt: string }>('POST', '/checkout', choice),
@@ -78,3 +89,9 @@ export const api = {
 
 export const naira = (n: number) => `₦${n.toLocaleString('en-NG', { maximumFractionDigits: 2 })}`
 export const int = (n: number) => n.toLocaleString('en-NG')
+
+/** Raffs for a naira amount at a rate, as the backend works them out: whole Raffs, bonus rounded down */
+export function raffsFor(amountNaira: number, nairaPerRaff: number, bonusPercent = 0): { base: number; bonus: number } {
+  const base = Math.floor((amountNaira * 100) / Math.round(nairaPerRaff * 100))
+  return { base, bonus: Math.floor((base * bonusPercent) / 100) }
+}

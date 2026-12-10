@@ -24,6 +24,7 @@ import {
   MAX_BONUS_PERCENT,
   raffsForNaira,
   type AccountResponse,
+  type RateResponse,
   type CreditRequest,
   type CreditResponse,
   type FlagKind,
@@ -46,11 +47,16 @@ export const QUOTE_MAX_AGE_MS = 4 * 3_600_000
 /** A payment time this far ahead of our clock is refused */
 const PAID_AHEAD_MS = 5 * 60_000
 
-export async function accountFor(ctx: AppContext, telegramId: number): Promise<AccountResponse> {
+/** This hour's rate and the admin's sales options (relay 'rate', and part of 'account'). */
+export async function rateAndSales(ctx: AppContext): Promise<RateResponse> {
   const quote = await currentQuote(ctx.db, ctx.now())
   const base = quote.baseNairaPerRaffKobo ?? (await getSetting(ctx.db, 'rate.base_naira_per_raff_kobo'))
   const rate = { id: quote.id, nairaPerRaffKobo: quote.nairaPerRaffKobo, baseNairaPerRaffKobo: base, validUntil: quote.expiresAt.toISOString() }
-  const sales = await salesSettings(ctx.db)
+  return { rate, sales: await salesSettings(ctx.db) }
+}
+
+export async function accountFor(ctx: AppContext, telegramId: number): Promise<AccountResponse> {
+  const { rate, sales } = await rateAndSales(ctx)
   const [user] = await ctx.db.select({ status: users.status, balance: users.balanceCache }).from(users).where(eq(users.telegramId, telegramId))
   if (!user) return { exists: false, rate, sales }
   return { exists: true, status: user.status === 'active' ? 'active' : 'suspended', balance: user.balance, rate, sales }

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { AdminSettings } from '@raffwin/shared/admin-types'
 import { adminCall } from '../adminSession'
 import { useAction, useLoad } from '../hooks'
-import { Button, Card, Err, Field, Loading, Notice, TabHeading, TextInput } from '../ui'
+import { Button, Card, Err, Field, Loading, Notice, PasswordInput, TabHeading, TextInput } from '../ui'
 import { DataReset } from './DataReset'
 import { RateAndSales } from './RateAndSales'
 import { MyDevices, TeamRisk } from './TeamSecurity'
@@ -121,7 +121,7 @@ function MyPassword() {
             error={k === 'again' && mismatch ? 'The two new passwords differ.' : null}
             aside={k === 'next' && form.next ? `${form.next.length}/12+` : undefined}
           >
-            <TextInput type="password" autoComplete={k === 'current' ? 'current-password' : 'new-password'} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
+            <PasswordInput autoComplete={k === 'current' ? 'current-password' : 'new-password'} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
           </Field>
         ))}
       </div>

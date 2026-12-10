@@ -107,6 +107,7 @@ export function fakeMain(now: () => number) {
   const flags: FlagRequest[] = []
   const rejected: string[] = []
   let mode: 'up' | 'down' = 'up'
+  const calls = { rate: 0 }
   const rate = { id: randomUUID(), nairaPerRaffKobo: 1_000, baseNairaPerRaffKobo: 1_000, validUntil: new Date(now() + 3_600_000).toISOString() }
   const sales = {
     packages: [
@@ -127,6 +128,10 @@ export function fakeMain(now: () => number) {
     }
     if (mode === 'down') return void res.status(502).json({ error: { code: 'internal', message: 'down' } })
     const body = JSON.parse(raw) as Record<string, unknown>
+    if (op === 'rate') {
+      calls.rate++
+      return void res.json({ rate, sales })
+    }
     if (op === 'account') {
       const a = accounts.get(body.telegramId as number)
       return void res.json(a ? { exists: true, status: a.status, balance: a.balance, rate, sales } : { exists: false, rate, sales })
@@ -146,7 +151,7 @@ export function fakeMain(now: () => number) {
     a.balance += c.baseRaffs + c.bonusRaffs
     res.json({ status: 'credited', creditId, raffs: c.baseRaffs + c.bonusRaffs, balance: a.balance })
   })
-  return { app, accounts, credited, flags, rejected, rate, sales, setMode: (m: 'up' | 'down') => (mode = m) }
+  return { app, accounts, credited, flags, rejected, rate, sales, calls, setMode: (m: 'up' | 'down') => (mode = m) }
 }
 
 /* The app ---------------------------------------------------------------------- */

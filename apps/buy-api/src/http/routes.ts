@@ -14,6 +14,7 @@ import { saveDetails, signIn, signOut, toBuyer } from '../services/auth'
 import { accountOf, NO_ACCOUNT, recentQuotes, resumeCheckout, startCheckout, toPurchase } from '../services/checkout'
 import { settlePayment } from '../services/payments'
 import { kickCredits } from '../services/worker'
+import { publicRateSource } from '../services/public-rate'
 import { buyerOf, clearedSessionCookie, requestMeta, requireBuyer, sessionCookie } from './middleware'
 
 const referenceParam = z.string().regex(OUR_REFERENCE, 'No such payment.')
@@ -28,6 +29,14 @@ export function apiRoutes(ctx: AppContext): Router {
   r.get('/config', (_req, res) => {
     // The login bot's numeric id (the part of its token before the colon: public, not the secret)
     res.json({ loginBotId: Number(ctx.config.LOGIN_BOT_TOKEN.split(':')[0]), quoteMinutes: ctx.config.QUOTE_MINUTES })
+  })
+
+  // This hour's rate and the packages, for everyone (the front page): no sign-in, no account
+  const publicRate = publicRateSource(ctx)
+  r.get('/rate', async (_req, res) => {
+    const rate = await publicRate()
+    if (!rate) throw new HttpError(503, 'UNAVAILABLE', 'The rate cannot be shown right now. Try again in a minute.')
+    res.json(rate)
   })
 
   /* Sign-in ----------------------------------------------------------------- */

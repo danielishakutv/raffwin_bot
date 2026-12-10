@@ -32,6 +32,8 @@ export interface Settings {
   muted: boolean
   music: boolean
   swipeHintSeen: boolean
+  /** The player hid their Raffs balance (eye button); remembered on this device */
+  hideBalance?: boolean
 }
 
 export interface AppState {
@@ -97,9 +99,15 @@ export interface AppState {
   setMuted: (muted: boolean) => void
   setMusic: (music: boolean) => void
   markSwipeHintSeen: () => void
+  setHideBalance: (hidden: boolean) => void
 }
 
 let rateInFlight: Promise<void> | null = null
+/** After a failed or stale rate fetch, wait until then before asking again (not every second) */
+let rateRetryAt = 0
+const RATE_RETRY_AFTER_ERROR_MS = 30_000
+/** A phone clock ahead of the server can fetch the old hour's quote just before the server moves on */
+const RATE_RETRY_WHEN_STALE_MS = 5_000
 let streakInFlight: Promise<StreakState> | null = null
 
 function sameFeatures(a: FeatureMap, b: FeatureMap): boolean {
@@ -243,9 +251,12 @@ export const useAppStore = create<AppState>()(
         rateInFlight = (async () => {
           try {
             const quote = await api.getRate()
-            set({ rate: quote, rateStatus: isRateValid(quote) ? 'ready' : 'expired' })
+            const valid = isRateValid(quote)
+            if (!valid) rateRetryAt = Date.now() + RATE_RETRY_WHEN_STALE_MS
+            set({ rate: quote, rateStatus: valid ? 'ready' : 'expired' })
           } catch (error) {
-            console.warn('[rate] fetch failed', error)
+            console.warn('[rate] fetch failed; trying again in 30 s', error)
+            rateRetryAt = Date.now() + RATE_RETRY_AFTER_ERROR_MS
             set({ rateStatus: 'error' })
           } finally {
             rateInFlight = null
@@ -256,10 +267,11 @@ export const useAppStore = create<AppState>()(
 
       tickRate(now) {
         const { rate, rateStatus } = get()
+        if (rateInFlight) return
         if (rateStatus === 'ready' && rate && now >= rate.expiresAt) {
           set({ rateStatus: 'expired' })
           void get().refreshRate()
-        } else if ((rateStatus === 'idle' || rateStatus === 'error') && !rateInFlight) {
+        } else if (rateStatus === 'idle' || ((rateStatus === 'error' || rateStatus === 'expired') && now >= rateRetryAt)) {
           void get().refreshRate()
         }
       },
@@ -410,6 +422,10 @@ export const useAppStore = create<AppState>()(
 
       markSwipeHintSeen() {
         set((s) => ({ settings: { ...s.settings, swipeHintSeen: true } }))
+      },
+
+      setHideBalance(hidden) {
+        set((s) => ({ settings: { ...s.settings, hideBalance: hidden } }))
       },
     }),
     {

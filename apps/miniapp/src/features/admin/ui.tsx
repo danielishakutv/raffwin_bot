@@ -3,6 +3,7 @@
  * beyond React and Tailwind. Every control wraps on narrow phones.
  */
 import { forwardRef, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
+import { Eye, EyeOff } from 'lucide-react'
 import { cn } from '@/components/ui/cn'
 import { useAsk } from './ask'
 
@@ -146,6 +147,42 @@ export const TextInput = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLIn
   ref,
 ) {
   return <input ref={ref} aria-invalid={invalid || undefined} className={cn(control, 'h-10', invalid && 'border-black ring-2 ring-black/20', className)} {...rest} />
+})
+
+/**
+ * A password box with a show/hide eye. Hidden by default and hidden again
+ * after a sign-in or save (the component is remounted), so a shown password
+ * never lingers on screen. The eye is a plain button, never a submit.
+ */
+export const PasswordInput = forwardRef<HTMLInputElement, Omit<InputHTMLAttributes<HTMLInputElement>, 'type'> & { invalid?: boolean }>(function PasswordInput(
+  { className, invalid, ...rest },
+  ref,
+) {
+  const [shown, setShown] = useState(false)
+  return (
+    <span className="relative block min-w-0">
+      <input
+        ref={ref}
+        type={shown ? 'text' : 'password'}
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
+        aria-invalid={invalid || undefined}
+        className={cn(control, 'h-10 pr-11', invalid && 'border-black ring-2 ring-black/20', className)}
+        {...rest}
+      />
+      <button
+        type="button"
+        onClick={() => setShown((v) => !v)}
+        aria-label={shown ? 'Hide password' : 'Show password'}
+        aria-pressed={shown}
+        title={shown ? 'Hide password' : 'Show password'}
+        className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-lg text-neutral-500 hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/30"
+      >
+        {shown ? <EyeOff size={17} /> : <Eye size={17} />}
+      </button>
+    </span>
+  )
 })
 
 export const TextArea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement> & { invalid?: boolean }>(function TextArea(

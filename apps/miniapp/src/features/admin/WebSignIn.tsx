@@ -13,7 +13,7 @@ import { errorMessage } from '@/api/errors'
 import { env } from '@/services/env'
 import { useNow } from '@/hooks/useNow'
 import { browserDevice, browserDeviceSignIn, forgetBrowserDevice, webLoginStart, webLoginVerify } from './adminSession'
-import { Button, Check, Err, Field, Notice, TextInput } from './ui'
+import { Button, Check, Err, Field, Notice, PasswordInput, TextInput } from './ui'
 
 export function WebSignIn({ reason }: { reason: string | null }) {
   const [trusted, setTrusted] = useState(browserDevice)
@@ -75,13 +75,13 @@ export function WebSignIn({ reason }: { reason: string | null }) {
         ) : (
           <form className="mt-5 grid gap-3" onSubmit={(e) => void start(e)}>
             <Field label="Master password">
-              <TextInput type="password" autoComplete="off" value={form.master} onChange={(e) => setForm({ ...form, master: e.target.value })} autoFocus />
+              <PasswordInput autoComplete="off" value={form.master} onChange={(e) => setForm({ ...form, master: e.target.value })} autoFocus />
             </Field>
             <Field label="Admin username">
               <TextInput autoComplete="username" autoCapitalize="off" spellCheck={false} value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
             </Field>
             <Field label="Password">
-              <TextInput type="password" autoComplete="current-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+              <PasswordInput autoComplete="current-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
             </Field>
             <Err message={error} />
             <Button type="submit" variant="solid" className="mt-1 w-full" busy={busy}>
@@ -123,7 +123,7 @@ function TrustedStep({ name, onFull, onLost }: { name: string; onFull: (forget: 
         <ShieldCheck size={15} /> Trusted browser of <b className="text-black">{name}</b>
       </p>
       <Field label="Your admin password">
-        <TextInput type="password" autoComplete="current-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} />
+        <PasswordInput autoComplete="current-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} />
       </Field>
       <Err message={error} />
       <Button type="submit" variant="solid" className="w-full" busy={busy} icon={<KeyRound size={15} />}>

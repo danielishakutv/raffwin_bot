@@ -5,7 +5,7 @@
  * backend; the page never talks to anything else.
  */
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { api, ApiError, int, naira, type Me, type Purchase } from './api'
+import { api, ApiError, int, naira, raffsFor, type Me, type Pack, type PublicRate, type Purchase } from './api'
 import { readReturnedLogin, TelegramLogin } from './TelegramLogin'
 
 const SITE = import.meta.env.VITE_SITE_NAME || 'InstaPlay'
@@ -90,28 +90,132 @@ export function App() {
 /* Signed out ------------------------------------------------------------------- */
 
 function SignedOut({ botId, onAuth, paying, switching }: { botId: number; onAuth: (u: Record<string, unknown>) => void; paying: boolean; switching: boolean }) {
+  const rate = usePublicRate()
   return (
-    <section className="card overflow-hidden">
-      <div className="bg-night px-5 pb-6 pt-7 text-white">
-        <p className="text-[13px] font-semibold uppercase tracking-[0.12em] text-white/60">Raffs</p>
-        <h1 className="mt-2 text-[28px] font-extrabold leading-tight">Top up your Raffs in a minute</h1>
-        <p className="mt-2 text-[15px] leading-relaxed text-white/75">Log in with the Telegram account you play with. Your Raffs land in that account as soon as you pay.</p>
-      </div>
-      <div className="flex flex-col gap-4 p-5">
-        {paying && <Notice tone="info">Log in again to see your payment.</Notice>}
-        {switching && (
-          <Notice tone="info">
-            You are logged out here. Log in again and check that Telegram shows the account you play with. Telegram remembers the last account used in this browser: if it offers the same one,
-            log out of Telegram in the window it opens, or open this page in a private window.
-          </Notice>
-        )}
-        <TelegramLogin botId={botId} onAuth={onAuth} />
-        <ol className="grid gap-2 text-[14px] text-ink/70">
-          <Step n={1}>Log in with Telegram</Step>
-          <Step n={2}>Choose how many Raffs</Step>
-          <Step n={3}>Pay with card, transfer or USSD through Paystack</Step>
-        </ol>
-      </div>
+    <div className="flex flex-col gap-4">
+      <section className="card overflow-hidden">
+        <div className="bg-night px-5 pb-6 pt-7 text-white">
+          <p className="text-[13px] font-semibold uppercase tracking-[0.12em] text-white/60">Raffs</p>
+          <h1 className="mt-2 text-[28px] font-extrabold leading-tight">Top up your Raffs in a minute</h1>
+          <p className="mt-2 text-[15px] leading-relaxed text-white/75">Log in with the Telegram account you play with. Your Raffs land in that account as soon as you pay.</p>
+          <div className="mt-5 rounded-xl bg-white/10 px-4 py-3">
+            {rate === null ? (
+              <p className="text-[14px] font-semibold text-white/70">Loading this hour's rate</p>
+            ) : 'error' in rate ? (
+              <p className="text-[14px] font-semibold text-white/80">{rate.error}</p>
+            ) : (
+              <RateHeadline nairaPerRaff={rate.rate.nairaPerRaff} validUntil={rate.rate.validUntil} onDark />
+            )}
+          </div>
+        </div>
+        <div className="flex flex-col gap-4 p-5">
+          {paying && <Notice tone="info">Log in again to see your payment.</Notice>}
+          {switching && (
+            <Notice tone="info">
+              You are logged out here. Log in again and check that Telegram shows the account you play with. Telegram remembers the last account used in this browser: if it offers the same one,
+              log out of Telegram in the window it opens, or open this page in a private window.
+            </Notice>
+          )}
+          <TelegramLogin botId={botId} onAuth={onAuth} />
+          <ol className="grid gap-2 text-[14px] text-ink/70">
+            <Step n={1}>Log in with Telegram</Step>
+            <Step n={2}>Choose how many Raffs</Step>
+            <Step n={3}>Pay with card, transfer or USSD through Paystack</Step>
+          </ol>
+        </div>
+      </section>
+      {rate && 'rate' in rate && <RateTable rate={rate.rate} />}
+    </div>
+  )
+}
+
+/* The rate ---------------------------------------------------------------------- */
+
+function useNow(everyMs: number): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), everyMs)
+    return () => window.clearInterval(id)
+  }, [everyMs])
+  return now
+}
+
+function untilNext(ms: number): string {
+  const minutes = Math.ceil(ms / 60_000)
+  if (minutes <= 1) return 'in under a minute'
+  return `in ${minutes} min`
+}
+
+/**
+ * This hour's rate for everyone (no sign-in), loaded again a few seconds after
+ * its hour ends. A failure says so and tries again in 30 seconds: never an old number.
+ */
+function usePublicRate(): { rate: PublicRate } | { error: string } | null {
+  const [state, setState] = useState<{ rate: PublicRate } | { error: string } | null>(null)
+  useEffect(() => {
+    let alive = true
+    let timer: number | undefined
+    const load = () => {
+      api.rate().then(
+        (rate) => {
+          if (!alive) return
+          setState({ rate })
+          const untilNextHour = Date.parse(rate.validUntil) - Date.now() + 3_000
+          timer = window.setTimeout(load, Math.min(Math.max(untilNextHour, 15_000), 3_600_000))
+        },
+        (error: unknown) => {
+          if (!alive) return
+          setState({ error: error instanceof Error ? error.message : 'The rate cannot be shown right now.' })
+          timer = window.setTimeout(load, 30_000)
+        },
+      )
+    }
+    load()
+    return () => {
+      alive = false
+      window.clearTimeout(timer)
+    }
+  }, [])
+  return state
+}
+
+/** "1 Raff = ₦10.42", with when the next hourly rate starts */
+function RateHeadline({ nairaPerRaff, validUntil, onDark }: { nairaPerRaff: number; validUntil: string; onDark?: boolean }) {
+  const now = useNow(15_000)
+  const left = Date.parse(validUntil) - now
+  return (
+    <div>
+      <p className={`text-[12px] font-semibold uppercase tracking-[0.1em] ${onDark ? 'text-white/60' : 'text-ink/55'}`}>Rate this hour</p>
+      <p className="nums mt-0.5 text-[24px] font-extrabold leading-tight">1 Raff = {naira(nairaPerRaff)}</p>
+      <p className={`mt-0.5 text-[13px] ${onDark ? 'text-white/70' : 'text-ink/60'}`}>
+        {left > 0 ? `The rate changes every hour. Next rate ${untilNext(left)}.` : 'The next rate is loading.'}
+      </p>
+    </div>
+  )
+}
+
+/** What each package gives at this hour's rate */
+function RateTable({ rate }: { rate: PublicRate }) {
+  return (
+    <section className="card p-5">
+      <h2 className="text-[18px] font-bold">What you get this hour</h2>
+      <ul className="mt-3 divide-y divide-ink/10">
+        {rate.packages.map((p: Pack, i) => {
+          const { base, bonus } = raffsFor(p.naira, rate.nairaPerRaff, p.bonusPercent)
+          return (
+            <li key={i} className="flex items-center justify-between gap-3 py-2.5">
+              <span className="nums text-[15px] font-bold">{naira(p.naira)}</span>
+              <span className="nums text-right text-[15px]">
+                <b>{int(base + bonus)}</b> Raffs
+                {bonus > 0 && <span className="ml-2 rounded-full bg-sun/15 px-2 py-0.5 text-[12px] font-bold text-ink">+{p.bonusPercent}% bonus</span>}
+              </span>
+            </li>
+          )
+        })}
+      </ul>
+      <p className="mt-3 text-[13px] text-ink/60">
+        Or any amount from {naira(rate.minNaira)} to {naira(rate.maxNaira)}. The rate shown when you start paying is the rate you get.
+      </p>
     </section>
   )
 }
@@ -141,6 +245,15 @@ function Account({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
 }
 
 function Shop({ me, refresh, onSwitch }: { me: Me; refresh: () => Promise<void>; onSwitch: () => void }) {
+  const [hidden, toggleHidden] = useHiddenBalance()
+  // A new rate every hour: reload the figures a few seconds after this one ends, so the page never shows an old rate
+  const validUntil = me.rate?.validUntil
+  useEffect(() => {
+    if (!validUntil) return
+    const wait = Math.min(Math.max(Date.parse(validUntil) - Date.now() + 3_000, 15_000), 3_600_000)
+    const id = window.setTimeout(() => void refresh(), wait)
+    return () => window.clearTimeout(id)
+  }, [validUntil, refresh])
   if (!me.account) {
     return (
       <Notice tone="error" action={<Button onClick={() => void refresh()}>Try again</Button>}>
@@ -155,8 +268,11 @@ function Shop({ me, refresh, onSwitch }: { me: Me; refresh: () => Promise<void>;
     <div className="flex flex-col gap-4">
       <section className="card flex items-center justify-between p-5">
         <div>
-          <p className="text-[13px] font-semibold text-ink/60">Your Raffs</p>
-          <p className="nums mt-1 text-[34px] font-extrabold leading-none">{int(me.account.balance)}</p>
+          <p className="flex items-center gap-1 text-[13px] font-semibold text-ink/60">
+            Your Raffs
+            <BalanceToggle hidden={hidden} onToggle={toggleHidden} />
+          </p>
+          <p className="nums mt-1 text-[34px] font-extrabold leading-none">{hidden ? <span aria-label="Balance hidden">••••</span> : int(me.account.balance)}</p>
         </div>
         <RaffsBadge />
       </section>
@@ -216,6 +332,65 @@ function NoAccount({ me, refresh, onSwitch }: { me: Me; refresh: () => Promise<v
         </Button>
       </div>
     </section>
+  )
+}
+
+const HIDE_KEY = 'balance.hidden'
+
+/** The buyer can hide their balance from people looking at the screen; remembered in this browser */
+function useHiddenBalance(): [boolean, () => void] {
+  const [hidden, setHidden] = useState(() => {
+    try {
+      return localStorage.getItem(HIDE_KEY) === '1'
+    } catch {
+      // Storage blocked (private mode on some phones): start shown, and the switch still works for this visit
+      return false
+    }
+  })
+  const toggle = () =>
+    setHidden((was) => {
+      try {
+        localStorage.setItem(HIDE_KEY, was ? '0' : '1')
+      } catch (error) {
+        console.warn('[balance] could not remember the hide choice in this browser', error)
+      }
+      return !was
+    })
+  return [hidden, toggle]
+}
+
+function BalanceToggle({ hidden, onToggle }: { hidden: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-label={hidden ? 'Show balance' : 'Hide balance'}
+      aria-pressed={hidden}
+      title={hidden ? 'Show balance' : 'Hide balance'}
+      className="-my-1 flex h-7 w-7 items-center justify-center rounded-full text-ink/55 hover:bg-ink/5 hover:text-ink"
+    >
+      {hidden ? <EyeOff size={15} /> : <Eye size={15} />}
+    </button>
+  )
+}
+
+/** Eye icons drawn inline: the site carries no icon library for two shapes */
+function Eye({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  )
+}
+
+function EyeOff({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-2.6 3.6M6.6 6.6A17.4 17.4 0 0 0 2 12s3.5 7 10 7a10 10 0 0 0 5.4-1.6" />
+      <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+      <path d="m2 2 20 20" />
+    </svg>
   )
 }
 
@@ -290,9 +465,9 @@ function Buy({ me }: { me: Me }) {
 
   return (
     <section className="card p-5">
-      <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-[18px] font-bold">Buy Raffs</h2>
-        <p className="nums text-[12px] font-semibold text-ink/60">1 Raff = {naira(rate.nairaPerRaff)} this hour</p>
+      <h2 className="text-[18px] font-bold">Buy Raffs</h2>
+      <div className="mt-3 rounded-xl bg-sun/15 px-4 py-3">
+        <RateHeadline nairaPerRaff={rate.nairaPerRaff} validUntil={rate.validUntil} />
       </div>
       <div className="mt-4 grid grid-cols-2 gap-3">
         {sales.packages.map((p, i) => {
