@@ -32,7 +32,10 @@ const log = pino({
   ...(config.NODE_ENV === 'development' ? { transport: { target: 'pino-pretty' } } : {}),
 })
 
-const handle = createDb(config.DATABASE_URL)
+const handle = createDb(config.DATABASE_URL, {
+  // A PostgreSQL restart ends idle connections; without this the process exited (8 Dec 2026)
+  onPoolError: (info, err) => log.warn({ err, pgCode: info.code }, 'database connection lost; the pool will reconnect'),
+})
 // A hung Telegram call must not hold the outbox sender's transaction (and its advisory lock) for minutes
 const botApi = new Api(config.BOT_TOKEN, { timeoutSeconds: 15 })
 

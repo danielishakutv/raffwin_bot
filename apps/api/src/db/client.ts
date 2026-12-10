@@ -10,11 +10,40 @@ export interface DbHandle {
   close(): Promise<void>
 }
 
+/** What an idle connection's error is reported with: the Postgres code (57P01 = server shut it down) and message. */
+export interface PoolErrorInfo {
+  code: string | undefined
+  message: string
+}
+
+export type PoolErrorHandler = (info: PoolErrorInfo, error: Error) => void
+
+/**
+ * An idle pooled connection can be ended from the server side: a PostgreSQL
+ * restart (unattended-upgrades did this on 8 Dec 2026), an admin terminating
+ * backends, or a dropped TCP link. pg emits that as an 'error' event on the
+ * pool, and an EventEmitter 'error' with no listener kills the process. The
+ * pool has already discarded the broken client; the next query opens a fresh
+ * connection, so the right response is to record it and carry on.
+ */
+export function describePoolError(error: Error): PoolErrorInfo {
+  const code = (error as { code?: unknown }).code
+  return { code: typeof code === 'string' ? code : undefined, message: error.message }
+}
+
+const defaultPoolErrorHandler: PoolErrorHandler = (info) => {
+  console.error(`[db] idle connection lost (code ${info.code ?? 'none'}): ${info.message}; the pool will reconnect`)
+}
+
 /**
  * `searchPath` puts every table in one schema; tests use it to get a fresh,
  * empty schema per run without touching anything else in the database.
+ * `onPoolError` receives errors from idle connections (see describePoolError).
  */
-export function createDb(url: string, options: { searchPath?: string; max?: number } = {}): DbHandle {
+export function createDb(
+  url: string,
+  options: { searchPath?: string; max?: number; onPoolError?: PoolErrorHandler } = {},
+): DbHandle {
   const pool = new pg.Pool({
     connectionString: url,
     max: options.max ?? 10,
@@ -22,6 +51,8 @@ export function createDb(url: string, options: { searchPath?: string; max?: numb
     connectionTimeoutMillis: 5_000,
     ...(options.searchPath ? { options: `-c search_path=${options.searchPath}` } : {}),
   })
+  const onPoolError = options.onPoolError ?? defaultPoolErrorHandler
+  pool.on('error', (error) => onPoolError(describePoolError(error), error))
   return { db: drizzle(pool, { schema }), pool, close: () => pool.end() }
 }
 

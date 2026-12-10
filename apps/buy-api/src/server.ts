@@ -20,7 +20,10 @@ const log = pino({
   ...(config.NODE_ENV === 'development' ? { transport: { target: 'pino-pretty' } } : {}),
 })
 
-const handle = createDb(config.DATABASE_URL)
+const handle = createDb(config.DATABASE_URL, {
+  // A database restart ends idle connections; without this the process exits
+  onPoolError: (info, err) => log.warn({ err, pgCode: info.code }, 'database connection lost; the pool will reconnect'),
+})
 const ctx: AppContext = {
   config,
   db: handle.db,
