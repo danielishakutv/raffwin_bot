@@ -222,7 +222,7 @@ export async function resetData(ctx: AppContext, adminId: string, input: ResetIn
 
     if (P || F) deleted.ledger = await rows(tx, sql`delete from ledger`)
     else if (T) deleted.ledger = await rows(tx, sql`delete from ledger where type not in ${PAID_FOR}`)
-    else if (R) deleted.ledger = await rows(tx, sql`delete from ledger where reference_type in ('entry', 'raffle_prize')`)
+    else if (R) deleted.ledger = await rows(tx, sql`delete from ledger where reference_type in ('entry', 'raffle_prize', 'consolation_reward')`)
 
     if (P) deleted.feature_flag_overrides = await rows(tx, sql`delete from feature_flag_overrides where user_id is not null`)
 
@@ -233,6 +233,7 @@ export async function resetData(ctx: AppContext, adminId: string, input: ResetIn
         .map((r) => (r as { id: string | null }).id)
         .filter((id): id is string => !!id)
       deleted.raffle_prizes = await rows(tx, sql`delete from raffle_prizes`)
+      deleted.consolation_rewards = await rows(tx, sql`delete from consolation_rewards`)
       await tx.execute(sql`update raffles set copied_from_raffle_id = null where copied_from_raffle_id is not null`)
       deleted.raffles = await rows(tx, sql`delete from raffles`)
       deleted.media = photos.length
@@ -246,6 +247,7 @@ export async function resetData(ctx: AppContext, adminId: string, input: ResetIn
         : 0
     } else if (P) {
       updated.raffle_prizes = await rows(tx, sql`update raffle_prizes set winner_user_id = null where winner_user_id is not null`)
+      updated.consolation_rewards = await rows(tx, sql`update consolation_rewards set user_id = null, phone = null where user_id is not null or phone is not null`)
       // Raffles not drawn yet start again from ticket 1
       updated.raffles = await rows(tx, sql`update raffles set entries_count = 0, updated_at = now() where status in ('draft', 'open', 'drawing') and entries_count <> 0`)
     }
@@ -354,6 +356,7 @@ export async function deletePlayer(ctx: AppContext, adminId: string, userId: str
     deleted.feature_flag_overrides = await rows(tx, sql`delete from feature_flag_overrides where user_id = ${userId}`)
     // A prize they won stays drawn, with no winner to show
     updated.raffle_prizes = await rows(tx, sql`update raffle_prizes set winner_user_id = null where winner_user_id = ${userId}`)
+    updated.consolation_rewards = await rows(tx, sql`update consolation_rewards set user_id = null, phone = null where user_id = ${userId}`)
     deleted.entries = await rows(tx, sql`delete from entries where user_id = ${userId}`)
     updated.tickets = 0
     for (const raffleId of open) updated.tickets += await renumber(tx, raffleId)

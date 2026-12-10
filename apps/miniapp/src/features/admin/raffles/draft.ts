@@ -2,7 +2,7 @@
  * The raffle editor's form state, and the two conversions around it: from a
  * saved raffle, and to the API body (validated with the server's own schema).
  */
-import { prizeLabel } from '@raffwin/shared'
+import { prizeLabel, type Fallback, type GuardMode } from '@raffwin/shared'
 import { raffleBody, RAFFLE_KINDS } from '@raffwin/shared/admin-schemas'
 import type { AdminRaffle } from '@raffwin/shared/admin-types'
 import type { Raffle } from '@/data/types'
@@ -49,6 +49,13 @@ export interface RaffleDraft {
   /** One rule per line */
   rules: string
   prizes: PrizeDraft[]
+  /** The money guard: when it draws, and what happens below the threshold */
+  mode: GuardMode
+  /** dated: entries that unlock the prizes; '' = the guard's target */
+  threshold: string
+  fallback: Fallback
+  /** Delivery budget per physical prize, naira */
+  deliveryNaira: string
 }
 
 let seq = 0
@@ -67,7 +74,7 @@ export function toLocalInput(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-export function emptyDraft(now = Date.now()): RaffleDraft {
+export function emptyDraft(now = Date.now(), deliveryNaira = 2_000): RaffleDraft {
   // A week out, on the hour: a sensible draw time to edit from
   const d = new Date(now + 7 * 86_400_000)
   d.setMinutes(0, 0, 0)
@@ -86,6 +93,10 @@ export function emptyDraft(now = Date.now()): RaffleDraft {
     description: '',
     rules: '',
     prizes: [newPrize()],
+    mode: 'dated',
+    threshold: '',
+    fallback: 'airtime',
+    deliveryNaira: String(deliveryNaira),
   }
 }
 
@@ -113,6 +124,10 @@ export function draftFromRaffle(r: AdminRaffle): RaffleDraft {
           costNaira: p.prizeType === 'physical' && p.costNaira ? String(p.costNaira) : '',
         }),
       ),
+    mode: r.mode === 'sell_out' ? 'sell_out' : 'dated',
+    threshold: r.mode === 'dated' && r.threshold ? String(r.threshold) : '',
+    fallback: r.fallback,
+    deliveryNaira: String(r.deliveryNaira),
   }
 }
 
@@ -147,6 +162,10 @@ export function bodyFromDraft(d: RaffleDraft) {
         ? { position: i + 1, prizeItem: prizeItemOf(d, i), prizeType: 'raffs_credit' as const, raffsValue: num(p.raffsValue), costNaira: 0 }
         : { position: i + 1, prizeItem: prizeItemOf(d, i), prizeType: 'physical' as const, raffsValue: 0, costNaira: p.costNaira ? num(p.costNaira) : 0 },
     ),
+    mode: d.mode,
+    threshold: d.mode === 'dated' && d.threshold.trim() ? num(d.threshold) : null,
+    fallback: d.fallback,
+    deliveryNaira: d.deliveryNaira.trim() ? num(d.deliveryNaira) : 0,
   }
 }
 
@@ -182,7 +201,7 @@ export function validate(d: RaffleDraft): { body: ReturnType<typeof bodyFromDraf
 }
 
 /** What players will see, built from the form as it stands. */
-export function previewRaffle(d: RaffleDraft, saved: AdminRaffle | null, now = Date.now()): Raffle {
+export function previewRaffle(d: RaffleDraft, saved: AdminRaffle | null, now = Date.now(), guard: Raffle['guard'] = null): Raffle {
   const deadline = new Date(d.deadline)
   const target = Math.max(1, Math.floor(num(d.entriesTarget)) || 100)
   return {
@@ -205,5 +224,7 @@ export function previewRaffle(d: RaffleDraft, saved: AdminRaffle | null, now = D
     seedCommitment: null,
     drawSeed: null,
     entrants: [],
+    guard,
+    outcome: null,
   }
 }

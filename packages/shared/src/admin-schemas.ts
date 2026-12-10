@@ -3,6 +3,7 @@
  * validate exactly like the server. Import from '@raffwin/shared/admin-schemas'.
  */
 import { z } from 'zod'
+import { FALLBACKS, GUARD_MODES } from './guard'
 import { MAX_PRIZES, ordinal } from './prizes'
 
 export const RAFFLE_KINDS = ['phone', 'laptop', 'tv', 'earbuds', 'powerbank', 'voucher', 'console'] as const
@@ -53,8 +54,23 @@ export const raffleBody = z
     description: z.string().trim().max(2000).default(''),
     rules: z.array(z.string().trim().min(1).max(300)).max(20).default([]),
     prizes: z.array(prize).min(1, 'A raffle needs at least one prize').max(MAX_PRIZES, `At most ${MAX_PRIZES} prizes`),
+    /**
+     * The money guard (10 Dec). sell_out: drawn a few minutes after every
+     * entry on sale is sold. dated: drawn at the deadline if `threshold`
+     * entries were sold. Below that at the deadline: `fallback`.
+     * Locked once the raffle opens.
+     */
+    mode: z.enum(GUARD_MODES).default('dated'),
+    /** dated only: entries that unlock the prizes; null = the guard's target */
+    threshold: z.number().int().min(1).max(1_000_000).nullable().default(null),
+    fallback: z.enum(FALLBACKS).default('refund'),
+    /** Delivery budget per physical prize, in naira */
+    deliveryNaira: z.number().int().min(0).max(1_000_000).default(0),
   })
   .superRefine((v, ctx) => {
+    if (v.mode === 'dated' && v.threshold !== null && v.threshold > v.entriesTarget) {
+      ctx.addIssue({ code: 'custom', path: ['threshold'], message: `Put at least ${v.threshold} entries on sale, or lower the entries that unlock the prizes` })
+    }
     const positions = v.prizes.map((p) => p.position).sort((a, b) => a - b)
     if (positions.some((p, i) => p !== i + 1)) {
       ctx.addIssue({ code: 'custom', path: ['prizes'], message: `Prizes must be numbered 1 to ${v.prizes.length} with no gaps` })
@@ -119,6 +135,29 @@ export const voucherBatchBody = reasonBody.extend({
 })
 
 export const voucherCodeBody = z.object({ code: z.string().trim().min(1).max(40) })
+
+/** Settings > Money guard (super admin) */
+export const guardSettingsBody = z.object({
+  marginPct: z.number().int().min(0).max(500),
+  deliveryNaira: z.number().int().min(0).max(1_000_000),
+  fee: z.object({
+    percent: z.number().min(0).max(20),
+    flatNaira: z.number().int().min(0).max(10_000),
+    flatWaivedUnderNaira: z.number().int().min(0).max(1_000_000),
+    capNaira: z.number().int().min(0).max(1_000_000),
+    extraNaira: z.number().int().min(0).max(10_000),
+  }),
+  freeFloorPct: z.number().int().min(0).max(90),
+  playerSharePct: z.number().int().min(1).max(100),
+  minRewardNaira: z.number().int().min(50).max(100_000),
+})
+
+/** Marks an airtime or data reward as sent by hand */
+export const rewardSentBody = z.object({
+  network: z.enum(['MTN', 'Airtel', 'Glo', '9mobile']),
+  reference: z.string().trim().min(3, 'Enter the top-up reference').max(120),
+  note: z.string().trim().max(300).default(''),
+})
 
 export const limitsBody = z.object({
   maxEntriesPerUserPerRaffle: z.number().int().min(1).nullable(),
@@ -262,6 +301,8 @@ export const engagementBody = z
   })
 
 export type RaffleBody = z.infer<typeof raffleBody>
+export type GuardSettingsBody = z.infer<typeof guardSettingsBody>
+export type RewardSentBody = z.infer<typeof rewardSentBody>
 export type FeatureToggleBody = z.infer<typeof featureToggleBody>
 export type FeatureOverrideBody = z.infer<typeof featureOverrideBody>
 export type BroadcastBody = z.infer<typeof broadcastBody>

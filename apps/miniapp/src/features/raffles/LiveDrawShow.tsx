@@ -229,6 +229,11 @@ function Show({ raffle, onDone }: { raffle: Raffle; onDone: () => void }) {
             <PrizeVisual kind={raffle.kind} hue={raffle.hue} imageUrl={raffle.imageUrl} className="h-32 w-32 drop-shadow-[0_22px_30px_rgba(0,0,0,0.5)]" rounded="rounded-3xl ring-1 ring-white/20" />
           </div>
           <h2 className="mt-4 font-display text-[24px] font-extrabold leading-tight">{raffle.prizeName}</h2>
+          {raffle.outcome === 'consolation' && raffle.guard && (
+            <p className="mt-1 text-[13px] text-mist">
+              {raffle.entriesCount.toLocaleString('en-NG')} of the {raffle.guard.threshold.toLocaleString('en-NG')} entries needed were sold, so the prize was not unlocked. Consolation draw:
+            </p>
+          )}
           <p className="mt-1 flex items-center gap-1.5 text-[13px] font-semibold text-mist">
             <Ticket size={14} /> {formatInt(sold)} tickets in the draw · {total === 1 ? '1 prize' : `${total} prizes`}
           </p>
@@ -283,7 +288,8 @@ function Show({ raffle, onDone }: { raffle: Raffle; onDone: () => void }) {
             <section className={cn(phase === 'rolling' && 'mt-4')}>
               {phase === 'board' && (
                 <h3 className="mb-2 flex items-center gap-2 font-display text-[18px] font-extrabold">
-                  <Trophy size={18} className="text-sun" /> {total === 1 ? 'The winner' : 'The winners'}
+                  <Trophy size={18} className="text-sun" />{' '}
+                  {raffle.outcome === 'consolation' ? (total === 1 ? 'The consolation winner' : 'The consolation winners') : total === 1 ? 'The winner' : 'The winners'}
                 </h3>
               )}
               <ol className="flex flex-col gap-2">

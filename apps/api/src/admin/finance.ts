@@ -80,7 +80,9 @@ export async function report(ctx: AppContext, p: Period): Promise<AdminFinance> 
     const spent = raisedBy.get(r.id)?.raffs ?? 0
     const refunded = refundBy.get(r.id)?.raffs ?? 0
     const raisedRaffs = spent - refunded
-    const prizeCostNaira = COUNTS_PRIZES.includes(r.status) ? ps.reduce((sum, x) => sum + x.costNaira, 0) : 0
+    // A consolation draw gave its rewards instead of the prizes
+    const prizeCostNaira =
+      r.outcome?.type === 'consolation' ? r.outcome.rewardsNaira : COUNTS_PRIZES.includes(r.status) ? ps.reduce((sum, x) => sum + x.costNaira, 0) : 0
     const referralRaffs = referralBy.get(r.id)?.raffs ?? 0
     const expensesNaira = expenseBy.get(r.id)?.naira ?? 0
     const raisedNaira = naira(raisedRaffs)

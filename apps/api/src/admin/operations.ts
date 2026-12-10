@@ -5,10 +5,12 @@
 import { randomUUID } from 'node:crypto'
 import { and, asc, desc, eq, gt, gte, ilike, inArray, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm'
 import type { RaffleBody, LimitsBody } from '@raffwin/shared/admin-schemas'
+import { evaluateGuard, type GuardParams } from '@raffwin/shared'
 import type {
   AdminAuditRow,
   AdminOverview,
   AdminRaffle,
+  AdminReward,
   AdminSecurityEvent,
   AdminSettings,
   AdminUserDetail,
@@ -21,6 +23,7 @@ import {
   approvals,
   auditLog,
   comebackOffers,
+  consolationRewards,
   dailyCheckins,
   deliveryPoints,
   entries,
@@ -39,6 +42,7 @@ import { HttpError } from '../lib/http-error'
 import { newDrawSeed } from '../services/draw'
 import { stopDrawReminders } from '../services/draw-reminders'
 import { currentQuote } from '../services/rates'
+import { guardParams, lockPlan, planProblem } from '../services/guard'
 import { getAllSettings, putSetting, type SalesSettings } from '../services/settings'
 import { appendAudit } from './audit'
 import { recordSecurityEvent } from '../lib/security-events'
@@ -67,6 +71,9 @@ async function toAdminRaffles(ctx: AppContext, rows: RaffleRow[]): Promise<Admin
   const archivers = new Map(
     archiverIds.length ? (await ctx.db.select({ id: adminUsers.id, name: adminUsers.name }).from(adminUsers).where(inArray(adminUsers.id, archiverIds))).map((a) => [a.id, a.name]) : [],
   )
+  // Drafts show what the guard would say on today's settings
+  const params = rows.some((r) => r.status === 'draft') ? await guardParams(ctx.db, ctx.now()) : null
+  const rewards = await rewardsFor(ctx, rows.filter((r) => r.outcome?.type === 'consolation').map((r) => r.id))
   return rows.map((r) => ({
     id: r.id,
     slug: r.slug,
@@ -107,6 +114,61 @@ async function toAdminRaffles(ctx: AppContext, rows: RaffleRow[]): Promise<Admin
     archivedAt: r.archivedAt?.toISOString() ?? null,
     archivedBy: r.archivedAt ? (archivers.get(r.archivedByAdminId ?? '') ?? 'an admin') : null,
     createdAt: r.createdAt.toISOString(),
+    mode: r.mode,
+    threshold: r.threshold,
+    fallback: r.fallback,
+    deliveryNaira: r.deliveryNaira,
+    plan: r.plan ?? null,
+    outcome: r.outcome ?? null,
+    check: params && r.status === 'draft' ? draftCheck(params, r, prizes.filter((x) => x.p.raffleId === r.id).map((x) => x.p)) : null,
+    rewards: rewards.filter((x) => x.raffleId === r.id),
+  }))
+}
+
+function draftCheck(params: GuardParams, r: RaffleRow, prizes: (typeof rafflePrizes.$inferSelect)[]): AdminRaffle['check'] {
+  const req = {
+    mode: r.mode === 'sell_out' ? ('sell_out' as const) : ('dated' as const),
+    fallback: r.fallback,
+    threshold: r.mode === 'dated' ? r.threshold : null,
+    entriesTarget: r.entriesTarget,
+    entryPriceRaffs: r.entryPriceRaffs,
+    deliveryNaira: r.deliveryNaira,
+    prizes,
+  }
+  const result = evaluateGuard(params, req)
+  return { result, problem: planProblem(params, req, result) }
+}
+
+/** Consolation rewards, newest first; for some raffles, or every one still to send */
+export async function rewardsFor(ctx: AppContext, raffleIds: string[] | 'pending'): Promise<AdminReward[]> {
+  if (Array.isArray(raffleIds) && raffleIds.length === 0) return []
+  const rows = await ctx.db
+    .select({ c: consolationRewards, raffleName: raffles.prizeName, username: users.username, by: adminUsers.name })
+    .from(consolationRewards)
+    .innerJoin(raffles, eq(raffles.id, consolationRewards.raffleId))
+    .leftJoin(users, eq(users.id, consolationRewards.userId))
+    .leftJoin(adminUsers, eq(adminUsers.id, consolationRewards.sentByAdminId))
+    .where(raffleIds === 'pending' ? eq(consolationRewards.status, 'pending') : inArray(consolationRewards.raffleId, raffleIds))
+    .orderBy(desc(consolationRewards.createdAt), asc(consolationRewards.position))
+    .limit(500)
+  return rows.map(({ c, raffleName, username, by }) => ({
+    id: c.id,
+    raffleId: c.raffleId,
+    raffleName,
+    position: c.position,
+    ticket: c.ticket,
+    username,
+    phone: c.phone,
+    kind: c.kind,
+    amountNaira: c.amountNaira,
+    raffs: c.raffs,
+    status: c.status,
+    network: c.network,
+    sentReference: c.sentReference,
+    sentNote: c.sentNote,
+    sentBy: by,
+    sentAt: c.sentAt?.toISOString() ?? null,
+    createdAt: c.createdAt.toISOString(),
   }))
 }
 
@@ -184,7 +246,7 @@ export async function createRaffle(ctx: AppContext, adminId: string | null, body
     const { prizes, deadline, ...fields } = body
     const [row] = await tx
       .insert(raffles)
-      .values({ ...fields, deadline: new Date(deadline), slug: slugify(body.prizeName), createdByAdminId: adminId })
+      .values({ ...fields, threshold: body.mode === 'dated' ? body.threshold : null, deadline: new Date(deadline), slug: slugify(body.prizeName), createdByAdminId: adminId })
       .returning()
     if (!row) throw new Error('raffle insert returned no row')
     await tx.insert(rafflePrizes).values(prizes.map((p) => ({ ...p, raffleId: row.id })))
@@ -226,6 +288,11 @@ export async function copyRaffle(ctx: AppContext, adminId: string | null, source
         rules: src.rules,
         createdByAdminId: adminId,
         copiedFromRaffleId: src.id,
+        // A copy is always guarded; a classic original becomes "draw on a date"
+        mode: src.mode === 'classic' ? 'dated' : src.mode,
+        threshold: src.mode === 'dated' ? src.threshold : null,
+        fallback: src.fallback,
+        deliveryNaira: src.deliveryNaira,
       })
       .returning({ id: raffles.id })
     if (!row) throw new Error('raffle insert returned no row')
@@ -280,10 +347,13 @@ export async function updateRaffle(
         prizes: `At least ${before.prizes.length}`,
       })
     }
-    const { prizes, deadline, ...fields } = body
+    const { prizes, deadline, mode, threshold, fallback, deliveryNaira, ...fields } = body
+    // The guard's rules were shown to players when it opened: they stay as they were
+    const guardFields = row.status === 'draft' ? { mode, threshold: mode === 'dated' ? threshold : null, fallback, deliveryNaira } : {}
+    if (row.status === 'open' && row.plan) refuseUnguardedEdit(row, body)
     await tx
       .update(raffles)
-      .set({ ...fields, deadline: new Date(deadline), updatedAt: sql`now()` })
+      .set({ ...fields, ...guardFields, deadline: new Date(deadline), updatedAt: sql`now()` })
       .where(eq(raffles.id, id))
     for (const p of prizes) {
       await tx
@@ -299,6 +369,42 @@ export async function updateRaffle(
     await appendAudit(tx, { adminId, action: 'raffle.update', targetType: 'raffle', targetId: id, before, after: body })
   })
   return getRaffle(ctx, id)
+}
+
+/**
+ * A live guarded raffle may change only in ways that keep its locked plan
+ * true: the threshold still pays for the prizes and the margin, an entry
+ * brings in no less, and a sell-out raffle keeps the entries it waits for.
+ */
+function refuseUnguardedEdit(row: RaffleRow, body: RaffleBody): void {
+  const plan = row.plan
+  if (!plan) return
+  if (body.entryPriceRaffs < row.entryPriceRaffs) {
+    throw new HttpError('INVALID_INPUT', `The entry price can go up, not down, once a guarded raffle is live (it is ${row.entryPriceRaffs} Raffs).`, {
+      entryPriceRaffs: `At least ${row.entryPriceRaffs}`,
+    })
+  }
+  if (plan.mode === 'sell_out' && body.entriesTarget !== row.entriesTarget) {
+    throw new HttpError('INVALID_INPUT', `This raffle draws when its ${row.entriesTarget} entries are sold; players were told that number, so it cannot change.`, {
+      entriesTarget: `${row.entriesTarget}`,
+    })
+  }
+  if (body.entriesTarget < plan.threshold) {
+    throw new HttpError('INVALID_INPUT', `At least ${plan.threshold} entries must stay on sale: the prizes unlock at ${plan.threshold}.`, {
+      entriesTarget: `At least ${plan.threshold}`,
+    })
+  }
+  const physical = body.prizes.filter((p) => p.prizeType === 'physical').length
+  const prizeCost = body.prizes.reduce((sum, p) => sum + (p.prizeType === 'raffs_credit' ? p.raffsValue * plan.baseNairaPerRaff : p.costNaira), 0)
+  const cost = prizeCost + physical * row.deliveryNaira
+  const covered = Math.floor((plan.threshold * plan.netPerEntryNaira) / (1 + plan.marginPct / 100))
+  if (cost > covered) {
+    throw new HttpError(
+      'INVALID_INPUT',
+      `The ${plan.threshold} entries this raffle waits for cover ₦${covered.toLocaleString('en-NG')} of prizes and delivery with your ${plan.marginPct}% margin; these prizes come to ₦${Math.round(cost).toLocaleString('en-NG')}.`,
+      { prizes: 'Over the guard' },
+    )
+  }
 }
 
 /** Open -> draft (hidden from players). Refused once anyone has entered: cancel it instead, which refunds them. */
@@ -332,17 +438,24 @@ export async function openRaffle(ctx: AppContext, adminId: string | null, id: st
     if (row.deadline.getTime() < ctx.now() + 3_600_000) {
       throw new HttpError('INVALID_INPUT', 'The deadline must be at least an hour away to open a raffle.')
     }
-    const [count] = await tx.select({ n: sql<number>`count(*)::int` }).from(rafflePrizes).where(eq(rafflePrizes.raffleId, id))
-    if ((count?.n ?? 0) < 1) throw new HttpError('INVALID_INPUT', 'Add at least one prize before publishing.')
+    const prizes = await tx.select().from(rafflePrizes).where(eq(rafflePrizes.raffleId, id))
+    if (prizes.length < 1) throw new HttpError('INVALID_INPUT', 'Add at least one prize before publishing.')
+    // The money guard: refuses a raffle whose entries would not pay for it, and locks its numbers
+    const mode = row.mode === 'sell_out' ? 'sell_out' : 'dated'
+    const plan = lockPlan(
+      await guardParams(tx, ctx.now()),
+      { mode, fallback: row.fallback, threshold: mode === 'dated' ? row.threshold : null, entriesTarget: row.entriesTarget, entryPriceRaffs: row.entryPriceRaffs, deliveryNaira: row.deliveryNaira, prizes },
+      new Date(ctx.now()),
+    )
     // The draw seed is fixed now and its SHA-256 published, so the result cannot be steered later
     const { seed, commitment } = newDrawSeed()
     await tx
       .update(raffles)
-      .set({ status: 'open', openedAt: sql`now()`, drawSeed: seed, seedCommitment: commitment, updatedAt: sql`now()` })
+      .set({ status: 'open', openedAt: sql`now()`, drawSeed: seed, seedCommitment: commitment, mode, threshold: plan.threshold, plan, updatedAt: sql`now()` })
       .where(eq(raffles.id, id))
     // The bot tells everyone with new raffle alerts on (queued; sent by the workers)
-    const broadcastId = await announceRaffleOpened(tx, row, count?.n ?? 1, adminId)
-    await appendAudit(tx, { adminId, action: 'raffle.open', targetType: 'raffle', targetId: id, after: { broadcastId, commitment } })
+    const broadcastId = await announceRaffleOpened(tx, row, prizes.length, adminId)
+    await appendAudit(tx, { adminId, action: 'raffle.open', targetType: 'raffle', targetId: id, after: { broadcastId, commitment, plan } })
   })
   return getRaffle(ctx, id)
 }
@@ -702,6 +815,7 @@ export async function overview(ctx: AppContext): Promise<AdminOverview> {
     },
     phones: { withPhone: u?.withPhone ?? 0, withoutPhone: (u?.total ?? 0) - (u?.withPhone ?? 0) },
     bot: { reachable: u?.reachable ?? 0, blocked: u?.blocked ?? 0, sentLast24h: outbox.sentLast24h, pending: outbox.pending },
+    rewardsPending: (await ctx.db.select({ n: sql<number>`count(*)::int` }).from(consolationRewards).where(eq(consolationRewards.status, 'pending')))[0]?.n ?? 0,
   }
 }
 

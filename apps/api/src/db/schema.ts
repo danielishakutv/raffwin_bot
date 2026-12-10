@@ -7,6 +7,7 @@
  * may need a feature newer than 14.
  */
 import { sql } from 'drizzle-orm'
+import type { RaffleOutcome, RafflePlan } from '@raffwin/shared'
 import {
   type AnyPgColumn,
   bigint,
@@ -308,6 +309,22 @@ export const raffles = pgTable(
     createdByAdminId: uuid('created_by_admin_id'),
     /** "Run again": the raffle this draft was copied from (which itself never changes) */
     copiedFromRaffleId: uuid('copied_from_raffle_id').references((): AnyPgColumn => raffles.id),
+    /**
+     * The money guard (10 Dec): 'sell_out' draws a few minutes after the
+     * threshold is sold; 'dated' draws at the deadline. Below the threshold at
+     * the deadline, `fallback` decides: refund, or a consolation draw of
+     * airtime, data or Raffs. Raffles from before the guard are 'classic'.
+     */
+    mode: text('mode', { enum: ['classic', 'sell_out', 'dated'] }).notNull().default('classic'),
+    /** Entries that unlock the prizes; for drafts the admin's choice, null = the guard's target */
+    threshold: integer('threshold'),
+    fallback: text('fallback', { enum: ['refund', 'airtime', 'data', 'raffs'] }).notNull().default('refund'),
+    /** Delivery budget per physical prize, in naira */
+    deliveryNaira: integer('delivery_naira').notNull().default(0),
+    /** The guard's numbers, locked when the raffle opens (RafflePlan in @raffwin/shared) */
+    plan: jsonb('plan').$type<RafflePlan>(),
+    /** How the draw ended: prizes drawn, or a consolation draw (shape, pool) */
+    outcome: jsonb('outcome').$type<RaffleOutcome>(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -336,6 +353,43 @@ export const rafflePrizes = pgTable(
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex('raffle_prizes_position_key').on(t.raffleId, t.position)],
+)
+
+/**
+ * A consolation draw's winners (money guard, 10 Dec): at most 3 per raffle.
+ * Raffs rewards are credited by the draw ('credited'); airtime and data wait
+ * for an admin to send them by hand ('pending' -> 'sent'), or a provider later.
+ * The phone is the one on file at the draw, so the admin knows where to send.
+ */
+export const consolationRewards = pgTable(
+  'consolation_rewards',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    raffleId: uuid('raffle_id')
+      .notNull()
+      .references(() => raffles.id),
+    position: integer('position').notNull(),
+    /** Null only once the winner deleted their account */
+    userId: uuid('user_id').references(() => users.id),
+    ticket: integer('ticket').notNull(),
+    kind: text('kind', { enum: ['airtime', 'data', 'raffs'] }).notNull(),
+    amountNaira: integer('amount_naira').notNull(),
+    /** Raffs credited (kind 'raffs'), else 0 */
+    raffs: integer('raffs').notNull().default(0),
+    phone: text('phone'),
+    status: text('status', { enum: ['pending', 'sent', 'credited'] }).notNull(),
+    network: text('network'),
+    /** The provider's or the admin's reference for the top-up */
+    sentReference: text('sent_reference'),
+    sentNote: text('sent_note'),
+    sentByAdminId: uuid('sent_by_admin_id'),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex('consolation_rewards_place_key').on(t.raffleId, t.position),
+    index('consolation_rewards_status_idx').on(t.status, t.createdAt),
+  ],
 )
 
 export const entries = pgTable(

@@ -92,7 +92,8 @@ export async function remindOne(ctx: AppContext, raffleId: string): Promise<{ st
     const at = LAGOS_CLOCK.format(raffle.deadline)
     const when = inMinutes(left)
     const [prizes] = await tx.select({ n: sql<number>`count(*)::int` }).from(rafflePrizes).where(eq(rafflePrizes.raffleId, raffleId))
-    const need = minEntriesToDraw(prizes?.n ?? 1)
+    const plan = raffle.plan
+    const need = plan ? Math.max(plan.threshold, minEntriesToDraw(prizes?.n ?? 1)) : minEntriesToDraw(prizes?.n ?? 1)
     const button = openAppButton(ctx, 'Open Raffle Win', `raffles/${raffleId}`)
 
     // Entrants: their own message, with their tickets
@@ -103,9 +104,13 @@ export async function remindOne(ctx: AppContext, raffleId: string): Promise<{ st
       .where(and(eq(entries.raffleId, raffleId), eq(users.status, 'active'), sql`${users.botBlockedAt} is null`, sql`${featureSql('draw_reminders')} = true`))
       .groupBy(users.id, users.telegramId)
     if (holders.length) {
+      const below =
+        plan && plan.fallback !== 'refund'
+          ? `the prizes are not drawn and up to 3 entrants win ${plan.fallback === 'raffs' ? 'Raffs' : plan.fallback} instead`
+          : 'it is not drawn and every entry is refunded in full'
       const short =
         raffle.entriesCount < need
-          ? `\n\nIt has ${raffle.entriesCount} of the ${need} entries it needs to be drawn. If it is still short at the deadline, it is not drawn and every entry is refunded in full. Invite a friend to enter.`
+          ? `\n\nIt has ${raffle.entriesCount} of the ${need} entries it needs to be drawn. If it is still short at the deadline, ${below}. Invite a friend to enter.`
           : ''
       await tx
         .insert(notifications)

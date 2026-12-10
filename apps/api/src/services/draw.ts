@@ -9,6 +9,9 @@
  *   at deadline  fewer than minEntriesToDraw() tickets sold (5, or the number of
  *                prizes if larger): nothing to draw, so the raffle is cancelled and
  *                every entry refunded in full (approvals.cancelRaffle);
+ *                a guarded raffle (plan locked at opening) short of its threshold:
+ *                refunded the same way, or a consolation draw (drawConsolation)
+ *                of at most 3 winners sharing the pool, as the plan says;
  *                otherwise one winning ticket per place, distinct tickets, picked
  *                from the seed (pickWinningTickets), Raffs prizes credited, the
  *                seed published, the winners and every entrant told by the bot
@@ -19,9 +22,19 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { and, asc, desc, eq, isNull, lte, sql } from 'drizzle-orm'
-import { minEntriesToDraw, prizeLabel } from '@raffwin/shared'
+import {
+  consolationAmounts,
+  consolationPool,
+  eligibleShapes,
+  minEntriesToDraw,
+  prizeLabel,
+  REWARD_STEP_NAIRA,
+  type ConsolationShape,
+  type RafflePlan,
+  type RewardKind,
+} from '@raffwin/shared'
 import type { AppContext } from '../context'
-import { entries, rafflePrizes, raffles, users, type RaffleRow } from '../db/schema'
+import { consolationRewards, entries, rafflePrizes, raffles, users, type RaffleRow } from '../db/schema'
 import { appendAudit } from '../admin/audit'
 import { cancelRaffle } from '../admin/approvals'
 import { escapeHtml } from '../lib/html'
@@ -136,9 +149,202 @@ export async function settleRaffle(ctx: AppContext, raffleId: string): Promise<'
       return 'cancelled'
     }
 
+    const plan = raffle.plan
+    if (plan && raffle.entriesCount < plan.threshold) {
+      const consolation = plan.fallback === 'refund' ? null : await drawConsolation(ctx, tx, raffle, plan, plan.fallback, at)
+      if (consolation) return 'drawn'
+      const notReached = { sold: raffle.entriesCount, need: plan.threshold }
+      const result = await cancelRaffle(tx, raffleId, null, at, notReached)
+      await appendAudit(tx, {
+        adminId: null,
+        action: 'raffle.not_drawn',
+        targetType: 'raffle',
+        targetId: raffleId,
+        after: { reason: plan.fallback === 'refund' ? 'below_threshold' : 'below_threshold_no_consolation', ...notReached, ...result },
+      })
+      return 'cancelled'
+    }
+
     await drawWinners(ctx, tx, raffle, prizes, at)
     return 'drawn'
   })
+}
+
+/** A whole number from SHA-256 of `input`, mod `n` */
+function hashMod(input: string, n: number): number {
+  return Number(BigInt(`0x${createHash('sha256').update(input).digest('hex')}`) % BigInt(n))
+}
+
+const nairaText = (n: number) => `₦${n.toLocaleString('en-NG')}`
+
+function rewardLabel(kind: RewardKind, amountNaira: number, raffs: number): string {
+  if (kind === 'raffs') return `${raffs.toLocaleString('en-NG')} Raffs`
+  return `${nairaText(amountNaira)} ${kind === 'data' ? 'data' : 'airtime'}`
+}
+
+/**
+ * The threshold was not reached (owner, 10 Dec): the prizes are not drawn.
+ * The pool is what the sold entries brought in less the margin; at most 3
+ * different players win from it, in one of three shapes picked from the seed
+ * among those the pool allows (CONSOLATION_METHOD): one big winner, two who
+ * share it, or three who get about 60% of what they spent. Raffs are credited
+ * now; airtime and data wait for an admin to send them. Null when the pool
+ * allows no shape (then the caller refunds everyone).
+ */
+async function drawConsolation(ctx: AppContext, tx: Tx, raffle: RaffleRow, plan: RafflePlan, kind: RewardKind, at: Date): Promise<'drawn' | null> {
+  const sold = raffle.entriesCount
+  const list = await tx
+    .select({ userId: entries.userId, ticketFrom: entries.ticketFrom, ticketTo: entries.ticketTo, raffsSpent: entries.raffsSpent })
+    .from(entries)
+    .where(eq(entries.raffleId, raffle.id))
+    .orderBy(asc(entries.ticketFrom))
+  const spent = new Map<string, number>()
+  for (const e of list) spent.set(e.userId, (spent.get(e.userId) ?? 0) + e.raffsSpent)
+
+  const pool = consolationPool(plan, sold)
+  const minReward = kind === 'raffs' ? Math.max(1, Math.ceil(plan.baseNairaPerRaff)) : plan.minRewardNaira
+  const shapes = eligibleShapes(pool, spent.size, minReward)
+  if (shapes.length === 0) return null
+
+  const late = !raffle.drawSeed
+  const seed = raffle.drawSeed ?? newDrawSeed().seed
+  const commitment = raffle.seedCommitment ?? sha256Hex(seed)
+  const shape = shapes[hashMod(`${seed}:${raffle.id}:${sold}:shape`, shapes.length)] as ConsolationShape
+
+  // Winning tickets, each from a player who has not won yet
+  const ownerOf = (ticket: number): string => {
+    let lo = 0
+    let hi = list.length - 1
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      const e = list[mid] as (typeof list)[number]
+      if (ticket < e.ticketFrom) hi = mid - 1
+      else if (ticket > e.ticketTo) lo = mid + 1
+      else return e.userId
+    }
+    throw new Error(`raffle ${raffle.id}: no entry holds ticket ${ticket} of ${sold}`)
+  }
+  const picks: { ticket: number; userId: string }[] = []
+  for (let place = 1; place <= shape; place++) {
+    for (let attempt = 0; ; attempt++) {
+      if (attempt > 100_000) throw new Error(`raffle ${raffle.id}: no new winner found for consolation place ${place}`)
+      const ticket = hashMod(`${seed}:${raffle.id}:${sold}:c${place}:${attempt}`, sold) + 1
+      const userId = ownerOf(ticket)
+      if (!picks.some((p) => p.userId === userId)) {
+        picks.push({ ticket, userId })
+        break
+      }
+    }
+  }
+  const amounts = consolationAmounts(
+    shape,
+    pool,
+    picks.map((p) => (spent.get(p.userId) ?? 0) * plan.baseNairaPerRaff),
+    minReward,
+    kind === 'raffs' ? 1 : REWARD_STEP_NAIRA,
+  )
+
+  // Raffle locked first, then the winners in id order (the global lock order)
+  const ids = [...new Set(picks.map((p) => p.userId))].sort()
+  const people = await tx
+    .select({ id: users.id, telegramId: users.telegramId, username: users.username, fullName: users.fullName, tgFirstName: users.tgFirstName, phone: users.phone })
+    .from(users)
+    .where(sql`${users.id} = any(${sql.param(ids)}::uuid[])`)
+    .orderBy(asc(users.id))
+    .for('update')
+  const byId = new Map(people.map((p) => [p.id, p]))
+
+  const results: { position: number; ticket: number; userId: string; name: string; label: string; amountNaira: number; raffs: number }[] = []
+  for (const [i, pick] of picks.entries()) {
+    const person = byId.get(pick.userId)
+    if (!person) throw new Error(`winner ${pick.userId} not found`)
+    const raffs = kind === 'raffs' ? Math.max(1, Math.floor((amounts[i] as number) / plan.baseNairaPerRaff)) : 0
+    const amountNaira = kind === 'raffs' ? Math.max(1, Math.round(raffs * plan.baseNairaPerRaff)) : (amounts[i] as number)
+    const [reward] = await tx
+      .insert(consolationRewards)
+      .values({
+        raffleId: raffle.id,
+        position: i + 1,
+        userId: person.id,
+        ticket: pick.ticket,
+        kind,
+        amountNaira,
+        raffs,
+        phone: person.phone,
+        status: kind === 'raffs' ? 'credited' : 'pending',
+      })
+      .returning({ id: consolationRewards.id })
+    if (!reward) throw new Error('consolation reward insert returned no row')
+    const label = rewardLabel(kind, amountNaira, raffs)
+    if (raffs) {
+      await post(tx, {
+        userId: person.id,
+        type: 'prize',
+        raffs,
+        note: `Consolation prize: ${label} (${raffle.prizeName}, ticket ${pick.ticket})`,
+        referenceType: 'consolation_reward',
+        referenceId: reward.id,
+      })
+    }
+    results.push({ position: i + 1, ticket: pick.ticket, userId: person.id, name: publicName(person), label, amountNaira, raffs })
+  }
+
+  const rewardsNaira = results.reduce((sum, r) => sum + r.amountNaira, 0)
+  await stopDrawReminders(tx, raffle.id, at)
+  await tx
+    .update(raffles)
+    .set({
+      status: 'drawn',
+      drawnAt: at,
+      drawSeed: seed,
+      seedCommitment: commitment,
+      outcome: { type: 'consolation', sold, threshold: plan.threshold, shape, poolNaira: pool, kind, rewardsNaira },
+      updatedAt: sql`now()`,
+    })
+    .where(eq(raffles.id, raffle.id))
+  await appendAudit(tx, {
+    adminId: null,
+    action: 'raffle.consolation_drawn',
+    targetType: 'raffle',
+    targetId: raffle.id,
+    after: { sold, threshold: plan.threshold, seed, commitment, committedLate: late, shape, poolNaira: pool, rewardsNaira, kind, winners: results.map(({ position, ticket, userId, amountNaira, raffs }) => ({ position, ticket, userId, amountNaira, raffs })) },
+  })
+
+  const board = results.map((r) => `${prizeLabel(r.position, results.length)}: ${r.name} (ticket ${r.ticket}) wins ${r.label}`)
+  await createBroadcast(tx, {
+    kind: 'raffle_drawn',
+    title: `Consolation winners: ${raffle.prizeName}`,
+    text: [
+      `The ${raffle.prizeName} needed ${plan.threshold.toLocaleString('en-NG')} entries and ${sold.toLocaleString('en-NG')} were sold, so it was not drawn. Instead, a consolation draw:`,
+      '',
+      ...board,
+      '',
+      'Open Raffle Win to watch it and see the next raffles.',
+    ].join('\n'),
+    openButton: true,
+    audience: { type: 'all' },
+    refType: 'raffle',
+    refId: raffle.id,
+    adminId: null,
+  })
+  const button = openAppButton(ctx, 'See my win')
+  for (const r of results) {
+    const person = byId.get(r.userId)
+    if (!person) continue
+    const how =
+      kind === 'raffs'
+        ? `${r.raffs.toLocaleString('en-NG')} Raffs are already in your balance.`
+        : `We will send it to ${escapeHtml(person.phone ?? 'the phone number on your account')} shortly, and tell you here when it is sent.${person.phone ? '' : ' Add your phone number in the app so we can send it.'}`
+    await enqueue(tx, {
+      userId: person.id,
+      telegramId: person.telegramId,
+      kind: 'raffle_won',
+      text: [`<b>You won ${escapeHtml(r.label)}!</b>`, '', `The ${escapeHtml(raffle.prizeName)} raffle did not reach its entries, so it ran a consolation draw, and your ticket ${r.ticket} won.`, '', how].join('\n'),
+      buttons: button ? [[button]] : null,
+      dedupeKey: `won:${raffle.id}:c${r.position}`,
+    })
+  }
+  return 'drawn'
 }
 
 type PrizeRow = typeof rafflePrizes.$inferSelect
@@ -201,7 +407,7 @@ async function drawWinners(ctx: AppContext, tx: Tx, raffle: RaffleRow, prizes: P
   await stopDrawReminders(tx, raffle.id, at)
   await tx
     .update(raffles)
-    .set({ status: 'drawn', drawnAt: at, drawSeed: seed, seedCommitment: commitment, updatedAt: sql`now()` })
+    .set({ status: 'drawn', drawnAt: at, drawSeed: seed, seedCommitment: commitment, ...(raffle.plan ? { outcome: { type: 'prizes' as const, sold } } : {}), updatedAt: sql`now()` })
     .where(eq(raffles.id, raffle.id))
   await appendAudit(tx, {
     adminId: null,

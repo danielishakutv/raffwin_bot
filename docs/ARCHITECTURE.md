@@ -93,6 +93,19 @@ Admins can change their own password. Super admins add, reset and disable admins
   database itself refuses self-approval. A bulk adjustment (the same amount for up to 500
   players picked in Admin > Players, at most 10,000,000 Raffs in all) is one approval,
   applied to every player or none; a bulk debit never takes anyone below zero.
+- **Money guard** (`services/guard.ts`, `@raffwin/shared` guard.ts). A raffle is published
+  only if the entries it waits for (its threshold) pay for its prizes, their delivery and the
+  margin (Settings > Money guard; 30% by default). Each entry is valued the cautious way: a
+  Raff at the lowest price the sales site can sell it for (base, less the biggest hourly drop,
+  over the biggest package bonus), less the payment fee (Paystack plus ₦50 on a typical
+  purchase), 10% referrals and the share of Raffs given free (measured over 90 days, never
+  below a floor). Publishing locks these numbers on the raffle (`raffles.plan`); players see
+  the threshold, the fallback and the per-player cap (15% of the threshold). A sell-out raffle
+  draws five minutes after its last entry; a dated one at its deadline. Below the threshold
+  at the deadline it refunds everyone, or runs a consolation draw from the same seed: at most
+  3 different players share the pool (what came in less the margin) as one big reward, two
+  equal ones, or three of about 60% of what each spent. Raffs rewards are credited at once;
+  airtime and data wait in `consolation_rewards` for an admin to send and mark as sent.
 
 ## 5. Prize delivery (KYC)
 

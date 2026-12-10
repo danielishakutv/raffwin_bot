@@ -7,13 +7,19 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { and, eq, sql } from 'drizzle-orm'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { MIN_DRAW_ENTRIES, minEntriesToDraw, type Raffle } from '@raffwin/shared'
 import { hashPassword, issueTicket } from '../src/admin/session'
 import { adminUsers, auditLog, broadcasts, ledger, notifications, rafflePrizes, raffles, users } from '../src/db/schema'
 import { ensureSeedCommitments, newDrawSeed, pickWinningTickets, publicName, settleRaffle } from '../src/services/draw'
 import { createRaffle, credit, member as open } from './fixtures'
 import { contactProof, initData, nigerianPhone, telegramId, testApp } from './helpers'
+
+// Not about the money guard: fixed inputs, so the raffles here open as before (guard-fixture.ts)
+vi.mock('../src/services/guard', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/services/guard')>()),
+  guardParams: async () => (await import('./guard-fixture')).PLAIN_GUARD,
+}))
 
 const { http, db, ctx } = testApp()
 
@@ -201,7 +207,7 @@ describe('admin and the draw', () => {
 
   it('opening a raffle fixes its seed and publishes the commitment', async () => {
     const auth = await superAdmin()
-    const raffle = await createRaffle(db, { status: 'draft', openedAt: null, deadline: new Date(Date.now() + 3 * 86_400_000) })
+    const raffle = await createRaffle(db, { status: 'draft', openedAt: null, entriesTarget: 200, deadline: new Date(Date.now() + 3 * 86_400_000) })
     const res = await http.post(`/admin/v1/raffles/${raffle.id}/open`).set(auth)
     expect(res.status, JSON.stringify(res.body)).toBe(200)
     const [row] = await db.select().from(raffles).where(eq(raffles.id, raffle.id))

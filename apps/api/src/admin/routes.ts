@@ -18,6 +18,8 @@ import {
   MEDIA_TYPES,
   mediaFetchBody,
   raffleBody,
+  guardSettingsBody,
+  rewardSentBody,
   rateBaseBody,
   reasonBody,
   salesOptionsBody,
@@ -49,6 +51,7 @@ import * as devices from './devices'
 import { deviceSignInBrowser, deviceSignInTelegram } from './devices'
 import * as risk from './risk'
 import * as dataReset from './data-reset'
+import * as guard from './guard'
 import { fetchRemoteImage, storeUpload } from '../services/media'
 import { forgetRaffles } from '../lib/shared-cache'
 import type { Period } from './finance'
@@ -322,6 +325,22 @@ export function adminRoutes(ctx: AppContext): Router {
 
   r.get('/settings', authed, perm('settings.read'), async (_req, res) => {
     res.json(await ops.getSettingsView(ctx))
+  })
+  // The money guard: everyone who reads raffles sees what it works with; super admins change it
+  r.get('/guard', authed, perm('raffles.read'), async (_req, res) => {
+    res.json(await guard.getGuard(ctx))
+  })
+  r.put('/guard', authed, perm('settings.limits.write'), async (req, res) => {
+    res.json(await guard.putGuard(ctx, adminId(req), guardSettingsBody.parse(req.body)))
+  })
+  // Consolation airtime and data to send by hand
+  r.get('/rewards/pending', authed, perm('raffles.read'), async (_req, res) => {
+    res.json(await guard.pendingRewards(ctx))
+  })
+  r.post('/rewards/:id/sent', authed, async (req, res) => {
+    const role = adminOf(req).user.role
+    if (!can(role, 'raffles.write') && !can(role, 'finance.write')) throw new HttpError('FORBIDDEN', 'Your role cannot mark rewards as sent.')
+    res.json(await guard.markRewardSent(ctx, adminId(req), idParam(req), rewardSentBody.parse(req.body)))
   })
   r.put('/settings/limits', authed, perm('settings.limits.write'), async (req, res) => {
     res.json(await ops.putLimits(ctx, adminId(req), limitsBody.parse(req.body)))

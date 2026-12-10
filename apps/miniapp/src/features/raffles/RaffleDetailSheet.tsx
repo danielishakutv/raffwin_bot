@@ -1,6 +1,6 @@
 import { Clock, Fingerprint, ShieldCheck, Ticket, Trophy, Users } from 'lucide-react'
 import { useState } from 'react'
-import { DRAW_METHOD, minEntriesToDraw } from '@raffwin/shared'
+import { CONSOLATION_METHOD, DRAW_METHOD, drawRuleText, FALLBACK_LABEL, minEntriesToDraw } from '@raffwin/shared'
 import { BouncyButton } from '@/components/ui/BouncyButton'
 import { Chip } from '@/components/ui/Chip'
 import { cn } from '@/components/ui/cn'
@@ -50,7 +50,7 @@ function DrawProof({ raffle }: { raffle: Raffle }) {
               Raffle id <code className="break-all font-mono text-[11px] text-cloud">{raffle.id}</code>, {formatInt(raffle.entriesCount)} tickets sold, winning tickets{' '}
               <span className="nums font-bold text-cloud">{tickets.map((t) => `#${t ?? '?'}`).join(', ')}</span> (1st first).
             </p>
-            <p className="text-haze">{DRAW_METHOD}</p>
+            <p className="text-haze">{raffle.outcome === 'consolation' ? CONSOLATION_METHOD : DRAW_METHOD}</p>
           </>
         ) : (
           <p className="text-haze">The seed itself appears here with the winners, so anyone can check that they came from it.</p>
@@ -123,8 +123,17 @@ export function RaffleDetailSheet({ raffle, onClose, enterImmediately = false, o
                 <Countdown target={raffle.deadline} variant="segments" className="mt-2" />
               )}
               <p className="mt-2 text-[12px] text-haze">
-                Deadline: {formatDateTime(raffle.deadline)}. The draw happens at that exact moment, live in the app, if at least {minEntriesToDraw(raffle.winners.length)} entries
-                were sold; with fewer, every entry is refunded in full.
+                Deadline: {formatDateTime(raffle.deadline)}.{' '}
+                {drawRuleText(
+                  {
+                    prizeName: raffle.prizeName,
+                    entriesTarget: raffle.entriesTarget,
+                    mode: raffle.guard?.mode ?? 'classic',
+                    threshold: raffle.guard?.threshold ?? null,
+                    fallback: raffle.guard?.fallback ?? 'refund',
+                  },
+                  minEntriesToDraw(raffle.guard ? 1 : raffle.winners.length),
+                )}
               </p>
             </section>
 
@@ -138,6 +147,24 @@ export function RaffleDetailSheet({ raffle, onClose, enterImmediately = false, o
                 </p>
               </div>
               <ProgressBar value={raffle.entriesCount / raffle.entriesTarget} className="mt-2" height={8} />
+              {raffle.guard && raffle.guard.mode === 'dated' && raffle.guard.threshold < raffle.entriesTarget && (
+                <p className="mt-2 text-[12px] text-mist">
+                  {raffle.entriesCount >= raffle.guard.threshold ? (
+                    <span className="font-bold text-mint">Prizes unlocked: {formatInt(raffle.guard.threshold)} entries reached.</span>
+                  ) : (
+                    <>
+                      The prizes unlock at <span className="nums font-bold text-cloud">{formatInt(raffle.guard.threshold)}</span> entries:{' '}
+                      <span className="nums font-bold text-cloud">{formatInt(raffle.guard.threshold - raffle.entriesCount)}</span> to go.
+                    </>
+                  )}
+                </p>
+              )}
+              {raffle.guard && (
+                <p className="mt-1 text-[12px] text-haze">
+                  One player may hold up to {formatInt(raffle.guard.maxPerPlayer)} entries.
+                  {raffle.guard.fallback !== 'refund' && ` If it falls short: ${FALLBACK_LABEL[raffle.guard.fallback].toLowerCase()}.`}
+                </p>
+              )}
               <div className="mt-3 grid grid-cols-2 gap-3 text-[13px]">
                 <div>
                   <p className="text-mist">Pool target</p>
@@ -154,8 +181,14 @@ export function RaffleDetailSheet({ raffle, onClose, enterImmediately = false, o
 
             <section>
               <h4 className="flex items-center gap-2 text-[15px] font-bold">
-                <Trophy size={16} className="text-sun" /> {raffle.winners.length === 1 ? 'The prize' : winnersLabel(raffle.winners.length)}
+                <Trophy size={16} className="text-sun" />{' '}
+                {raffle.outcome === 'consolation' ? 'Consolation winners' : raffle.winners.length === 1 ? 'The prize' : winnersLabel(raffle.winners.length)}
               </h4>
+              {raffle.outcome === 'consolation' && raffle.guard && (
+                <p className="mt-1 text-[12px] text-mist">
+                  {formatInt(raffle.entriesCount)} of the {formatInt(raffle.guard.threshold)} entries needed were sold, so the {raffle.prizeName} was not unlocked. These entrants won instead.
+                </p>
+              )}
               <div className="mt-2">
                 {status === 'drawing' || status === 'drawn' ? (
                   <DrawReveal key={raffle.id} raffle={raffle} />

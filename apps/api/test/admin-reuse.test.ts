@@ -4,13 +4,19 @@
  */
 import { randomUUID } from 'node:crypto'
 import { and, eq, sql } from 'drizzle-orm'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { AdminRaffle } from '@raffwin/shared/admin-types'
 import { hashPassword, issueTicket } from '../src/admin/session'
 import { adminUsers, auditLog, notifications, rafflePrizes, raffles, type AdminRole } from '../src/db/schema'
 import { newDrawSeed, settleRaffle } from '../src/services/draw'
 import { createRaffle, credit, member as open } from './fixtures'
 import { contactProof, initData, nigerianPhone, telegramId, testApp } from './helpers'
+
+// Not about the money guard: fixed inputs, so the raffles here open as before (guard-fixture.ts)
+vi.mock('../src/services/guard', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/services/guard')>()),
+  guardParams: async () => (await import('./guard-fixture')).PLAIN_GUARD,
+}))
 
 const { http, db, ctx } = testApp({ PUBLIC_APP_URL: 'https://raffwintest.example/' })
 
@@ -66,7 +72,7 @@ describe('run a raffle again', () => {
   it('copies a drawn raffle into a new draft; the original keeps its winners and status', async () => {
     const admin = await signIn('raffle_manager')
     const { seed, commitment } = newDrawSeed()
-    const src = await createRaffle(db, { entryPriceRaffs: 10, drawSeed: seed, seedCommitment: commitment, imageUrl: '/v1/media/abc', description: 'Brand new', rules: ['One per person'] })
+    const src = await createRaffle(db, { entryPriceRaffs: 10, entriesTarget: 5000, drawSeed: seed, seedCommitment: commitment, imageUrl: '/v1/media/abc', description: 'Brand new', rules: ['One per person'] })
     await db.update(rafflePrizes).set({ costNaira: 120_000 }).where(and(eq(rafflePrizes.raffleId, src.id), eq(rafflePrizes.position, 1)))
     // Six tickets, then the draw
     for (let i = 0; i < 2; i++) {

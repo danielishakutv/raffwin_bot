@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { and, eq, gte, sql } from 'drizzle-orm'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { AdminApproval, AdminFinance, AdminOverview, AdminRaffle, AdminUserDetail } from '@raffwin/shared/admin-types'
 import { verifyChain } from '../src/admin/audit'
 import { hashPassword, issueTicket } from '../src/admin/session'
@@ -8,6 +8,12 @@ import { recordSecurityEvent } from '../src/lib/security-events'
 import { adminSessions, adminUsers, approvals, raffles, securityEvents, type AdminRole } from '../src/db/schema'
 import { createRaffle, credit, member as open } from './fixtures'
 import { contactProof, initData, nigerianPhone, telegramId, testApp } from './helpers'
+
+// Not about the money guard: fixed inputs, so the raffles here open as before (guard-fixture.ts)
+vi.mock('../src/services/guard', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/services/guard')>()),
+  guardParams: async () => (await import('./guard-fixture')).PLAIN_GUARD,
+}))
 
 const { http, db, ctx, clock } = testApp()
 
@@ -65,7 +71,7 @@ function raffleInput(overrides: Record<string, unknown> = {}) {
     description: 'Brand new, sealed.',
     rules: ['Three winners'],
     prizes: [
-      { position: 1, prizeItem: 'Samsung Galaxy A15', prizeType: 'physical' },
+      { position: 1, prizeItem: 'Samsung Galaxy A15', prizeType: 'physical', costNaira: 100_000 },
       { position: 2, prizeItem: '10,000 Raffs credit', prizeType: 'raffs_credit', raffsValue: 10_000 },
       { position: 3, prizeItem: '2,000 Raffs credit', prizeType: 'raffs_credit', raffsValue: 2_000 },
     ],
@@ -430,7 +436,8 @@ describe('managing open raffles', () => {
   it('lets a super admin change an open raffle, never below what is sold', async () => {
     const boss = await makeAdmin('super_admin')
     const manager = await makeAdmin('raffle_manager')
-    const created = await write(boss, '/admin/v1/raffles', raffleInput())
+    // Unlocks at all 500 entries, which leaves room for dearer prizes later (the money guard)
+    const created = await write(boss, '/admin/v1/raffles', raffleInput({ threshold: 500 }))
     await write(boss, `/admin/v1/raffles/${created.body.id}/open`)
     const player = await member(http)
     await credit(db, player.userId, 1000)
@@ -438,13 +445,13 @@ describe('managing open raffles', () => {
 
     const later = new Date(Date.now() + 9 * 86_400_000).toISOString()
     const edit = await put(boss, `/admin/v1/raffles/${created.body.id}`, raffleInput({ entryPriceRaffs: 70, entriesTarget: 800, deadline: later, prizes: [
-      { position: 1, prizeItem: 'Samsung Galaxy A25', prizeType: 'physical', costNaira: 240_000 },
+      { position: 1, prizeItem: 'Samsung Galaxy A25', prizeType: 'physical', costNaira: 120_000 },
       { position: 2, prizeItem: '10,000 Raffs credit', prizeType: 'raffs_credit', raffsValue: 10_000 },
       { position: 3, prizeItem: 'Oraimo earbuds', prizeType: 'physical', costNaira: 25_000 },
     ] }))
     expect(edit.status, JSON.stringify(edit.body)).toBe(200)
     expect(edit.body).toMatchObject({ status: 'open', entryPriceRaffs: 70, entriesTarget: 800, entriesCount: 5 })
-    expect(edit.body.prizes[0]).toMatchObject({ prizeItem: 'Samsung Galaxy A25', costNaira: 240_000 })
+    expect(edit.body.prizes[0]).toMatchObject({ prizeItem: 'Samsung Galaxy A25', costNaira: 120_000 })
 
     const below = await put(boss, `/admin/v1/raffles/${created.body.id}`, raffleInput({ entriesTarget: 4 }))
     expect(below.status).toBe(400)
@@ -645,7 +652,7 @@ describe('prizes: one by default, any number in order', () => {
 
   it('runs a raffle with a single prize', async () => {
     const m = await makeAdmin('raffle_manager')
-    const created = await write(m, '/admin/v1/raffles', raffleInput({ prizes: [{ position: 1, prizeItem: 'Samsung Galaxy A15', prizeType: 'physical' }] }))
+    const created = await write(m, '/admin/v1/raffles', raffleInput({ prizes: [{ position: 1, prizeItem: 'Samsung Galaxy A15', prizeType: 'physical', costNaira: 100_000 }] }))
     expect(created.status, JSON.stringify(created.body)).toBe(201)
     expect((await write(m, `/admin/v1/raffles/${created.body.id}/open`)).body.status).toBe('open')
     const player = await member(http)
@@ -673,7 +680,7 @@ describe('prizes: one by default, any number in order', () => {
   it('lets a draft drop places, but an open raffle with entries only gain them', async () => {
     const boss = await makeAdmin('super_admin')
     const draft = await write(boss, '/admin/v1/raffles', raffleInput({ prizes: places(5) }))
-    const trimmed = await put(boss, `/admin/v1/raffles/${draft.body.id}`, raffleInput({ prizes: places(2) }))
+    const trimmed = await put(boss, `/admin/v1/raffles/${draft.body.id}`, raffleInput({ prizes: places(2), threshold: 500 }))
     expect(trimmed.status, JSON.stringify(trimmed.body)).toBe(200)
     expect((trimmed.body as AdminRaffle).prizes).toHaveLength(2)
 

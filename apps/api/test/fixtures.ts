@@ -34,7 +34,7 @@ export async function createRaffle(
     .returning()
   if (!row) throw new Error('raffle insert failed')
   await db.insert(rafflePrizes).values([
-    { raffleId: row.id, position: 1, prizeItem: 'Tecno Spark 20', prizeType: 'physical' },
+    { raffleId: row.id, position: 1, prizeItem: 'Tecno Spark 20', prizeType: 'physical', costNaira: 10_000 },
     { raffleId: row.id, position: 2, prizeItem: '5,000 Raffs credit', prizeType: 'raffs_credit', raffsValue: 5000 },
     { raffleId: row.id, position: 3, prizeItem: '1,000 Raffs credit', prizeType: 'raffs_credit', raffsValue: 1000 },
   ])

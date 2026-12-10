@@ -8,7 +8,7 @@
 import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm'
 import type { Entry, LiveSnapshot, Raffle, WinnerSlot } from '@raffwin/shared'
 import type { Db } from '../db/client'
-import { entries, rafflePrizes, raffles, users, type EntryRow, type RaffleRow } from '../db/schema'
+import { consolationRewards, entries, rafflePrizes, raffles, users, type EntryRow, type RaffleRow } from '../db/schema'
 import { HttpError } from '../lib/http-error'
 import { CACHE_KEYS, type SharedCache } from '../lib/shared-cache'
 import { publicName } from './draw'
@@ -43,6 +43,17 @@ export async function toRaffles(db: Db, rows: RaffleRow[]): Promise<Raffle[]> {
     .where(inArray(rafflePrizes.raffleId, ids))
     .orderBy(asc(rafflePrizes.position))
 
+  // Consolation winners, for raffles that ended that way
+  const consolationIds = rows.filter((r) => r.outcome?.type === 'consolation').map((r) => r.id)
+  const consolation = consolationIds.length
+    ? await db
+        .select({ c: consolationRewards, username: users.username, fullName: users.fullName, tgFirstName: users.tgFirstName })
+        .from(consolationRewards)
+        .leftJoin(users, eq(users.id, consolationRewards.userId))
+        .where(inArray(consolationRewards.raffleId, consolationIds))
+        .orderBy(asc(consolationRewards.position))
+    : []
+
   // Latest distinct entrants per raffle, newest first
   const entrantRows = await db.execute<{ raffle_id: string; username: string }>(sql`
     select raffle_id, username from (
@@ -58,7 +69,8 @@ export async function toRaffles(db: Db, rows: RaffleRow[]): Promise<Raffle[]> {
   `)
 
   return rows.map((r) => {
-    const winners: WinnerSlot[] = prizes
+    const consoled = r.outcome?.type === 'consolation'
+    const prizeWinners: WinnerSlot[] = prizes
       .filter((p) => p.prize.raffleId === r.id)
       .map((p) => {
         const drawn = r.status === 'drawn' && p.prize.winnerUserId !== null
@@ -70,6 +82,17 @@ export async function toRaffles(db: Db, rows: RaffleRow[]): Promise<Raffle[]> {
           ticket: drawn ? p.prize.winnerTicket : null,
         }
       })
+    const winners: WinnerSlot[] = consoled
+      ? consolation
+          .filter((x) => x.c.raffleId === r.id)
+          .map((x) => ({
+            position: x.c.position,
+            prizeItem: x.c.kind === 'raffs' ? `${x.c.raffs.toLocaleString('en-NG')} Raffs` : `₦${x.c.amountNaira.toLocaleString('en-NG')} ${x.c.kind}`,
+            username: x.username,
+            name: x.c.userId ? publicName({ username: x.username, fullName: x.fullName, tgFirstName: x.tgFirstName }) : 'A player',
+            ticket: x.c.ticket,
+          }))
+      : prizeWinners
     return {
       id: r.id,
       prizeName: r.prizeName,
@@ -90,6 +113,8 @@ export async function toRaffles(db: Db, rows: RaffleRow[]): Promise<Raffle[]> {
       seedCommitment: r.seedCommitment,
       drawSeed: r.status === 'drawn' ? r.drawSeed : null,
       entrants: entrantRows.rows.filter((e) => e.raffle_id === r.id).map((e) => e.username),
+      guard: r.plan ? { mode: r.plan.mode, threshold: r.plan.threshold, fallback: r.plan.fallback, maxPerPlayer: r.plan.maxPerPlayer } : null,
+      outcome: r.status === 'drawn' ? (consoled ? 'consolation' : 'prizes') : null,
     }
   })
 }

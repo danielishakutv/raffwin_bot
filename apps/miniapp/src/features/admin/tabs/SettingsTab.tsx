@@ -4,6 +4,7 @@ import { adminCall } from '../adminSession'
 import { useAction, useLoad } from '../hooks'
 import { Button, Card, Err, Field, Loading, Notice, PasswordInput, TabHeading, TextInput } from '../ui'
 import { DataReset } from './DataReset'
+import { MoneyGuard } from './MoneyGuard'
 import { RateAndSales } from './RateAndSales'
 import { MyDevices, TeamRisk } from './TeamSecurity'
 
@@ -56,6 +57,7 @@ export function SettingsTab({ can, superAdmin }: { can: string[]; superAdmin: bo
                   reload()
                 }}
               />
+              <MoneyGuard superAdmin={superAdmin} onDone={setMsg} />
               <Card title="Limits">
                 <div className="grid gap-3 sm:grid-cols-2">
                   {(

@@ -52,6 +52,7 @@ export function OverviewTab() {
                   ['Ledger consistent', o.ledgerConsistent ? <Badge tone="outline">yes</Badge> : <Badge tone="solid">NO · investigate now</Badge>],
                   ['Raffs owed to players', fmt(o.raffsOutstanding)],
                   ['Pending approvals', o.pendingApprovals ? <Badge tone="solid">{o.pendingApprovals}</Badge> : '0'],
+                  ['Airtime and data to send', o.rewardsPending ? <Badge tone="solid">{o.rewardsPending}</Badge> : '0'],
                 ]}
               />
             </Card>

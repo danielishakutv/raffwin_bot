@@ -13,7 +13,7 @@
  * locks both, so the lock order is global and deadlock-free.
  */
 import { and, asc, eq, gte, inArray, sql } from 'drizzle-orm'
-import { referralEarning, type Entry, type Raffle, type Transaction } from '@raffwin/shared'
+import { referralEarning, SELL_OUT_DRAW_DELAY_MS, type Entry, type Raffle, type Transaction } from '@raffwin/shared'
 import type { EnterRaffleBody } from '@raffwin/shared/schemas'
 import type { AppContext } from '../context'
 import { uniqueViolation } from '../db/client'
@@ -75,7 +75,7 @@ export async function enterRaffle(ctx: AppContext, player: UserRow, body: EnterR
         throw new HttpError('ACCOUNT_SUSPENDED', 'This account is suspended. Send /paysupport to the bot for help.')
       }
 
-      await checkCaps(ctx, tx, me.id, raffle.id, body.qty, body.qty * raffle.entryPriceRaffs, now)
+      await checkCaps(ctx, tx, me.id, raffle.id, body.qty, body.qty * raffle.entryPriceRaffs, now, raffle.plan?.maxPerPlayer ?? null)
 
       const cost = body.qty * raffle.entryPriceRaffs
       if (me.balanceCache < cost) {
@@ -84,9 +84,12 @@ export async function enterRaffle(ctx: AppContext, player: UserRow, body: EnterR
 
       const ticketFrom = raffle.entriesCount + 1
       const ticketTo = raffle.entriesCount + body.qty
+      // A sell-out raffle draws a few minutes after its last entry (the deadline only ever moves closer)
+      const soldOut = raffle.plan?.mode === 'sell_out' && ticketTo >= raffle.entriesTarget
+      const drawAt = new Date(now + SELL_OUT_DRAW_DELAY_MS)
       await tx
         .update(raffles)
-        .set({ entriesCount: ticketTo, updatedAt: sql`now()` })
+        .set({ entriesCount: ticketTo, ...(soldOut && drawAt < raffle.deadline ? { deadline: drawAt } : {}), updatedAt: sql`now()` })
         .where(eq(raffles.id, raffle.id))
       const [entry] = await tx
         .insert(entries)
@@ -151,8 +154,12 @@ async function checkCaps(
   qty: number,
   cost: number,
   now: number,
+  /** The raffle's own cap (the money guard's share of its threshold) */
+  raffleCap: number | null = null,
 ): Promise<void> {
-  const perRaffle = await getSetting(tx, 'limits.max_entries_per_user_per_raffle')
+  const setting = await getSetting(tx, 'limits.max_entries_per_user_per_raffle')
+  const caps = [setting, raffleCap].filter((c): c is number => c !== null)
+  const perRaffle = caps.length ? Math.min(...caps) : null
   if (perRaffle !== null) {
     const [held] = await tx
       .select({ n: sql<number>`coalesce(sum(${entries.qty}), 0)::int` })

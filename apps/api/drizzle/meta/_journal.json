@@ -134,6 +134,13 @@
       "when": 1792533196233,
       "tag": "0018_m13_data_reset",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796941515575,
+      "tag": "0019_m14_money_guard",
+      "breakpoints": true
     }
   ]
 }

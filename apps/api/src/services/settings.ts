@@ -37,6 +37,31 @@ const SETTINGS = {
   /** Most Raffs one user may spend on entries per Lagos calendar day; null = no cap */
   'limits.daily_spend_raffs': z.number().int().min(1).nullable().default(null),
 
+  /*
+   * The money guard (owner, 10 Dec): what a raffle must sell before its prizes
+   * are drawn (services/guard.ts). Super admins change these in Settings.
+   */
+  /** Profit on top of prize and delivery cost: 30 = sell 1.3x the cost */
+  'guard.margin_pct': z.number().int().min(0).max(500).default(30),
+  /** Delivery budget per physical prize unless the raffle sets its own (₦2,000 within Adamawa) */
+  'guard.delivery_naira': z.number().int().min(0).max(1_000_000).default(2_000),
+  /** Payment fee per purchase: Paystack's local card fee plus ₦50 */
+  'guard.fee': z
+    .object({
+      percent: z.number().min(0).max(20),
+      flatNaira: z.number().int().min(0).max(10_000),
+      flatWaivedUnderNaira: z.number().int().min(0).max(1_000_000),
+      capNaira: z.number().int().min(0).max(1_000_000),
+      extraNaira: z.number().int().min(0).max(10_000),
+    })
+    .default({ percent: 1.5, flatNaira: 100, flatWaivedUnderNaira: 2_500, capNaira: 2_000, extraNaira: 50 }),
+  /** Free Raffs are assumed to be at least this share of what players spend, whatever was measured */
+  'guard.free_floor_pct': z.number().int().min(0).max(90).default(10),
+  /** Most entries one player may hold, as a percent of the raffle's threshold */
+  'guard.player_share_pct': z.number().int().min(1).max(100).default(15),
+  /** Smallest airtime or data reward worth sending, in naira */
+  'guard.min_reward_naira': z.number().int().min(50).max(100_000).default(100),
+
   /* Engagement (admin > Messages). Hours are Lagos time. */
   /** An inactivity reminder goes out a random 6..10 h after the last open, then again every 6..10 h */
   'engagement.reminder_min_hours': z.number().int().min(1).max(72).default(6),

@@ -19,6 +19,7 @@ import { askConfirm, askText } from '../ask'
 import { Bar, Button, Empty, Err, Loading, Notice, Segmented, TextInput } from '../ui'
 import type { PrizeKind } from './draft'
 import { RaffleEditor } from './RaffleEditor'
+import { PendingRewards } from './Rewards'
 import { StatusBadge } from './StatusBadge'
 
 type Filter = 'all' | AdminRaffle['status'] | 'archived'
@@ -198,6 +199,7 @@ export function RafflesTab({ can, superAdmin, onScrollTop }: { can: string[]; su
         </Notice>
       )}
       <Err message={error ?? archived.error ?? action.error} />
+      <PendingRewards canSend={write || can.includes('finance.write')} />
 
       <div className="flex flex-wrap items-center gap-2">
         <Segmented<Filter>
@@ -333,9 +335,20 @@ function RaffleItem({
           <span>
             <b>{fmt(r.entriesCount)}</b> / {fmt(r.entriesTarget)} entries
           </span>
-          <span className="text-neutral-600">{fmt(r.raffsCollected)} Raffs in</span>
+          <span className="text-neutral-600">
+            {fmt(r.raffsCollected)} Raffs in{r.plan ? ` (${naira(r.raffsCollected * r.plan.baseNairaPerRaff)})` : ''}
+          </span>
         </div>
         <Bar value={r.entriesTarget ? r.entriesCount / r.entriesTarget : 0} />
+        {r.plan && (
+          <p className="text-[12px] text-neutral-600">
+            {r.plan.mode === 'sell_out' ? 'Draws when sold out' : `Prizes unlock at ${fmt(r.plan.threshold)}`}
+            {r.outcome?.type === 'consolation' ? ' · not reached: consolation draw' : r.outcome?.type === 'prizes' ? ' · unlocked' : ''}
+          </p>
+        )}
+        {r.check?.problem && (
+          <p className="rounded border-2 border-black px-2 py-1 text-[12px] font-semibold">Cannot publish yet: {r.check.problem}</p>
+        )}
         <dl className="mt-1 grid grid-cols-2 gap-x-3 gap-y-1 text-[12px]">
           <dt className="text-neutral-500">Entry</dt>
           <dd className="text-right font-semibold">{fmt(r.entryPriceRaffs)} Raffs</dd>

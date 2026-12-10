@@ -5,6 +5,7 @@
  */
 
 import type { FeatureMap } from './features'
+import type { Fallback, GuardMode } from './guard'
 
 export type RaffleStatus = 'open' | 'closing_soon' | 'drawing' | 'drawn'
 
@@ -55,6 +56,21 @@ export interface Raffle {
   drawSeed: string | null
   /** Recent entrants' usernames, for the draw reveal animation */
   entrants: string[]
+  /**
+   * The rules this raffle opened with (the money guard); null for raffles
+   * from before it, which draw at the deadline with whatever sold.
+   *   threshold     entries that unlock the prizes
+   *   fallback      below the threshold at the deadline: refund, or up to 3
+   *                 entrants win airtime, data or Raffs from the money raised
+   *   maxPerPlayer  most entries one player may hold
+   */
+  guard: { mode: GuardMode; threshold: number; fallback: Fallback; maxPerPlayer: number } | null
+  /**
+   * How a drawn raffle ended: 'prizes' = the prizes were drawn;
+   * 'consolation' = the threshold was not reached, and `winners` holds the
+   * consolation winners instead. Null until drawn.
+   */
+  outcome: 'prizes' | 'consolation' | null
 }
 
 export interface Entry {

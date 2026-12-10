@@ -8,7 +8,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { and, desc, eq, gte, inArray, like, sql } from 'drizzle-orm'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { FEATURE_KEYS, type FeatureKey, type LiveSnapshot } from '@raffwin/shared'
 import type {
   AdminBroadcast,
@@ -29,6 +29,12 @@ import { fanOutOnce, sendPendingOnce } from '../src/services/notify'
 import { getAllSettings, putSetting, SETTING_KEYS } from '../src/services/settings'
 import { createRaffle, credit, member as open } from './fixtures'
 import { contactProof, initData, nigerianPhone, telegramId, testApp } from './helpers'
+
+// Not about the money guard: fixed inputs, so the raffles here open as before (guard-fixture.ts)
+vi.mock('../src/services/guard', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/services/guard')>()),
+  guardParams: async () => (await import('./guard-fixture')).PLAIN_GUARD,
+}))
 
 const MASTER = 'browser-master-password-2026'
 const APP_URL = 'https://raffwintest.example/'
@@ -678,7 +684,7 @@ describe('raffle alerts', () => {
       entriesTarget: 300,
       deadline: '2030-01-15T17:00:00.000Z',
       prizes: [
-        { position: 1, prizeItem: 'Infinix Hot 40', prizeType: 'physical' },
+        { position: 1, prizeItem: 'Infinix Hot 40', prizeType: 'physical', costNaira: 50_000 },
         { position: 2, prizeItem: '1,000 Raffs credit', prizeType: 'raffs_credit', raffsValue: 1000 },
       ],
     }
@@ -707,7 +713,7 @@ describe('raffle alerts', () => {
     const keen = await member()
     const quiet = await member()
     await post(boss, '/admin/v1/features/new_raffle_alerts/overrides', { user: quiet.username, enabled: false, note: 'asked us to stop' })
-    const raffle = await createRaffle(db, { status: 'draft', deadline: new Date(Date.now() + 2 * 86_400_000) })
+    const raffle = await createRaffle(db, { status: 'draft', entriesTarget: 200, deadline: new Date(Date.now() + 2 * 86_400_000) })
     expect((await post(boss, `/admin/v1/raffles/${raffle.id}/open`)).status).toBe(200)
     await fanOutOnce(ctx, 5000, 100)
     const queued = await db

@@ -35,6 +35,7 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
   const needsPhone = useAppStore((s) => s.features.require_phone_for_entry && !s.profile?.phone)
   const [phoneOpen, setPhoneOpen] = useState(false)
   const canRedeem = useAppStore((s) => s.features.vouchers)
+  const myEntries = useAppStore((s) => s.entries)
   const [qty, setQty] = useState(1)
   const [step, setStep] = useState<Step>('pick')
   const [error, setError] = useState<string | null>(null)
@@ -68,7 +69,10 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
   const unit = raffle.entryPriceRaffs
   const totalRaffs = unit * qty
   const remaining = Math.max(1, raffle.entriesTarget - raffle.entriesCount)
-  const max = Math.min(50, remaining)
+  // The money guard: one player holds at most a share of the entries that unlock the prizes
+  const held = myEntries.filter((e) => e.raffleId === raffle.id).reduce((sum, e) => sum + e.qty, 0)
+  const capLeft = raffle.guard ? raffle.guard.maxPerPlayer - held : Number.POSITIVE_INFINITY
+  const max = Math.max(1, Math.min(50, remaining, capLeft))
   const shortBy = Math.max(0, totalRaffs - balance)
   const insufficient = shortBy > 0
 
@@ -125,7 +129,13 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
               <div className="flex flex-col items-center gap-3 rounded-card bg-white/5 py-6">
                 <p className="text-[13px] font-semibold text-mist">How many entries?</p>
                 <Stepper value={qty} min={1} max={max} onChange={setQty} />
-                <p className="text-[12px] text-haze">Up to {max} for this raffle. Each entry is one ticket.</p>
+                <p className="text-[12px] text-haze">
+                  {raffle.guard && capLeft <= 0
+                    ? `You hold ${held} entries, the most one player may hold in this raffle.`
+                    : raffle.guard
+                      ? `Up to ${max} now. One player may hold ${raffle.guard.maxPerPlayer} in this raffle${held ? `; you hold ${held}` : ''}. Each entry is one ticket.`
+                      : `Up to ${max} for this raffle. Each entry is one ticket.`}
+                </p>
               </div>
               <div className="flex flex-col gap-2 rounded-card bg-white/5 p-4">
                 <Row label="Entries" value={<span className="nums">{qty}</span>} />

@@ -1,5 +1,7 @@
 /** Shapes the admin API returns, shared with the admin dashboard. */
 import type { FeatureKey } from './features'
+import type { Fallback, GuardParams, GuardResult, RaffleMode, RaffleOutcome, RafflePlan, RewardKind } from './guard'
+import type { GuardSettingsBody } from './admin-schemas'
 
 export type AdminRole = 'super_admin' | 'raffle_manager' | 'finance' | 'support' | 'viewer'
 
@@ -109,6 +111,46 @@ export interface AdminRaffle {
   /** The admin who archived it */
   archivedBy: string | null
   createdAt: string
+  /** The money guard as saved; 'classic' = from before the guard */
+  mode: RaffleMode
+  threshold: number | null
+  fallback: Fallback
+  deliveryNaira: number
+  /** Locked when the raffle opened; null for drafts and classic raffles */
+  plan: RafflePlan | null
+  outcome: RaffleOutcome | null
+  /** Drafts: the guard on the current settings, and why it would refuse to publish (null = it can open) */
+  check: { result: GuardResult; problem: string | null } | null
+  /** Consolation winners, once drawn that way */
+  rewards: AdminReward[]
+}
+
+/** A consolation reward (at most 3 per raffle) */
+export interface AdminReward {
+  id: string
+  raffleId: string
+  raffleName: string
+  position: number
+  ticket: number
+  username: string | null
+  /** The phone on file at the draw: where airtime or data goes */
+  phone: string | null
+  kind: RewardKind
+  amountNaira: number
+  raffs: number
+  status: 'pending' | 'sent' | 'credited'
+  network: string | null
+  sentReference: string | null
+  sentNote: string | null
+  sentBy: string | null
+  sentAt: string | null
+  createdAt: string
+}
+
+/** GET /admin/v1/guard: the settings and what the guard works with right now */
+export interface AdminGuard {
+  settings: GuardSettingsBody
+  params: GuardParams
 }
 
 export interface AdminUserSummary {
@@ -342,6 +384,8 @@ export interface AdminOverview {
   phones: { withPhone: number; withoutPhone: number }
   /** Bot reach: players who blocked the bot can get no messages */
   bot: { reachable: number; blocked: number; sentLast24h: number; pending: number }
+  /** Consolation airtime and data still to send */
+  rewardsPending: number
 }
 
 export interface AdminExpense {

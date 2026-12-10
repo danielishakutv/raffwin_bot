@@ -4,19 +4,23 @@
  * Wide screens keep the player preview beside the form; phones switch
  * between Edit and Preview, with Save always in reach at the bottom.
  */
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ArrowLeft, Eye, PencilLine } from 'lucide-react'
 import { RAFFLE_KINDS } from '@raffwin/shared/admin-schemas'
-import type { AdminRaffle } from '@raffwin/shared/admin-types'
+import { maxEntriesPerPlayer } from '@raffwin/shared'
+import type { AdminGuard, AdminRaffle, AdminReward } from '@raffwin/shared/admin-types'
 import { cn } from '@/components/ui/cn'
 import { adminCall } from '../adminSession'
-import { digits, fmt, relative, useAction } from '../hooks'
+import { digits, fmt, naira, relative, useAction, useLoad } from '../hooks'
 import { askConfirm } from '../ask'
 import { Badge, Button, Card, Err, Field, Notice, Segmented, Select, TextArea, TextInput } from '../ui'
 import { CATEGORY_SUGGESTIONS, draftFromRaffle, emptyDraft, HUES, KIND_LABEL, previewRaffle, toLocalInput, validate, type PrizeKind, type RaffleDraft } from './draft'
+import { GuardPanel, LockedPlan } from './GuardPanel'
+import { useGuardCheck } from './guardCheck'
 import { ImagePicker } from './ImagePicker'
 import { PrizeEditor } from './PrizeEditor'
 import { RafflePreview } from './RafflePreview'
+import { RewardList } from './Rewards'
 import { StatusBadge } from './StatusBadge'
 
 interface RaffleEditorProps {
@@ -34,8 +38,24 @@ export function RaffleEditor({ raffle, superAdmin, onClose, onSaved }: RaffleEdi
   const action = useAction()
   const set = <K extends keyof RaffleDraft>(k: K, v: RaffleDraft[K]) => setDraft((d) => ({ ...d, [k]: v }))
 
+  const guardLoad = useLoad<AdminGuard>('/guard')
+  const params = guardLoad.data?.params ?? null
+  const check = useGuardCheck(draft, params)
+  const [rewards, setRewards] = useState<AdminReward[]>(raffle?.rewards ?? [])
+  // A new raffle starts from the delivery budget in Settings
+  useEffect(() => {
+    if (!raffle && guardLoad.data) setDraft((d) => (d.deliveryNaira === '2000' ? { ...d, deliveryNaira: String(guardLoad.data?.settings.deliveryNaira ?? 2000) } : d))
+  }, [raffle, guardLoad.data])
+
   const { body, problems } = useMemo(() => validate(draft), [draft])
-  const preview = useMemo(() => previewRaffle(draft, raffle), [draft, raffle])
+  const preview = useMemo(() => {
+    const guard = raffle?.plan
+      ? { mode: raffle.plan.mode, threshold: raffle.plan.threshold, fallback: raffle.plan.fallback, maxPerPlayer: raffle.plan.maxPerPlayer }
+      : check && params && check.threshold > 0
+        ? { mode: draft.mode, threshold: check.threshold, fallback: draft.fallback, maxPerPlayer: maxEntriesPerPlayer(check.threshold, params.maxPlayerSharePct) }
+        : null
+    return previewRaffle(draft, raffle, Date.now(), guard)
+  }, [draft, raffle, check, params])
   const shown = tried ? problems : {}
   const problemCount = Object.keys(problems).length
   const dirty = JSON.stringify(draft).replace(/"key":"p\d+",?/g, '') !== pristine.replace(/"key":"p\d+",?/g, '')
@@ -182,12 +202,14 @@ export function RaffleEditor({ raffle, superAdmin, onClose, onSaved }: RaffleEdi
               <Field label="Entry price (Raffs)" error={shown.entryPriceRaffs}>
                 <TextInput inputMode="numeric" value={draft.entryPriceRaffs} placeholder="e.g. 50" invalid={!!shown.entryPriceRaffs} onChange={(e) => set('entryPriceRaffs', digits(e.target.value))} />
               </Field>
-              <Field label="Entries on sale" error={shown.entriesTarget} hint={isOpen && sold ? `At least ${fmt(sold)} (already sold).` : 'The raffle closes early when they sell out.'}>
+              <Field label="Entries on sale" error={shown.entriesTarget} hint={isOpen && sold ? `At least ${fmt(sold)} (already sold).` : draft.mode === 'sell_out' ? 'The prizes are drawn as soon as they all sell.' : 'Entries close early when they sell out.'}>
                 <TextInput inputMode="numeric" value={draft.entriesTarget} placeholder="e.g. 500" invalid={!!shown.entriesTarget} onChange={(e) => set('entriesTarget', digits(e.target.value))} />
               </Field>
               <div className="rounded-lg bg-neutral-50 px-3 py-2.5 text-[12.5px] sm:col-span-2">
                 <span className="text-neutral-600">Full pool if every entry sells: </span>
-                <span className="font-bold">{price && target ? `${fmt(price * target)} Raffs` : '-'}</span>
+                <span className="font-bold">
+                  {price && target ? `${fmt(price * target)} Raffs${params ? ` (${naira(price * target * params.baseNairaPerRaff)} at the base price)` : ''}` : '-'}
+                </span>
               </div>
               <Field
                 label="Draw date and time"
@@ -211,7 +233,28 @@ export function RaffleEditor({ raffle, superAdmin, onClose, onSaved }: RaffleEdi
             <PrizeEditor prizes={draft.prizes} onChange={(p) => set('prizes', p)} raffleName={draft.prizeName} locked={locked} problems={shown} />
           </Step>
 
-          <Step n={5} title="Description and rules" subtitle="Shown when a player opens the raffle.">
+          <Step
+            n={5}
+            title="Money guard"
+            subtitle={raffle?.plan ? 'The rules this raffle was published with. They do not change.' : 'Publishing is refused until the entries pay for the prizes, delivery and your margin.'}
+          >
+            {raffle?.plan ? (
+              <LockedPlan raffle={raffle} />
+            ) : raffle && raffle.status !== 'draft' ? (
+              <Notice>Published before the money guard: it draws at its deadline with whatever sold, as players were told. "Run again" makes a guarded copy.</Notice>
+            ) : (
+              <GuardPanel draft={draft} set={set} params={params} problems={shown} />
+            )}
+            {guardLoad.error && <Err message={guardLoad.error} className="mt-3" />}
+            {rewards.length > 0 && (
+              <div className="mt-4 border-t border-black/10 pt-4">
+                <p className="mb-2 text-[13px] font-bold">Consolation winners</p>
+                <RewardList rewards={rewards} canSend onChange={(r) => setRewards((list) => list.map((x) => (x.id === r.id ? r : x)))} />
+              </div>
+            )}
+          </Step>
+
+          <Step n={6} title="Description and rules" subtitle="Shown when a player opens the raffle.">
             <div className="grid gap-3">
               <Field label="Description" aside={`${draft.description.length}/2000`} error={shown.description}>
                 <TextArea rows={4} maxLength={2000} value={draft.description} placeholder="Condition, warranty, colour, what is in the box..." onChange={(e) => set('description', e.target.value)} />
