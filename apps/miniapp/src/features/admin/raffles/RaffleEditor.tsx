@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ArrowLeft, Eye, PencilLine } from 'lucide-react'
 import { RAFFLE_KINDS } from '@raffwin/shared/admin-schemas'
-import { maxEntriesPerPlayer, sellOutDelayMinutes } from '@raffwin/shared'
+import { drawsAnyway, maxEntriesPerPlayer, sellOutDelayMinutes } from '@raffwin/shared'
 import type { AdminGuard, AdminRaffle, AdminReward } from '@raffwin/shared/admin-types'
 import { cn } from '@/components/ui/cn'
 import { adminCall } from '../adminSession'
@@ -54,9 +54,9 @@ export function RaffleEditor({ raffle, superAdmin, onClose, onSaved }: RaffleEdi
   const { body, problems } = useMemo(() => validate(draft), [draft])
   const preview = useMemo(() => {
     const guard = raffle?.plan
-      ? { mode: raffle.plan.mode, threshold: raffle.plan.threshold, fallback: raffle.plan.fallback, maxPerPlayer: raffle.plan.maxPerPlayer, sellOutDelayMinutes: sellOutDelayMinutes(raffle.plan) }
+      ? { mode: raffle.plan.mode, threshold: raffle.plan.threshold, fallback: raffle.plan.fallback, maxPerPlayer: raffle.plan.maxPerPlayer, sellOutDelayMinutes: sellOutDelayMinutes(raffle.plan), drawsAnyway: drawsAnyway(raffle.plan) }
       : check && params && check.threshold > 0
-        ? { mode: draft.mode, threshold: check.threshold, fallback: draft.fallback, maxPerPlayer: maxEntriesPerPlayer(check.threshold, params.maxPlayerSharePct), sellOutDelayMinutes: params.sellOutDelayMinutes }
+        ? { mode: draft.mode, threshold: check.threshold, fallback: draft.fallback, maxPerPlayer: maxEntriesPerPlayer(check.threshold, params.maxPlayerSharePct), sellOutDelayMinutes: params.sellOutDelayMinutes, drawsAnyway: false }
         : null
     return previewRaffle(draft, raffle, Date.now(), guard, (id) => {
       const t = tagsById.get(id)

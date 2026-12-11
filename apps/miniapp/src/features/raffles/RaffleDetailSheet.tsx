@@ -137,8 +137,9 @@ export function RaffleDetailSheet({ raffle, onClose, enterImmediately = false, o
                     threshold: raffle.guard?.threshold ?? null,
                     fallback: raffle.guard?.fallback ?? 'refund',
                     sellOutDelayMinutes: raffle.guard?.sellOutDelayMinutes,
+                    drawsAnyway: raffle.guard?.drawsAnyway,
                   },
-                  minEntriesToDraw(raffle.guard ? 1 : raffle.winners.length),
+                  minEntriesToDraw(raffle.guard && !raffle.guard.drawsAnyway ? 1 : raffle.winners.length),
                 )}
               </p>
             </section>
@@ -153,7 +154,7 @@ export function RaffleDetailSheet({ raffle, onClose, enterImmediately = false, o
                 </p>
               </div>
               <ProgressBar value={raffle.entriesCount / raffle.entriesTarget} className="mt-2" height={8} />
-              {raffle.guard && raffle.guard.mode === 'dated' && raffle.guard.threshold < raffle.entriesTarget && (
+              {raffle.guard && !raffle.guard.drawsAnyway && raffle.guard.mode === 'dated' && raffle.guard.threshold < raffle.entriesTarget && (
                 <p className="mt-2 text-[12px] text-mist">
                   {raffle.entriesCount >= raffle.guard.threshold ? (
                     <span className="font-bold text-mint">Prizes unlocked: {formatInt(raffle.guard.threshold)} entries reached.</span>
@@ -168,7 +169,9 @@ export function RaffleDetailSheet({ raffle, onClose, enterImmediately = false, o
               {raffle.guard && (
                 <p className="mt-1 text-[12px] text-haze">
                   One player may hold up to {formatInt(raffle.guard.maxPerPlayer)} entries.
-                  {raffle.guard.fallback !== 'refund' && ` If it falls short: ${FALLBACK_LABEL[raffle.guard.fallback].toLowerCase()}.`}
+                  {raffle.guard.drawsAnyway
+                    ? ' The prizes are drawn whatever sells.'
+                    : raffle.guard.fallback !== 'refund' && ` If it falls short: ${FALLBACK_LABEL[raffle.guard.fallback].toLowerCase()}.`}
                 </p>
               )}
               <div className="mt-3 grid grid-cols-2 gap-3 text-[13px]">

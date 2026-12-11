@@ -15,13 +15,17 @@ import {
   DEFAULT_REFERRAL_PCT,
   evaluateGuard,
   maxEntriesPerPlayer,
+  minEntriesToDraw,
+  promoLoss,
   type Fallback,
   type GuardInput,
   type GuardMode,
   type GuardParams,
   type GuardResult,
+  type PromoDecision,
   type RafflePlan,
 } from '@raffwin/shared'
+import type { GuardWarning } from '@raffwin/shared/admin-types'
 import type { Db } from '../db/client'
 import { ledger, purchases } from '../db/schema'
 import { HttpError } from '../lib/http-error'
@@ -78,27 +82,57 @@ export interface PlanRequest extends GuardInput {
   entriesTarget: number
 }
 
-/** Why this raffle cannot open as it stands, in words for the admin; null when it can. */
-export function planProblem(params: GuardParams, req: PlanRequest, g: GuardResult = evaluateGuard(params, req)): string | null {
+/**
+ * What the guard says about a raffle before it opens. problem: it cannot open
+ * until fixed (a prize without a cost, nothing per entry, fewer on sale than
+ * the threshold). warning: it is below the target, so it opens only as a
+ * promotion that a super admin approves, and this is what it risks.
+ */
+export function planCheck(params: GuardParams, req: PlanRequest, g: GuardResult = evaluateGuard(params, req)): { problem: string | null; warning: GuardWarning | null } {
   if (g.missingCosts.length) {
-    return `Enter what the ${g.missingCosts.length === 1 ? `prize in place ${g.missingCosts[0]}` : `prizes in places ${g.missingCosts.join(', ')}`} costs to buy: the guard needs it to work out the entries to sell.`
+    return {
+      problem: `Enter what the ${g.missingCosts.length === 1 ? `prize in place ${g.missingCosts[0]}` : `prizes in places ${g.missingCosts.join(', ')}`} costs to buy: the guard needs it to work out the entries to sell.`,
+      warning: null,
+    }
   }
-  if (!g.targetEntries || !g.breakEvenEntries) return 'An entry brings in nothing at the current rate and fees. Raise the entry price.'
+  if (!g.targetEntries || !g.breakEvenEntries) return { problem: 'An entry brings in nothing at the current rate and fees. Raise the entry price.', warning: null }
   const threshold = req.mode === 'sell_out' ? req.entriesTarget : (req.threshold ?? g.targetEntries)
-  if (threshold < g.targetEntries) {
-    return `${threshold.toLocaleString('en-NG')} entries do not cover the prizes, delivery and your ${params.marginPct}% margin: it needs at least ${g.targetEntries.toLocaleString('en-NG')} (break-even ${g.breakEvenEntries.toLocaleString('en-NG')}). Raise the entries or the entry price, or choose a cheaper prize.`
-  }
   if (req.mode === 'dated' && req.entriesTarget < threshold) {
-    return `Put at least ${threshold.toLocaleString('en-NG')} entries on sale: the prizes unlock at ${threshold.toLocaleString('en-NG')}.`
+    return { problem: `Put at least ${threshold.toLocaleString('en-NG')} entries on sale: the prizes unlock at ${threshold.toLocaleString('en-NG')}.`, warning: null }
   }
-  return null
+  if (threshold >= g.targetEntries) return { problem: null, warning: null }
+  return { problem: null, warning: guardWarning(params, req, g, threshold) }
 }
 
-/** The plan a raffle locks when it opens. Throws INVALID_INPUT when the guard refuses. */
-export function lockPlan(params: GuardParams, req: PlanRequest, at: Date): RafflePlan {
+/** Below the target: what drawing the prizes at the threshold, and at the fewest entries a draw allows, would lose */
+function guardWarning(params: GuardParams, req: PlanRequest, g: GuardResult, threshold: number): GuardWarning {
+  const breakEven = g.breakEvenEntries ?? 0
+  const rates = { costNaira: g.costNaira, baseNairaPerRaff: params.baseNairaPerRaff, feePct: g.rates.feePct, referralPct: g.rates.referralPct, freePct: g.rates.freePct }
+  const atThreshold = promoLoss(rates, threshold, req.entryPriceRaffs).lossNaira
+  const worstEntries = minEntriesToDraw(req.prizes.length)
+  const worst = promoLoss(rates, worstEntries, req.entryPriceRaffs).lossNaira
+  const n = (x: number) => x.toLocaleString('en-NG')
+  const short =
+    threshold < breakEven
+      ? `${n(threshold)} entries do not pay for the prizes and delivery (break-even ${n(breakEven)}): drawn at ${n(threshold)}, it loses about ₦${n(atThreshold)}.`
+      : `${n(threshold)} entries pay for the prizes but not your ${params.marginPct}% margin (target ${n(g.targetEntries as number)}).`
+  return {
+    text: `${short} Published as a promotion, the prizes are drawn whatever sells; with only ${n(worstEntries)} entries it would lose about ₦${n(worst)}. Any loss is recorded as marketing cost.`,
+    lossAtThresholdNaira: atThreshold,
+    worstLossNaira: worst,
+    worstEntries,
+  }
+}
+
+/**
+ * The plan a raffle locks when it opens. Throws INVALID_INPUT when the guard
+ * refuses: always for a problem; for a warning unless it opens as a promotion.
+ */
+export function lockPlan(params: GuardParams, req: PlanRequest, at: Date, promo: PromoDecision | null = null): RafflePlan {
   const g = evaluateGuard(params, req)
-  const problem = planProblem(params, req, g)
+  const { problem, warning } = planCheck(params, req, g)
   if (problem) throw new HttpError('INVALID_INPUT', problem)
+  if (warning && !promo) throw new HttpError('INVALID_INPUT', `${warning.text} Publish it as a promotion to go ahead.`)
   const threshold = req.mode === 'sell_out' ? req.entriesTarget : (req.threshold ?? (g.targetEntries as number))
   return {
     version: 1,
@@ -120,6 +154,7 @@ export function lockPlan(params: GuardParams, req: PlanRequest, at: Date): Raffl
     targetEntries: g.targetEntries as number,
     minRewardNaira: params.minRewardNaira,
     sellOutDelayMinutes: params.sellOutDelayMinutes,
+    ...(promo ? { promo } : {}),
     lockedAt: at.toISOString(),
   }
 }

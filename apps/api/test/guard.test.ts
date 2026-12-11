@@ -171,7 +171,7 @@ describe('publishing', () => {
     // Players see the rules
     const player = await member()
     const seen = (await player.get(`/v1/raffles/${r.id}`)).body as Raffle
-    expect(seen.guard).toEqual({ mode: 'dated', threshold: target, fallback: 'airtime', maxPerPlayer: maxEntriesPerPlayer(target, 15), sellOutDelayMinutes: 5 })
+    expect(seen.guard).toEqual({ mode: 'dated', threshold: target, fallback: 'airtime', maxPerPlayer: maxEntriesPerPlayer(target, 15), sellOutDelayMinutes: 5, drawsAnyway: false })
 
     // A live guarded raffle: the price cannot drop, the prizes cannot outgrow the plan
     const cheaper = await http.put(`/admin/v1/raffles/${r.id}`).set(boss).send(body({ entriesTarget: target + 100, entryPriceRaffs: 40 }))

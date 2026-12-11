@@ -25,16 +25,18 @@ import { and, asc, desc, eq, isNull, lte, sql } from 'drizzle-orm'
 import {
   consolationAmounts,
   consolationPool,
+  drawsAnyway,
   eligibleShapes,
   minEntriesToDraw,
   prizeLabel,
+  promoLoss,
   REWARD_STEP_NAIRA,
   type ConsolationShape,
   type RafflePlan,
   type RewardKind,
 } from '@raffwin/shared'
 import type { AppContext } from '../context'
-import { consolationRewards, entries, rafflePrizes, raffles, users, type RaffleRow } from '../db/schema'
+import { consolationRewards, entries, marketingCosts, rafflePrizes, raffles, users, type RaffleRow } from '../db/schema'
 import { appendAudit } from '../admin/audit'
 import { cancelRaffle } from '../admin/approvals'
 import { escapeHtml } from '../lib/html'
@@ -150,7 +152,8 @@ export async function settleRaffle(ctx: AppContext, raffleId: string): Promise<'
     }
 
     const plan = raffle.plan
-    if (plan && raffle.entriesCount < plan.threshold) {
+    // A promotion draws its prizes whatever sells; the loss is recorded as marketing cost (drawWinners)
+    if (plan && raffle.entriesCount < plan.threshold && !drawsAnyway(plan)) {
       const consolation = plan.fallback === 'refund' ? null : await drawConsolation(ctx, tx, raffle, plan, plan.fallback, at)
       if (consolation) return 'drawn'
       const notReached = { sold: raffle.entriesCount, need: plan.threshold }
@@ -404,17 +407,40 @@ async function drawWinners(ctx: AppContext, tx: Tx, raffle: RaffleRow, prizes: P
     results.push({ position: prize.position, prizeItem: prize.prizeItem, ticket, userId: person.id, name: publicName(person), raffs: credit })
   }
 
+  // A promotion: what it lost against its cost is recorded as marketing cost, once
+  const promo = raffle.plan?.promo
+  const loss = promo && raffle.plan ? promoLoss(raffle.plan, sold, raffle.entryPriceRaffs) : null
+  if (promo && loss && loss.lossNaira > 0) {
+    await tx.insert(marketingCosts).values({
+      raffleId: raffle.id,
+      amountNaira: loss.lossNaira,
+      costNaira: loss.costNaira,
+      incomeNaira: loss.incomeNaira,
+      sold,
+      reason: promo.reason,
+      approvedByAdminId: promo.byAdminId,
+    })
+  }
+  const marketingNaira = loss?.lossNaira ?? 0
+
   await stopDrawReminders(tx, raffle.id, at)
   await tx
     .update(raffles)
-    .set({ status: 'drawn', drawnAt: at, drawSeed: seed, seedCommitment: commitment, ...(raffle.plan ? { outcome: { type: 'prizes' as const, sold } } : {}), updatedAt: sql`now()` })
+    .set({
+      status: 'drawn',
+      drawnAt: at,
+      drawSeed: seed,
+      seedCommitment: commitment,
+      ...(raffle.plan ? { outcome: { type: 'prizes' as const, sold, ...(promo ? { marketingNaira } : {}) } } : {}),
+      updatedAt: sql`now()`,
+    })
     .where(eq(raffles.id, raffle.id))
   await appendAudit(tx, {
     adminId: null,
     action: 'raffle.drawn',
     targetType: 'raffle',
     targetId: raffle.id,
-    after: { sold, seed, commitment, committedLate: late, winners: results.map(({ position, ticket, userId }) => ({ position, ticket, userId })) },
+    after: { sold, seed, commitment, committedLate: late, winners: results.map(({ position, ticket, userId }) => ({ position, ticket, userId })), ...(loss ? { promo: { ...loss, threshold: raffle.plan?.threshold } } : {}) },
   })
 
   // The bot: the whole board to the entrants and to everyone with new-raffle alerts on, and each winner their own message

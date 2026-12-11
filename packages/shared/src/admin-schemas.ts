@@ -117,6 +117,9 @@ export const reasonBody = z.object({
   reason: z.string().trim().min(5, 'Say why, in a few words').max(500),
 })
 
+/** Publish; promo = go ahead below the guard's target as a promotion (super admin), with why */
+export const openRaffleBody = z.object({ promo: z.object({ reason: z.string().trim().min(3, 'Say why (3 letters or more)').max(300) }).nullable().default(null) })
+
 export const rateBaseBody = reasonBody
   .extend({
     /** Naira per Raff, e.g. 10 or 12.50 */

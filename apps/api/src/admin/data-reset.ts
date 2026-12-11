@@ -221,6 +221,8 @@ export async function resetData(ctx: AppContext, adminId: string, input: ResetIn
       updated.vouchers = await rows(tx, sql`update vouchers set redeemed_by_user_id = null, ledger_id = null where redeemed_by_user_id is not null or ledger_id is not null`)
     }
     if (R && !F) updated.finance_expenses = await rows(tx, sql`update finance_expenses set raffle_id = null where raffle_id is not null`)
+    // A promotion's marketing cost belongs to its raffle and to the finance figures
+    if (R || F) deleted.marketing_costs = await rows(tx, sql`delete from marketing_costs`)
 
     if (P || F) deleted.ledger = await rows(tx, sql`delete from ledger`)
     else if (T) deleted.ledger = await rows(tx, sql`delete from ledger where type not in ${PAID_FOR}`)

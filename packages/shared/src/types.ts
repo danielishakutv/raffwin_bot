@@ -72,7 +72,7 @@ export interface Raffle {
    *                 entrants win airtime, data or Raffs from the money raised
    *   maxPerPlayer  most entries one player may hold
    */
-  guard: { mode: GuardMode; threshold: number; fallback: Fallback; maxPerPlayer: number; sellOutDelayMinutes: number } | null
+  guard: { mode: GuardMode; threshold: number; fallback: Fallback; maxPerPlayer: number; sellOutDelayMinutes: number; /** A promotion: the prizes are drawn whatever sells */ drawsAnyway: boolean } | null
   /**
    * How a drawn raffle ended: 'prizes' = the prizes were drawn;
    * 'consolation' = the threshold was not reached, and `winners` holds the

@@ -9,9 +9,9 @@
  * good (refunding an open one first); the database keeps every record.
  */
 import { useMemo, useState } from 'react'
-import { Archive, ArchiveRestore, CalendarClock, Copy, Pencil, Plus, Repeat, Search, Send, Trash2, Undo2, XCircle } from 'lucide-react'
+import { Archive, ArchiveRestore, CalendarClock, Copy, Megaphone, Pencil, Plus, Repeat, Search, Send, Trash2, Undo2, XCircle } from 'lucide-react'
 import type { AdminApproval, AdminRaffle } from '@raffwin/shared/admin-types'
-import { prizeLabel } from '@raffwin/shared'
+import { minEntriesToDraw, prizeLabel, promoLoss } from '@raffwin/shared'
 import { PrizeVisual } from '@/components/ui/PrizeVisual'
 import { adminCall } from '../adminSession'
 import { fmt, naira, relative, useAction, useLoad, when } from '../hooks'
@@ -114,9 +114,41 @@ export function RafflesTab({ can, superAdmin, onScrollTop }: { can: string[]; su
   }
 
   const publish = async (r: AdminRaffle) => {
+    const warning = r.check?.warning
+    if (warning) {
+      // Below the guard's target: a super admin may go ahead as a promotion; the loss becomes marketing cost
+      if (!superAdmin) {
+        setMsg(`"${r.prizeName}" is below the money guard's target. Only a super admin can publish it as a promotion.`)
+        return
+      }
+      const reason = await askText(
+        `Publish "${r.prizeName}" as a promotion? ${warning.text} Players are told the prizes are drawn whatever sells. Why are you funding it? (recorded with the marketing cost)`,
+        { confirm: 'Publish at a loss', danger: true, placeholder: 'e.g. launch week, to bring in new players' },
+      )
+      if (!reason) return
+      const done = await action.run(() => adminCall<AdminRaffle>('POST', `/raffles/${r.id}/open`, { promo: { reason } }))
+      if (done) setMsg(`Published as a promotion: ${done.prizeName} is live. Any loss is recorded as marketing cost when it is drawn.`)
+      reload()
+      return
+    }
     if (!(await askConfirm(`Publish "${r.prizeName}"? Players see it at once and can start entering.`, 'Publish'))) return
     const done = await action.run(() => adminCall<AdminRaffle>('POST', `/raffles/${r.id}/open`))
     if (done) setMsg(`Published: ${done.prizeName} is live.`)
+    reload()
+  }
+  const drawAnyway = async (r: AdminRaffle) => {
+    const plan = r.plan
+    if (!plan) return
+    const now = promoLoss(plan, r.entriesCount, r.entryPriceRaffs).lossNaira
+    const worst = promoLoss(plan, minEntriesToDraw(r.prizes.length), r.entryPriceRaffs).lossNaira
+    const reason = await askText(
+      `Draw the prizes of "${r.prizeName}" at its deadline whatever sells? Instead of ${plan.fallback === 'refund' ? 'refunding everyone' : 'a consolation draw'}, the prizes are drawn (still at least ${minEntriesToDraw(r.prizes.length)} entries). ` +
+        `At today's ${fmt(r.entriesCount)} entries that loses about ${naira(now)}; at worst about ${naira(worst)}. The loss is recorded as marketing cost. Players are told, so it cannot be taken back. Why?`,
+      { confirm: 'Draw the prizes anyway', danger: true, placeholder: 'e.g. promote the app, keep players trusting us' },
+    )
+    if (!reason) return
+    const done = await action.run(() => adminCall<AdminRaffle>('POST', `/raffles/${r.id}/draw-anyway`, { reason }))
+    if (done) setMsg(`${done.prizeName} now draws its prizes whatever sells. Any loss is recorded as marketing cost.`)
     reload()
   }
   const unpublish = async (r: AdminRaffle) => {
@@ -241,6 +273,8 @@ export function RafflesTab({ can, superAdmin, onScrollTop }: { can: string[]; su
                 onEdit={() => open(r)}
                 onRunAgain={() => void runAgain(r)}
                 onPublish={() => void publish(r)}
+                canDrawAnyway={!r.deletedAt && superAdmin && r.status === 'open' && !!r.plan && !r.plan.promo}
+                onDrawAnyway={() => void drawAnyway(r)}
                 onUnpublish={() => void unpublish(r)}
                 onCancel={() => void cancel(r)}
                 onArchive={() => void archive(r)}
@@ -269,6 +303,8 @@ function RaffleItem({
   busy,
   onEdit,
   onPublish,
+  canDrawAnyway,
+  onDrawAnyway,
   onUnpublish,
   onCancel,
   onRunAgain,
@@ -289,6 +325,8 @@ function RaffleItem({
   busy: boolean
   onEdit: () => void
   onPublish: () => void
+  canDrawAnyway: boolean
+  onDrawAnyway: () => void
   onUnpublish: () => void
   onCancel: () => void
   onRunAgain: () => void
@@ -346,8 +384,19 @@ function RaffleItem({
             {r.outcome?.type === 'consolation' ? ' · not reached: consolation draw' : r.outcome?.type === 'prizes' ? ' · unlocked' : ''}
           </p>
         )}
+        {r.plan?.promo && (
+          <p className="rounded bg-amber-100 px-2 py-1 text-[12px] font-semibold text-amber-900">
+            Promotion: the prizes are drawn whatever sells.{' '}
+            {r.outcome?.type === 'prizes' ? `Marketing cost recorded: ${naira(r.outcome.marketingNaira ?? 0)}.` : `At today's sales it would lose about ${naira(promoLoss(r.plan, r.entriesCount, r.entryPriceRaffs).lossNaira)}.`}
+          </p>
+        )}
         {r.check?.problem && (
           <p className="rounded border-2 border-black px-2 py-1 text-[12px] font-semibold">Cannot publish yet: {r.check.problem}</p>
+        )}
+        {!r.check?.problem && r.check?.warning && (
+          <p className="rounded bg-amber-100 px-2 py-1 text-[12px] font-semibold text-amber-900">
+            Below the money guard's target. {r.check.warning.text} {superAdmin ? 'Publish asks you to confirm it as a promotion.' : 'Only a super admin can publish it.'}
+          </p>
         )}
         <dl className="mt-1 grid grid-cols-2 gap-x-3 gap-y-1 text-[12px]">
           <dt className="text-neutral-500">Entry</dt>
@@ -386,6 +435,11 @@ function RaffleItem({
           {canEdit && (
             <Button size="sm" icon={<Pencil size={14} />} onClick={onEdit}>
               Edit
+            </Button>
+          )}
+          {canDrawAnyway && (
+            <Button size="sm" variant="ghost" icon={<Megaphone size={14} />} disabled={busy} onClick={onDrawAnyway}>
+              Draw prizes even if short
             </Button>
           )}
           {canUnpublish && (

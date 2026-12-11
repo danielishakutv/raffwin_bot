@@ -91,6 +91,12 @@ export function FinanceTab({ can }: { can: string[] }) {
                   ['Expenses linked to raffles', `- ${naira(f.totals.raffleExpensesNaira)}`],
                   ['General expenses', `- ${naira(f.totals.generalExpensesNaira)}`],
                   ['Profit', naira(f.totals.profitNaira), 'total'],
+                  ...(f.totals.marketingNaira
+                    ? ([
+                        ['of which promotions (marketing cost)', `- ${naira(f.totals.marketingNaira)}`],
+                        ['Profit before promotions', naira(f.totals.profitNaira + f.totals.marketingNaira)],
+                      ] as [string, string][])
+                    : []),
                 ]}
               />
               <p className="mt-3 text-[11.5px] leading-snug text-neutral-500">
@@ -111,6 +117,25 @@ export function FinanceTab({ can }: { can: string[] }) {
               />
             </Card>
           </div>
+
+          {f.marketing.length > 0 && (
+            <Card title="Marketing cost: promotions" subtitle="Raffles a super admin chose to draw below their cost. The loss is already inside the profit above; this shows it as marketing.">
+              <ul className="divide-y divide-black/10">
+                {f.marketing.map((m) => (
+                  <li key={m.id} className="grid gap-0.5 py-2 text-[12.5px] first:pt-0 last:pb-0">
+                    <span className="flex flex-wrap items-baseline gap-x-2">
+                      <b>{m.prizeName}</b>
+                      <span className="ml-auto font-bold tabular-nums">{naira(m.amountNaira)}</span>
+                    </span>
+                    <span className="text-neutral-600">
+                      Prizes and delivery {naira(m.costNaira)}, {fmt(m.sold)} entries brought in {naira(m.incomeNaira)}. {day(m.createdAt)}
+                      {m.approvedBy ? `, approved by ${m.approvedBy}` : ''}: "{m.reason}"
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
 
           <h3 className="mt-2 text-[12px] font-bold uppercase tracking-[0.08em] text-neutral-600">Per raffle</h3>
           {f.raffles.length === 0 ? (
@@ -133,6 +158,7 @@ export function FinanceTab({ can }: { can: string[] }) {
                       ),
                       ['Referral pay', `${naira(r.referralNaira)} (${fmt(r.referralRaffs)} Raffs)`],
                       ['Expenses', naira(r.expensesNaira)],
+                      ...(r.marketingNaira ? ([['Promotion (marketing cost)', naira(r.marketingNaira)]] as [string, string][]) : []),
                       ['Margin', naira(r.marginNaira), 'total'],
                     ]}
                   />

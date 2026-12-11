@@ -25,6 +25,7 @@ import {
   tagMembersBody,
   userTagsBody,
   audienceCountBody,
+  openRaffleBody,
   reasonBody,
   salesOptionsBody,
   voucherBatchBody,
@@ -223,7 +224,15 @@ export function adminRoutes(ctx: AppContext): Router {
     res.status(201).json(await ops.copyRaffle(ctx, adminId(req), idParam(req)))
   })
   r.post('/raffles/:id/open', authed, perm('raffles.write'), async (req, res) => {
-    res.json(await ops.openRaffle(ctx, adminId(req), idParam(req)))
+    const { promo } = openRaffleBody.parse(req.body ?? {})
+    if (promo && !can(adminOf(req).user.role, 'raffles.promo')) throw new HttpError('FORBIDDEN', 'Only a super admin can publish a raffle at a loss.')
+    res.json(await ops.openRaffle(ctx, adminId(req), idParam(req), promo))
+    forgetRaffles(ctx.cache)
+  })
+  // A promotion: draw the prizes at the deadline whatever sells; the loss is recorded as marketing cost
+  r.post('/raffles/:id/draw-anyway', authed, perm('raffles.promo'), async (req, res) => {
+    const { reason } = reasonBody.parse(req.body)
+    res.json(await ops.drawAnyway(ctx, adminId(req), idParam(req), reason))
     forgetRaffles(ctx.cache)
   })
   // Back to draft (hidden from players); only while nobody has entered

@@ -6,7 +6,7 @@
  * included: not in the list, not on its own page, not in My entries.
  */
 import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm'
-import { imagesOf, sellOutDelayMinutes, type Entry, type LiveSnapshot, type Raffle, type WinnerSlot } from '@raffwin/shared'
+import { drawsAnyway, imagesOf, sellOutDelayMinutes, type Entry, type LiveSnapshot, type Raffle, type WinnerSlot } from '@raffwin/shared'
 import type { Db } from '../db/client'
 import { consolationRewards, entries, rafflePrizes, raffles, users, type EntryRow, type RaffleRow } from '../db/schema'
 import { HttpError } from '../lib/http-error'
@@ -119,7 +119,7 @@ export async function toRaffles(db: Db, rows: RaffleRow[]): Promise<Raffle[]> {
       seedCommitment: r.seedCommitment,
       drawSeed: r.status === 'drawn' ? r.drawSeed : null,
       entrants: entrantRows.rows.filter((e) => e.raffle_id === r.id).map((e) => e.username),
-      guard: r.plan ? { mode: r.plan.mode, threshold: r.plan.threshold, fallback: r.plan.fallback, maxPerPlayer: r.plan.maxPerPlayer, sellOutDelayMinutes: sellOutDelayMinutes(r.plan) } : null,
+      guard: r.plan ? { mode: r.plan.mode, threshold: r.plan.threshold, fallback: r.plan.fallback, maxPerPlayer: r.plan.maxPerPlayer, sellOutDelayMinutes: sellOutDelayMinutes(r.plan), drawsAnyway: drawsAnyway(r.plan) } : null,
       outcome: r.status === 'drawn' ? (consoled ? 'consolation' : 'prizes') : null,
     }
   })
@@ -181,7 +181,7 @@ async function liveRaffles(db: Db, now: number): Promise<LiveRaffle[]> {
       deadline: raffles.deadline,
       drawnAt: raffles.drawnAt,
       // Everything an admin can edit that players see; entry sales leave it alone
-      version: sql<string>`md5(concat_ws('|', ${raffles.prizeName}, ${raffles.model}, ${raffles.category}, ${raffles.kind}, ${raffles.hue}, coalesce(${raffles.imageUrl}, ''), coalesce(${raffles.imageStyle}::text, ''), ${raffles.images}::text, ${raffles.audience}::text, ${raffles.marketPriceNaira}, ${raffles.entryPriceRaffs}, ${raffles.description}, ${raffles.rules}::text, (select string_agg(p.position || ':' || p.prize_item || ':' || p.prize_type || ':' || p.raffs_value, ',' order by p.position) from raffle_prizes p where p.raffle_id = "raffles"."id")))`,
+      version: sql<string>`md5(concat_ws('|', ${raffles.prizeName}, ${raffles.model}, ${raffles.category}, ${raffles.kind}, ${raffles.hue}, coalesce(${raffles.imageUrl}, ''), coalesce(${raffles.imageStyle}::text, ''), ${raffles.images}::text, ${raffles.audience}::text, coalesce(${raffles.plan}->>'promo', ''), ${raffles.marketPriceNaira}, ${raffles.entryPriceRaffs}, ${raffles.description}, ${raffles.rules}::text, (select string_agg(p.position || ':' || p.prize_item || ':' || p.prize_type || ':' || p.raffs_value, ',' order by p.position) from raffle_prizes p where p.raffle_id = "raffles"."id")))`,
     })
     .from(raffles)
     .where(and(shownToPlayers, or(inArray(raffles.status, ['open', 'drawing']), and(eq(raffles.status, 'drawn'), gt(raffles.drawnAt, cutoff)))))

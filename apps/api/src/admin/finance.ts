@@ -10,9 +10,9 @@
  */
 import { and, desc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm'
 import type { ExpenseBody } from '@raffwin/shared/admin-schemas'
-import type { AdminExpense, AdminFinance, FinanceRaffle } from '@raffwin/shared/admin-types'
+import type { AdminExpense, AdminFinance, AdminMarketingCost, FinanceRaffle } from '@raffwin/shared/admin-types'
 import type { AppContext } from '../context'
-import { adminUsers, entries, financeExpenses, ledger, purchases, rafflePrizes, raffles, referralEarnings, users } from '../db/schema'
+import { adminUsers, entries, financeExpenses, ledger, marketingCosts, purchases, rafflePrizes, raffles, referralEarnings, users } from '../db/schema'
 import { HttpError } from '../lib/http-error'
 import { getSettingsView } from './operations'
 import { appendAudit } from './audit'
@@ -60,6 +60,28 @@ export async function report(ctx: AppContext, p: Period): Promise<AdminFinance> 
     .where(and(isNull(financeExpenses.voidedAt), within(financeExpenses.spentOn, p)))
     .groupBy(financeExpenses.raffleId)
 
+  // Promotions: losses a super admin chose to fund, recorded at the draw (already inside each raffle's margin)
+  const marketingRows = await ctx.db
+    .select({ m: marketingCosts, prizeName: raffles.prizeName, by: adminUsers.name })
+    .from(marketingCosts)
+    .innerJoin(raffles, eq(raffles.id, marketingCosts.raffleId))
+    .leftJoin(adminUsers, eq(adminUsers.id, marketingCosts.approvedByAdminId))
+    .where(within(marketingCosts.createdAt, p))
+    .orderBy(desc(marketingCosts.createdAt))
+  const marketing: AdminMarketingCost[] = marketingRows.map(({ m, prizeName, by }) => ({
+    id: m.id,
+    raffleId: m.raffleId,
+    prizeName,
+    amountNaira: m.amountNaira,
+    costNaira: m.costNaira,
+    incomeNaira: m.incomeNaira,
+    sold: m.sold,
+    reason: m.reason,
+    approvedBy: by,
+    createdAt: m.createdAt.toISOString(),
+  }))
+  const marketingBy = new Map(marketing.map((m) => [m.raffleId, m.amountNaira]))
+
   const by = <T extends { raffleId: string | null }>(rows: T[]) => new Map(rows.map((r) => [r.raffleId, r]))
   const raisedBy = by(raised)
   const refundBy = by(refunds)
@@ -103,6 +125,7 @@ export async function report(ctx: AppContext, p: Period): Promise<AdminFinance> 
       referralNaira: naira(referralRaffs),
       expensesNaira,
       marginNaira: raisedNaira - prizeCostNaira - naira(referralRaffs) - expensesNaira,
+      marketingNaira: marketingBy.get(r.id) ?? 0,
     }
   })
 
@@ -142,7 +165,9 @@ export async function report(ctx: AppContext, p: Period): Promise<AdminFinance> 
       raffleExpensesNaira: sum((x) => x.expensesNaira),
       generalExpensesNaira: general,
       profitNaira: sum((x) => x.marginNaira) - general,
+      marketingNaira: marketing.reduce((acc, m) => acc + m.amountNaira, 0),
     },
+    marketing,
     cash: {
       purchases: bought?.n ?? 0,
       nairaReceived: Math.round((bought?.kobo ?? 0) / 100),

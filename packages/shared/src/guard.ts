@@ -21,6 +21,12 @@
  * consolation draw: at most 3 winners share the pool, which is what came in
  * less the margin, so the margin is never touched.
  *
+ * Promotion (owner, 11 Dec): the guard warns, it does not have to block. A
+ * super admin may publish a raffle below its target, or tell an open raffle
+ * to draw its prizes whatever sells (still at least minEntriesToDraw). Such a
+ * raffle always draws its prizes; what it loses against its cost is recorded
+ * as marketing cost when it is drawn (promoLoss).
+ *
  * Pure functions: the admin form shows the same numbers the server enforces.
  */
 import { REFERRAL_PERCENT } from './referral'
@@ -218,14 +224,46 @@ export interface RafflePlan {
   minRewardNaira: number
   /** Minutes from selling out to the draw; missing on plans locked before 11 Dec (5) */
   sellOutDelayMinutes?: number
+  /** A promotion: the prizes are drawn whatever sells; the loss is marketing cost. Who decided, when and why */
+  promo?: PromoDecision
   lockedAt: string
+}
+
+export interface PromoDecision {
+  at: string
+  byAdminId: string | null
+  reason: string
+}
+
+/** True when the raffle draws its prizes even below its threshold */
+export const drawsAnyway = (plan: Pick<RafflePlan, 'promo'> | null | undefined): boolean => !!plan?.promo
+
+/** What one entry brings in at the base price, after payment fees, referral pay and free Raffs */
+export function incomePerEntryNaira(entryPriceRaffs: number, r: Pick<RafflePlan, 'baseNairaPerRaff' | 'feePct' | 'referralPct' | 'freePct'>): number {
+  return Math.max(0, entryPriceRaffs) * r.baseNairaPerRaff * (1 - r.feePct / 100) * (1 - r.referralPct / 100) * (1 - r.freePct / 100)
+}
+
+/**
+ * What drawing the prizes with `sold` entries loses: the cost of the prizes
+ * and delivery less what the entries brought in at the base price (after
+ * fees, referrals and free Raffs). 0 when it pays for itself. This is what
+ * a promotion records as marketing cost.
+ */
+export function promoLoss(
+  plan: Pick<RafflePlan, 'costNaira' | 'baseNairaPerRaff' | 'feePct' | 'referralPct' | 'freePct'>,
+  sold: number,
+  entryPriceRaffs: number,
+): { lossNaira: number; incomeNaira: number; costNaira: number } {
+  const incomeNaira = Math.round(Math.max(0, sold) * incomePerEntryNaira(entryPriceRaffs, plan))
+  return { lossNaira: Math.max(0, plan.costNaira - incomeNaira), incomeNaira, costNaira: plan.costNaira }
 }
 
 export type RewardKind = Exclude<Fallback, 'refund'>
 
 /** How a guarded raffle's draw ended, stored on the raffle */
 export type RaffleOutcome =
-  | { type: 'prizes'; sold: number }
+  /** marketingNaira: what a promotion lost, recorded as marketing cost (0 or missing otherwise) */
+  | { type: 'prizes'; sold: number; marketingNaira?: number }
   | { type: 'consolation'; sold: number; threshold: number; shape: ConsolationShape; poolNaira: number; kind: RewardKind; rewardsNaira: number }
 
 /** The pool a consolation draw shares: what `sold` entries brought in, less the margin. */
@@ -265,11 +303,14 @@ export const CONSOLATION_METHOD =
 
 /** One sentence for players on what happens at the deadline. */
 export function drawRuleText(
-  r: { prizeName: string; entriesTarget: number; mode: RaffleMode; threshold: number | null; fallback: Fallback; sellOutDelayMinutes?: number },
+  r: { prizeName: string; entriesTarget: number; mode: RaffleMode; threshold: number | null; fallback: Fallback; sellOutDelayMinutes?: number; drawsAnyway?: boolean },
   minEntries: number,
 ): string {
-  if (r.mode === 'classic' || !r.threshold) {
+  if (r.mode === 'classic' || !r.threshold || (r.mode === 'dated' && r.drawsAnyway)) {
     return `The draw happens at the deadline, live in the app, if at least ${minEntries} entries were sold; with fewer, every entry is refunded in full.`
+  }
+  if (r.drawsAnyway) {
+    return `The draw starts ${minutesText(sellOutDelayMinutes(r))} after the last of the ${r.threshold.toLocaleString('en-NG')} entries is sold. If they have not all sold by the deadline, the prizes are drawn anyway at the deadline, if at least ${minEntries} entries were sold; with fewer, every entry is refunded in full.`
   }
   const start =
     r.mode === 'sell_out'

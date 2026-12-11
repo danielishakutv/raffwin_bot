@@ -106,6 +106,14 @@ Admins can change their own password. Super admins add, reset and disable admins
   3 different players share the pool (what came in less the margin) as one big reward, two
   equal ones, or three of about 60% of what each spent. Raffs rewards are credited at once;
   airtime and data wait in `consolation_rewards` for an admin to send and mark as sent.
+- **Promotions** (owner, 11 Dec). The guard warns; it does not have to block. A draft below its
+  target shows `check.warning` (loss at the threshold and at the fewest entries a draw allows);
+  a super admin (`raffles.promo`) publishes it with `POST /raffles/:id/open {promo: {reason}}`, or
+  tells an open guarded raffle `POST /raffles/:id/draw-anyway`. Either sets `plan.promo`: the prizes
+  are drawn whatever sells (still at least `minEntriesToDraw`, else refund), players are told, and
+  it is never taken back. At the draw, `promoLoss` (prizes and delivery less what the entries brought
+  in at the base price after fees, referrals and free Raffs) goes into `marketing_costs`
+  (append-only) and Finance shows it as marketing, inside profit, never counted twice.
 - **Photo look** (`@raffwin/shared` image-style.ts, `raffles.image_style`). The stored photo is never
   cropped: fit (whole or fill), zoom, focus point, spacing, backdrop, frame and card size are saved
   with the raffle and applied wherever the photo is drawn (`PrizeVisual`), so they can change at any

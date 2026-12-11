@@ -11,6 +11,7 @@ import {
   maxEntriesPerPlayer,
   MODE_LABEL,
   minutesText,
+  promoLoss,
   type Fallback,
   type GuardParams,
   type RafflePlan,
@@ -34,7 +35,7 @@ const pct = (n: number) => `${Math.round(n * 10) / 10}%`
 export function GuardPanel({ draft, set, params, problems }: GuardPanelProps) {
   const check = useGuardCheck(draft, params)
   if (!params || !check) return <p className="text-[13px] text-neutral-600">Loading the guard's numbers...</p>
-  const { g, price, threshold, problem } = check
+  const { g, price, threshold, problem, warning } = check
   const npr = params.baseNairaPerRaff
   const target = g.targetEntries
   const profitAtThreshold = threshold * g.netPerEntryNaira - g.costNaira
@@ -130,12 +131,16 @@ export function GuardPanel({ draft, set, params, problems }: GuardPanelProps) {
       </div>
 
       {problem ? (
-        <Notice tone="error">
-          {problem} It can be saved as a draft, but not published.
-          {target && !g.missingCosts.length && (
+        <Notice tone="error">{problem} It can be saved as a draft, but not published.</Notice>
+      ) : warning ? (
+        <Notice>
+          <b>Below the target, so it would run at a loss or below your margin.</b> {warning.text} A super admin can still publish it as a promotion: the prizes
+          are then drawn whatever sells (with only {fmt(warning.worstEntries)} entries it would lose about {naira(warning.worstLoss)}), and any loss is recorded as
+          marketing cost in Finance.
+          {target && (
             <span className="mt-2 block">
               <Button size="sm" variant="solid" onClick={() => (draft.mode === 'sell_out' ? set('entriesTarget', String(target)) : (set('threshold', ''), Number(draft.entriesTarget) < target && set('entriesTarget', String(target))))}>
-                Use {fmt(target)} entries
+                Use {fmt(target)} entries instead
               </Button>
             </span>
           )}
@@ -179,7 +184,18 @@ export function LockedPlan({ raffle }: { raffle: AdminRaffle }) {
           {naira(outcome.poolNaira)} pool.
         </Notice>
       )}
-      {outcome?.type === 'prizes' && <Notice tone="success">Unlocked: {fmt(outcome.sold)} entries sold, the prizes were drawn.</Notice>}
+      {plan.promo && (
+        <Notice>
+          <b>Promotion</b>: the prizes are drawn whatever sells (at least 5 entries). Approved {new Date(plan.promo.at).toLocaleString('en-NG')}: "{plan.promo.reason}".
+          {!outcome && ` At today's ${fmt(sold)} entries it would lose about ${naira(promoLoss(plan, sold, raffle.entryPriceRaffs).lossNaira)}, recorded as marketing cost when drawn.`}
+        </Notice>
+      )}
+      {outcome?.type === 'prizes' && (
+        <Notice tone="success">
+          {plan.promo ? 'Drawn as a promotion' : 'Unlocked'}: {fmt(outcome.sold)} entries sold, the prizes were drawn.
+          {outcome.marketingNaira ? ` Recorded as marketing cost: ${naira(outcome.marketingNaira)}.` : ''}
+        </Notice>
+      )}
       <p className="text-[12px] text-neutral-600">Locked when it was published on {new Date(plan.lockedAt).toLocaleString('en-NG')}; players were shown these rules.</p>
     </div>
   )

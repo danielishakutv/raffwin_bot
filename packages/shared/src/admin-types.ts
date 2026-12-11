@@ -125,7 +125,12 @@ export interface AdminRaffle {
   plan: RafflePlan | null
   outcome: RaffleOutcome | null
   /** Drafts: the guard on the current settings, and why it would refuse to publish (null = it can open) */
-  check: { result: GuardResult; problem: string | null } | null
+  /**
+   * Drafts: problem = cannot publish until fixed (missing costs, nothing per entry);
+   * warning = below the target, so it can only open as a promotion (super admin),
+   * with the loss it risks
+   */
+  check: { result: GuardResult; problem: string | null; warning: GuardWarning | null } | null
   /** Consolation winners, once drawn that way */
   rewards: AdminReward[]
 }
@@ -462,6 +467,8 @@ export interface FinanceRaffle {
   expensesNaira: number
   /** raised - prize cost - referral payouts - linked expenses */
   marginNaira: number
+  /** A promotion's loss, recorded as marketing cost when it was drawn (already inside marginNaira) */
+  marketingNaira: number
 }
 
 export interface AdminFinance {
@@ -478,7 +485,11 @@ export interface AdminFinance {
     generalExpensesNaira: number
     /** Sum of raffle margins minus general expenses */
     profitNaira: number
+    /** Promotions: losses you chose to fund, recorded as marketing cost (already inside profitNaira) */
+    marketingNaira: number
   }
+  /** Each promotion's recorded marketing cost in the period */
+  marketing: AdminMarketingCost[]
   /** Real money in: naira paid on the sales site, and the Raffs it bought (bonus included) */
   cash: { purchases: number; nairaReceived: number; raffsSold: number; bonusRaffs: number }
   /** Raffs handed out without payment in the period: bonuses, admin credits, Raffs prizes, referral pay */
@@ -559,4 +570,28 @@ export interface AdminResetResult {
   deleted: Record<string, number>
   /** Rows changed to stay consistent (winners cleared, tickets renumbered, balances rebuilt...) */
   updated: Record<string, number>
+}
+
+/** Why a draft is below the guard's target, and what it risks if published as a promotion */
+export interface GuardWarning {
+  text: string
+  /** Lost if it draws at its threshold (0 = it still pays, only the margin is short) */
+  lossAtThresholdNaira: number
+  /** Lost in the worst case: the prizes drawn with the fewest entries a draw allows */
+  worstLossNaira: number
+  worstEntries: number
+}
+
+/** A promotion's loss, recorded when its prizes were drawn */
+export interface AdminMarketingCost {
+  id: string
+  raffleId: string
+  prizeName: string
+  amountNaira: number
+  costNaira: number
+  incomeNaira: number
+  sold: number
+  reason: string
+  approvedBy: string | null
+  createdAt: string
 }

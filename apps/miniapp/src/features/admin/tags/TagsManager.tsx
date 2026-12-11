@@ -3,15 +3,15 @@
  * and edit tags; admins who may tag players add or remove a tag for a pasted
  * list of players. "Show players" filters the players list by the tag.
  */
-import { useState } from 'react'
-import { Pencil, Plus, Users } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Check as CheckIcon, Pencil, Plus, Search, Users, X } from 'lucide-react'
 import { TAG_COLORS, type TagColor } from '@raffwin/shared'
 import type { TagBody } from '@raffwin/shared/admin-schemas'
-import type { AdminTag } from '@raffwin/shared/admin-types'
+import type { AdminTag, AdminUserSummary } from '@raffwin/shared/admin-types'
 import { cn } from '@/components/ui/cn'
 import { adminCall } from '../adminSession'
 import { askText } from '../ask'
-import { fmt, useAction } from '../hooks'
+import { fmt, useAction, useLoad } from '../hooks'
 import { Button, Card, Err, Field, Notice, Segmented, Switch, TextArea, TextInput } from '../ui'
 import { TagChip } from './TagChip'
 import { SWATCH } from './tagColors'
@@ -170,28 +170,61 @@ function TagForm({ editing, onClose }: { editing: NonNullable<Editing>; onClose:
   )
 }
 
+type MembersResult = { changed: number; matched: number; notFound: string[]; ambiguous: string[] }
+
+/**
+ * Add a tag to, or take it from, players picked from a search (or, for a long
+ * list, pasted). Picks survive new searches. Removing lists only the players
+ * who have the tag. Sent by Telegram id, so each pick is exactly one player.
+ */
 function Members({ tag, onDone }: { tag: AdminTag; onDone: () => void }) {
   const [mode, setMode] = useState<'add' | 'remove'>('add')
+  const [q, setQ] = useState('')
+  const [query, setQuery] = useState('')
+  const [picked, setPicked] = useState<Map<string, AdminUserSummary>>(new Map())
+  const [pasting, setPasting] = useState(false)
   const [text, setText] = useState('')
   const [result, setResult] = useState<string | null>(null)
   const action = useAction()
+
+  // Search as the admin types, a moment after they stop
+  useEffect(() => {
+    const t = window.setTimeout(() => setQuery(q.trim()), 300)
+    return () => window.clearTimeout(t)
+  }, [q])
+  const found = useLoad<AdminUserSummary[]>(`/users?q=${encodeURIComponent(query)}${mode === 'remove' ? `&tag=${tag.id}` : ''}`)
+
   const lines = text
     .split(/[\n,;]+/)
     .map((l) => l.trim())
     .filter(Boolean)
+  const count = pasting ? lines.length : picked.size
+  const switchMode = (m: 'add' | 'remove') => {
+    setMode(m)
+    setPicked(new Map())
+    setResult(null)
+  }
+  const toggle = (u: AdminUserSummary) =>
+    setPicked((prev) => {
+      const next = new Map(prev)
+      if (next.has(u.id)) next.delete(u.id)
+      else next.set(u.id, u)
+      return next
+    })
+
   const submit = async () => {
     const reason = await askText(
-      tag.blocksEntries && mode === 'add' ? `Why keep these players out of raffles? (recorded in the audit log)` : 'Why? (recorded in the audit log)',
+      tag.blocksEntries && mode === 'add' ? `Why keep ${count === 1 ? 'this player' : `these ${count} players`} out of raffles? (recorded in the audit log)` : 'Why? (recorded in the audit log)',
       { confirm: mode === 'add' ? 'Add tag' : 'Remove tag', danger: tag.blocksEntries && mode === 'add' },
     )
     if (!reason) return
-    const r = await action.run(() =>
-      adminCall<{ changed: number; matched: number; notFound: string[]; ambiguous: string[] }>('POST', `/tags/${tag.id}/players`, { action: mode, players: lines, reason }),
-    )
+    const players = pasting ? lines : [...picked.values()].map((u) => String(u.telegramId))
+    const r = await action.run(() => adminCall<MembersResult>('POST', `/tags/${tag.id}/players`, { action: mode, players, reason }))
     if (!r) return
     void reloadTags()
-    // What did not land stays in the box to fix and send again
-    setText([...r.notFound, ...r.ambiguous].join('\n'))
+    found.reload()
+    if (pasting) setText([...r.notFound, ...r.ambiguous].join('\n'))
+    else setPicked(new Map())
     setResult(
       `${mode === 'add' ? 'Added to' : 'Removed from'} ${fmt(r.changed)} player${r.changed === 1 ? '' : 's'}` +
         (r.matched > r.changed ? ` (${fmt(r.matched - r.changed)} already ${mode === 'add' ? 'had it' : 'did not have it'})` : '') +
@@ -200,29 +233,139 @@ function Members({ tag, onDone }: { tag: AdminTag; onDone: () => void }) {
         (r.notFound.length || r.ambiguous.length ? ' Those are left in the box.' : ''),
     )
   }
+
+  const list = found.data ?? []
+  const allShown = list.length > 0 && list.every((u) => picked.has(u.id))
   return (
     <div className="admin-in mt-3 grid gap-2 border-t border-black/10 pt-3">
       <Segmented<'add' | 'remove'>
         size="sm"
         value={mode}
-        onChange={setMode}
+        onChange={switchMode}
         options={[
           { value: 'add', label: `Add "${tag.name}"` },
           { value: 'remove', label: `Remove "${tag.name}"` },
         ]}
       />
-      <Field label="Players" hint="One per line (or separated by commas): username, phone number (0803...) or Telegram id. A username made only of digits needs its @. Up to 500.">
-        <TextArea rows={4} value={text} placeholder={'@ada_obi\n08031234567\n5720065937'} onChange={(e) => setText(e.target.value)} />
-      </Field>
+
+      {pasting ? (
+        <Field label="Players" hint="One per line (or separated by commas): username, phone number (0803...) or Telegram id. A username made only of digits needs its @. Up to 500.">
+          <TextArea rows={5} value={text} placeholder={'@ada_obi\n08031234567\n5720065937'} onChange={(e) => setText(e.target.value)} />
+        </Field>
+      ) : (
+        <>
+          <label className="relative block">
+            <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
+            <TextInput
+              className="pl-9"
+              value={q}
+              placeholder={mode === 'remove' ? `Search players with "${tag.name}"` : 'Search by username, name, phone or Telegram id'}
+              onChange={(e) => setQ(e.target.value)}
+            />
+          </label>
+          {picked.size > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[...picked.values()].map((u) => (
+                <button
+                  key={u.id}
+                  type="button"
+                  onClick={() => toggle(u)}
+                  className="inline-flex items-center gap-1 rounded-full bg-black px-2 py-0.5 text-[11.5px] font-semibold text-white"
+                  aria-label={`Unselect ${u.username ?? u.telegramId}`}
+                >
+                  @{u.username ?? u.telegramId} <X size={11} />
+                </button>
+              ))}
+              <button type="button" className="text-[11.5px] font-semibold underline" onClick={() => setPicked(new Map())}>
+                Clear
+              </button>
+            </div>
+          )}
+          <Err message={found.error} />
+          <div className="max-h-72 overflow-y-auto rounded-lg border border-black/10">
+            {!found.data ? (
+              <p className="p-3 text-[12.5px] text-neutral-600">Searching...</p>
+            ) : list.length === 0 ? (
+              <p className="p-3 text-[12.5px] text-neutral-600">{mode === 'remove' ? `Nobody${query ? ' matching that' : ''} has "${tag.name}".` : 'No players match.'}</p>
+            ) : (
+              <ul className="divide-y divide-black/5">
+                {list.map((u) => {
+                  const on = picked.has(u.id)
+                  const has = u.tagIds.includes(tag.id)
+                  // Adding: players who already have it are shown, not picked
+                  const already = mode === 'add' && has
+                  return (
+                    <li key={u.id}>
+                      <button
+                        type="button"
+                        disabled={already}
+                        aria-pressed={on}
+                        onClick={() => toggle(u)}
+                        className={cn('flex w-full items-center gap-2.5 px-3 py-2 text-left text-[12.5px] transition-colors disabled:cursor-default', on ? 'bg-neutral-100' : 'hover:bg-neutral-50')}
+                      >
+                        <span className={cn('flex h-4 w-4 shrink-0 items-center justify-center rounded border', on ? 'border-black bg-black text-white' : 'border-black/30', already && 'border-black/15 bg-neutral-100')}>
+                          {(on || already) && <CheckIcon size={11} strokeWidth={3.5} className={already ? 'text-neutral-400' : undefined} />}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-semibold">
+                            @{u.username ?? '-'} <span className="font-normal text-neutral-500">{u.fullName ?? ''}</span>
+                          </span>
+                          <span className="block truncate text-[11px] text-neutral-500">
+                            {u.phone ?? 'no phone'} · Telegram {u.telegramId}
+                          </span>
+                        </span>
+                        {already && <span className="shrink-0 text-[11px] font-semibold text-neutral-500">has it</span>}
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </div>
+          {list.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-neutral-500">
+              <span>{list.length >= 100 ? 'Showing the first 100: search to narrow it down.' : `${list.length} shown.`} Your picks stay when you search again.</span>
+              <button
+                type="button"
+                className="ml-auto font-semibold text-black underline"
+                onClick={() =>
+                  setPicked((prev) => {
+                    const next = new Map(prev)
+                    for (const u of list) {
+                      if (mode === 'add' && u.tagIds.includes(tag.id)) continue
+                      if (allShown) next.delete(u.id)
+                      else next.set(u.id, u)
+                    }
+                    return next
+                  })
+                }
+              >
+                {allShown ? 'Unselect these' : 'Select all shown'}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
       <Err message={action.error} />
       {result && <Notice tone="success">{result}</Notice>}
-      <div className="flex gap-2">
-        <Button size="sm" variant="solid" busy={action.busy} disabled={!lines.length || lines.length > 500} onClick={() => void submit()}>
-          {mode === 'add' ? 'Add' : 'Remove'} {lines.length ? `${lines.length} ` : ''}player{lines.length === 1 ? '' : 's'}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="solid" busy={action.busy} disabled={!count || count > 500} onClick={() => void submit()}>
+          {mode === 'add' ? 'Add to' : 'Remove from'} {count ? `${fmt(count)} ` : ''}player{count === 1 ? '' : 's'}
         </Button>
         <Button size="sm" variant="ghost" onClick={onDone}>
           Close
         </Button>
+        <button
+          type="button"
+          className="ml-auto text-[12px] font-semibold underline"
+          onClick={() => {
+            setPasting(!pasting)
+            setResult(null)
+          }}
+        >
+          {pasting ? 'Search and pick instead' : 'Paste a long list instead'}
+        </button>
       </div>
     </div>
   )

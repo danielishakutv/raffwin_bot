@@ -44,7 +44,7 @@ import { HttpError } from '../lib/http-error'
 import { newDrawSeed } from '../services/draw'
 import { stopDrawReminders } from '../services/draw-reminders'
 import { currentQuote } from '../services/rates'
-import { guardParams, lockPlan, planProblem } from '../services/guard'
+import { guardParams, lockPlan, planCheck } from '../services/guard'
 import { unknownTags } from '../services/tags'
 import { getAllSettings, getSetting, putSetting, type SalesSettings } from '../services/settings'
 import { appendAudit } from './audit'
@@ -142,7 +142,7 @@ function draftCheck(params: GuardParams, r: RaffleRow, prizes: (typeof rafflePri
     prizes,
   }
   const result = evaluateGuard(params, req)
-  return { result, problem: planProblem(params, req, result) }
+  return { result, ...planCheck(params, req, result) }
 }
 
 /** Consolation rewards, newest first; for some raffles, or every one still to send */
@@ -445,6 +445,17 @@ function refuseUnguardedEdit(row: RaffleRow, body: RaffleBody): void {
   const physical = body.prizes.filter((p) => p.prizeType === 'physical').length
   const prizeCost = body.prizes.reduce((sum, p) => sum + (p.prizeType === 'raffs_credit' ? p.raffsValue * plan.baseNairaPerRaff : p.costNaira), 0)
   const cost = prizeCost + physical * row.deliveryNaira
+  // A promotion already runs below its cost: its prizes may not cost more than when it was approved
+  if (plan.promo) {
+    if (cost > plan.costNaira) {
+      throw new HttpError(
+        'INVALID_INPUT',
+        `This promotion was approved with ₦${plan.costNaira.toLocaleString('en-NG')} of prizes and delivery; these come to ₦${Math.round(cost).toLocaleString('en-NG')}.`,
+        { prizes: 'Over the approved promotion' },
+      )
+    }
+    return
+  }
   const covered = Math.floor((plan.threshold * plan.netPerEntryNaira) / (1 + plan.marginPct / 100))
   if (cost > covered) {
     throw new HttpError(
@@ -477,7 +488,8 @@ export async function unpublishRaffle(ctx: AppContext, adminId: string, id: stri
   return getRaffle(ctx, id)
 }
 
-export async function openRaffle(ctx: AppContext, adminId: string | null, id: string): Promise<AdminRaffle> {
+/** promo: publish below the guard's target as a promotion (the route checks the admin may) */
+export async function openRaffle(ctx: AppContext, adminId: string | null, id: string, promo: { reason: string } | null = null): Promise<AdminRaffle> {
   await ctx.db.transaction(async (tx) => {
     const [row] = await tx.select().from(raffles).where(eq(raffles.id, id)).for('update')
     if (!row) throw new HttpError('NOT_FOUND', 'No such raffle.')
@@ -494,6 +506,7 @@ export async function openRaffle(ctx: AppContext, adminId: string | null, id: st
       await guardParams(tx, ctx.now()),
       { mode, fallback: row.fallback, threshold: mode === 'dated' ? row.threshold : null, entriesTarget: row.entriesTarget, entryPriceRaffs: row.entryPriceRaffs, deliveryNaira: row.deliveryNaira, prizes },
       new Date(ctx.now()),
+      promo ? { at: new Date(ctx.now()).toISOString(), byAdminId: adminId, reason: promo.reason } : null,
     )
     // The draw seed is fixed now and its SHA-256 published, so the result cannot be steered later
     const { seed, commitment } = newDrawSeed()
@@ -504,6 +517,28 @@ export async function openRaffle(ctx: AppContext, adminId: string | null, id: st
     // The bot tells everyone with new raffle alerts on (queued; sent by the workers)
     const broadcastId = await announceRaffleOpened(tx, row, prizes.length, adminId)
     await appendAudit(tx, { adminId, action: 'raffle.open', targetType: 'raffle', targetId: id, after: { broadcastId, commitment, plan } })
+  })
+  return getRaffle(ctx, id)
+}
+
+/**
+ * A promotion on an open raffle (owner, 11 Dec): its prizes are drawn at the
+ * deadline whatever sells (at least minEntriesToDraw), instead of a refund or
+ * a consolation draw; what it loses is recorded as marketing cost at the draw.
+ * Only ever in the players' favour, so it may change after opening; it is
+ * not taken back, because players are told.
+ */
+export async function drawAnyway(ctx: AppContext, adminId: string, id: string, reason: string): Promise<AdminRaffle> {
+  await ctx.db.transaction(async (tx) => {
+    const [row] = await tx.select().from(raffles).where(eq(raffles.id, id)).for('update')
+    if (!row) throw new HttpError('NOT_FOUND', 'No such raffle.')
+    refuseDeleted(row)
+    if (row.status !== 'open') throw new HttpError('INVALID_INPUT', `Only an open raffle can change this; this one is ${row.status}.`)
+    if (!row.plan) throw new HttpError('INVALID_INPUT', 'This raffle opened before the money guard: it already draws at its deadline with whatever sold.')
+    if (row.plan.promo) throw new HttpError('INVALID_INPUT', 'This raffle already draws its prizes whatever sells.')
+    const promo = { at: new Date(ctx.now()).toISOString(), byAdminId: adminId, reason }
+    await tx.update(raffles).set({ plan: { ...row.plan, promo }, updatedAt: sql`now()` }).where(eq(raffles.id, id))
+    await appendAudit(tx, { adminId, action: 'raffle.promo', targetType: 'raffle', targetId: id, before: { promo: null }, after: { promo, sold: row.entriesCount, threshold: row.plan.threshold } })
   })
   return getRaffle(ctx, id)
 }

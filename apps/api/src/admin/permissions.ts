@@ -46,6 +46,8 @@ export const PERMISSIONS = [
   'users.tag',
   /** Make, edit and archive tags themselves (super_admin only) */
   'tags.manage',
+  /** Publish or draw a raffle below its cost; the loss is marketing cost (super admin only) */
+  'raffles.promo',
 ] as const
 
 export type Permission = (typeof PERMISSIONS)[number]

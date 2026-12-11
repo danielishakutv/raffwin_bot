@@ -441,6 +441,31 @@ export const consolationRewards = pgTable(
   ],
 )
 
+/**
+ * A promotion's loss (owner, 11 Dec): a raffle a super admin chose to draw
+ * below its cost. Recorded once, when its prizes are drawn, as marketing
+ * cost; never edited or deleted (except by the data reset).
+ */
+export const marketingCosts = pgTable(
+  'marketing_costs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    raffleId: uuid('raffle_id')
+      .notNull()
+      .references(() => raffles.id),
+    amountNaira: integer('amount_naira').notNull(),
+    /** Prizes and delivery, as locked when the raffle opened */
+    costNaira: integer('cost_naira').notNull(),
+    /** What the sold entries brought in at the base price, after fees, referrals and free Raffs */
+    incomeNaira: integer('income_naira').notNull(),
+    sold: integer('sold').notNull(),
+    reason: text('reason').notNull(),
+    approvedByAdminId: uuid('approved_by_admin_id'),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex('marketing_costs_raffle_key').on(t.raffleId), index('marketing_costs_created_idx').on(t.createdAt)],
+)
+
 export const entries = pgTable(
   'entries',
   {
