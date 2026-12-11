@@ -25,6 +25,7 @@ import { StatusBadge } from './StatusBadge'
 import { Equiv } from '../Equiv'
 import { AudiencePicker } from '../tags/AudiencePicker'
 import { useTags } from '../tags/useTags'
+import { useRules } from '../rules/useRules'
 
 interface RaffleEditorProps {
   raffle: AdminRaffle | null
@@ -51,6 +52,7 @@ export function RaffleEditor({ raffle, superAdmin, onClose, onSaved }: RaffleEdi
   }, [raffle, guardLoad.data])
 
   const { byId: tagsById } = useTags()
+  const { byId: rulesById } = useRules()
   const { body, problems } = useMemo(() => validate(draft), [draft])
   const preview = useMemo(() => {
     const guard = raffle?.plan
@@ -61,8 +63,8 @@ export function RaffleEditor({ raffle, superAdmin, onClose, onSaved }: RaffleEdi
     return previewRaffle(draft, raffle, Date.now(), guard, (id) => {
       const t = tagsById.get(id)
       return t?.public ? t.name : null
-    })
-  }, [draft, raffle, check, params, tagsById])
+    }, (id) => rulesById.get(id))
+  }, [draft, raffle, check, params, tagsById, rulesById])
   const shown = tried ? problems : {}
   const problemCount = Object.keys(problems).length
   const dirty = JSON.stringify(draft).replace(/"key":"p\d+",?/g, '') !== pristine.replace(/"key":"p\d+",?/g, '')

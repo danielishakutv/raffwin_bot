@@ -110,7 +110,7 @@ export function seedRaffles(now: number): Raffle[] {
       rules: [...rules, ...commonRules],
       entrants: pick(DEMO_ENTRANTS, 14, entrantsOffset),
       guard: null,
-      audience: { include: [], exclude: [] },
+      audience: { include: [], exclude: [], rules: [] },
       outcome: rest.drawnAt ? 'prizes' : null,
       winners: [
         { position: 1, prizeItem: winners[0], username: winnerNames[0], name: winnerNames[0] && `@${winnerNames[0]}`, ticket: null },

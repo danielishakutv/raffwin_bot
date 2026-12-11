@@ -7,6 +7,7 @@
 import type { FeatureMap } from './features'
 import type { Fallback, GuardMode } from './guard'
 import type { PublicAudience } from './audience'
+import type { PlayerStats } from './entry-rules'
 import type { ImageStyle, RaffleImage } from './image-style'
 
 export type RaffleStatus = 'open' | 'closing_soon' | 'drawing' | 'drawn'
@@ -266,6 +267,8 @@ export interface Profile {
   tagIds: string[]
   /** A tag keeps this player out of every raffle */
   rafflesBlocked: boolean
+  /** What entry rules are measured against (entry-rules.ts); raffle counts include every raffle entered */
+  stats: PlayerStats
 }
 
 /** The KYC page: who to hand the prize to, and where. */

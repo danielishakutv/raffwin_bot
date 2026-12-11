@@ -127,6 +127,15 @@ Admins can change their own password. Super admins add, reset and disable admins
   never may. The entry transaction checks it under the user lock (`NOT_ELIGIBLE`, 403); new-raffle
   and closing-soon bot messages go only to players who may enter. Tag names stay private unless
   the tag is marked public. Tickets already bought stay valid whatever changes later.
+- **Entry rules** (`@raffwin/shared` entry-rules.ts, `entry_rules`, `raffles.audience.rules`).
+  Named, reusable sets of conditions (raffle draws taken part in, raffles entered, at most N
+  raffles, Raffs held, Raffs bought, account age, invited friends, verified phone, KYC, never
+  won), each set matched "all" or "any". A raffle lists rule ids; every listed rule must be met.
+  `measures()` in services/entry-rules.ts is the one SQL definition of each number: the entry
+  check (`playerStats`, under the user lock) and the alerts and audience count (`rulesOkSql`)
+  both use it, so they cannot disagree. Raffle counts leave out the raffle being entered.
+  Editing a rule applies at once to every raffle that uses it; archiving hides it from new
+  raffles only. Players see each condition with a tick and where they stand.
 
 ## 5. Prize delivery (KYC)
 

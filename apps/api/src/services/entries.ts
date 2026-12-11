@@ -13,7 +13,7 @@
  * locks both, so the lock order is global and deadlock-free.
  */
 import { and, asc, eq, gte, inArray, sql } from 'drizzle-orm'
-import { audienceOf, canEnter, ineligibleText, referralEarning, sellOutDelayMinutes, type Entry, type Raffle, type Transaction } from '@raffwin/shared'
+import { audienceOf, canEnter, ineligibleText, unmetRules, unmetText, referralEarning, sellOutDelayMinutes, type Entry, type Raffle, type Transaction } from '@raffwin/shared'
 import type { EnterRaffleBody } from '@raffwin/shared/schemas'
 import type { AppContext } from '../context'
 import { uniqueViolation } from '../db/client'
@@ -23,6 +23,7 @@ import { isFeatureOn } from './features'
 import { post, toTransaction, type Tx } from './ledger'
 import { getForPlayer, toEntry } from './raffles'
 import { getSetting } from './settings'
+import { playerStats, rulesByIds } from './entry-rules'
 import { publicAudiences, tagStateOf } from './tags'
 
 export interface EnterResult {
@@ -82,6 +83,13 @@ export async function enterRaffle(ctx: AppContext, player: UserRow, body: EnterR
       if (!eligible.ok) {
         const [audience] = await publicAudiences(tx, [raffle.audience])
         throw new HttpError('NOT_ELIGIBLE', ineligibleText(eligible, audience))
+      }
+      // Entry rules (11 Dec): measured now, under the lock, before this entry is paid for
+      const audienceRules = audienceOf(raffle.audience).rules
+      if (audienceRules.length) {
+        const rules = await rulesByIds(tx, audienceRules)
+        const stats = await playerStats(tx, me.id, raffle.id)
+        if (unmetRules(rules, stats).length) throw new HttpError('NOT_ELIGIBLE', unmetText(rules, stats))
       }
 
       await checkCaps(ctx, tx, me.id, raffle.id, body.qty, body.qty * raffle.entryPriceRaffs, now, raffle.plan?.maxPerPlayer ?? null)

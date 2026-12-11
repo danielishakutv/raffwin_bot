@@ -3,6 +3,7 @@ import type { FeatureKey } from './features'
 import type { Fallback, GuardParams, GuardResult, RaffleMode, RaffleOutcome, RafflePlan, RewardKind } from './guard'
 import type { GuardSettingsBody } from './admin-schemas'
 import type { Audience, SystemTag, TagColor } from './audience'
+import type { EntryCondition } from './entry-rules'
 import type { ImageStyle, RaffleImage } from './image-style'
 
 export type AdminRole = 'super_admin' | 'raffle_manager' | 'finance' | 'support' | 'viewer'
@@ -594,4 +595,16 @@ export interface AdminMarketingCost {
   reason: string
   approvedBy: string | null
   createdAt: string
+}
+
+/** An entry rule in the admin: how many raffles use it */
+export interface AdminEntryRule {
+  id: string
+  name: string
+  description: string
+  match: 'all' | 'any'
+  conditions: EntryCondition[]
+  /** Open or draft raffles that use it */
+  raffles: number
+  archivedAt: string | null
 }

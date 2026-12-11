@@ -2,7 +2,7 @@
  * The raffle editor's form state, and the two conversions around it: from a
  * saved raffle, and to the API body (validated with the server's own schema).
  */
-import { audienceOf, imagesOf, prizeLabel, type Audience, type Fallback, type GuardMode, type PublicAudience, type RaffleImage } from '@raffwin/shared'
+import { audienceOf, imagesOf, prizeLabel, type Audience, type EntryRule, type Fallback, type GuardMode, type PublicAudience, type RaffleImage } from '@raffwin/shared'
 import { raffleBody, RAFFLE_KINDS } from '@raffwin/shared/admin-schemas'
 import type { AdminRaffle } from '@raffwin/shared/admin-types'
 import type { Raffle } from '@/data/types'
@@ -100,7 +100,7 @@ export function emptyDraft(now = Date.now(), deliveryNaira = 2_000): RaffleDraft
     threshold: '',
     fallback: 'airtime',
     deliveryNaira: String(deliveryNaira),
-    audience: { include: [], exclude: [] },
+    audience: { include: [], exclude: [], rules: [] },
   }
 }
 
@@ -209,7 +209,7 @@ export function validate(d: RaffleDraft): { body: ReturnType<typeof bodyFromDraf
 }
 
 /** What players will see, built from the form as it stands. */
-export function previewRaffle(d: RaffleDraft, saved: AdminRaffle | null, now = Date.now(), guard: Raffle['guard'] = null, publicName: (tagId: string) => string | null = () => null): Raffle {
+export function previewRaffle(d: RaffleDraft, saved: AdminRaffle | null, now = Date.now(), guard: Raffle['guard'] = null, publicName: (tagId: string) => string | null = () => null, ruleOf: (id: string) => EntryRule | undefined = () => undefined): Raffle {
   const deadline = new Date(d.deadline)
   const target = Math.max(1, Math.floor(num(d.entriesTarget)) || 100)
   return {
@@ -236,6 +236,10 @@ export function previewRaffle(d: RaffleDraft, saved: AdminRaffle | null, now = D
     entrants: [],
     guard,
     outcome: null,
-    audience: { include: d.audience.include.map((id) => ({ id, name: publicName(id) })), exclude: d.audience.exclude } satisfies PublicAudience,
+    audience: {
+      include: d.audience.include.map((id) => ({ id, name: publicName(id) })),
+      exclude: d.audience.exclude,
+      rules: d.audience.rules.map(ruleOf).filter((r): r is EntryRule => !!r),
+    } satisfies PublicAudience,
   }
 }

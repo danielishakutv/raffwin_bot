@@ -169,6 +169,13 @@
       "when": 1796971500020,
       "tag": "0023_m18_marketing_costs",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796974719130,
+      "tag": "0024_m19_entry_rules",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,6 @@
-import { Clock, Fingerprint, ShieldCheck, Ticket, Trophy, Users } from 'lucide-react'
+import { Check, CircleDashed, Clock, Fingerprint, ListChecks, ShieldCheck, Ticket, Trophy, Users } from 'lucide-react'
 import { useState } from 'react'
-import { CONSOLATION_METHOD, DRAW_METHOD, drawRuleText, FALLBACK_LABEL, imagesOf, imageStyleOf, minEntriesToDraw } from '@raffwin/shared'
+import { conditionText, CONSOLATION_METHOD, DRAW_METHOD, drawRuleText, FALLBACK_LABEL, imagesOf, imageStyleOf, minEntriesToDraw } from '@raffwin/shared'
 import { BouncyButton } from '@/components/ui/BouncyButton'
 import { Chip } from '@/components/ui/Chip'
 import { cn } from '@/components/ui/cn'
@@ -20,7 +20,7 @@ import { useAppStore } from '@/store/useAppStore'
 import { DrawReveal } from './DrawReveal'
 import { EnterRaffleSheet } from './EnterRaffleSheet'
 import { MarketValue } from '@/components/ui/MarketValue'
-import { audienceLabel, useEligibility } from './eligibility'
+import { audienceLabel, ruleViews, useEligibility, useRuleStats } from './eligibility'
 
 interface RaffleDetailSheetProps {
   raffle: Raffle | null
@@ -77,6 +77,8 @@ export function RaffleDetailSheet({ raffle, onClose, enterImmediately = false, o
   const cost = raffle ? raffle.entryPriceRaffs : null
   const eligible = useEligibility(raffle)
   const forWhom = raffle ? audienceLabel(raffle) : null
+  const ruleStats = useRuleStats(raffle)
+  const entryRules = raffle?.audience?.rules ?? []
   const showEnter = open && eligible.ok && (entering || (enterImmediately && live))
 
   const closeEnter = () => {
@@ -246,6 +248,29 @@ export function RaffleDetailSheet({ raffle, onClose, enterImmediately = false, o
                 </ul>
               )}
             </section>
+
+            {entryRules.length > 0 && status !== 'drawn' && (
+              <section>
+                <h4 className="flex items-center gap-2 text-[15px] font-bold">
+                  <ListChecks size={16} className="text-electric-2" /> Who can enter
+                </h4>
+                <div className="mt-2 flex flex-col gap-2">
+                  {ruleViews(entryRules, ruleStats).map((v) => (
+                    <div key={v.rule.id} className={cn('rounded-card p-3', v.met ? 'bg-mint/10' : 'bg-white/5')}>
+                      {v.rule.match === 'any' && v.rule.conditions.length > 1 && <p className="mb-1.5 text-[12px] font-semibold text-haze">Any one of these:</p>}
+                      <ul className="flex flex-col gap-1.5">
+                        {v.conditions.map(({ condition, met }) => (
+                          <li key={condition.kind} className="flex items-start gap-2 text-[13px] leading-5">
+                            {met ? <Check size={15} className="mt-0.5 shrink-0 text-mint" aria-label="Met" /> : <CircleDashed size={15} className="mt-0.5 shrink-0 text-haze" aria-label="Not yet" />}
+                            <span className={met ? 'text-cloud' : 'text-mist'}>{conditionText(condition, ruleStats ?? undefined)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
 
             <section>
               <h4 className="flex items-center gap-2 text-[15px] font-bold">

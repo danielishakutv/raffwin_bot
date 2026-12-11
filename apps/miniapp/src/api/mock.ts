@@ -76,6 +76,7 @@ function ensureProfile(): Profile {
     remindersOn: true,
     tagIds: [],
     rafflesBlocked: false,
+    stats: { raffles: 0, drawnRaffles: 0, balance: 0, bought: 0, accountDays: 0, referrals: 0, phoneVerified: false, kycComplete: false, wins: 0 },
   }
   return mutateDb((d) => {
     d.profile = profile

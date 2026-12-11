@@ -226,9 +226,9 @@ export async function tagMembers(
   return { changed, matched: ids.length, notFound: lines.filter((l) => !found.has(l) && !ambiguous.includes(l)), ambiguous }
 }
 
-/** How many signed-up, active players a raffle audience lets in, and how many tags keep out entirely */
-export async function audienceCount(ctx: AppContext, include: string[], exclude: string[]): Promise<{ players: number; total: number }> {
-  const audience = sql`${JSON.stringify({ include, exclude })}::jsonb`
+/** How many signed-up, active players a raffle audience (tags and entry rules) lets in right now */
+export async function audienceCount(ctx: AppContext, include: string[], exclude: string[], rules: string[] = []): Promise<{ players: number; total: number }> {
+  const audience = sql`${JSON.stringify({ include, exclude, rules })}::jsonb`
   const [row] = await ctx.db
     .select({
       players: sql<number>`count(*) filter (where ${mayEnterSql(sql`${users.id}`, audience)})::int`,

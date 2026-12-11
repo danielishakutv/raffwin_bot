@@ -106,7 +106,7 @@ export async function toRaffles(db: Db, rows: RaffleRow[]): Promise<Raffle[]> {
       imageUrl: r.imageUrl,
       imageStyle: r.imageStyle ?? null,
       images: imagesOf(r),
-      audience: audiences[i] ?? { include: [], exclude: [] },
+      audience: audiences[i] ?? { include: [], exclude: [], rules: [] },
       marketPriceNaira: r.marketPriceNaira,
       entryPriceRaffs: r.entryPriceRaffs,
       deadline: r.deadline.toISOString(),
@@ -181,7 +181,7 @@ async function liveRaffles(db: Db, now: number): Promise<LiveRaffle[]> {
       deadline: raffles.deadline,
       drawnAt: raffles.drawnAt,
       // Everything an admin can edit that players see; entry sales leave it alone
-      version: sql<string>`md5(concat_ws('|', ${raffles.prizeName}, ${raffles.model}, ${raffles.category}, ${raffles.kind}, ${raffles.hue}, coalesce(${raffles.imageUrl}, ''), coalesce(${raffles.imageStyle}::text, ''), ${raffles.images}::text, ${raffles.audience}::text, coalesce(${raffles.plan}->>'promo', ''), ${raffles.marketPriceNaira}, ${raffles.entryPriceRaffs}, ${raffles.description}, ${raffles.rules}::text, (select string_agg(p.position || ':' || p.prize_item || ':' || p.prize_type || ':' || p.raffs_value, ',' order by p.position) from raffle_prizes p where p.raffle_id = "raffles"."id")))`,
+      version: sql<string>`md5(concat_ws('|', ${raffles.prizeName}, ${raffles.model}, ${raffles.category}, ${raffles.kind}, ${raffles.hue}, coalesce(${raffles.imageUrl}, ''), coalesce(${raffles.imageStyle}::text, ''), ${raffles.images}::text, ${raffles.audience}::text, (select coalesce(string_agg(er.updated_at::text, ',' order by er.id), '') from entry_rules er where er.id::text in (select jsonb_array_elements_text(coalesce(${raffles.audience}->'rules', '[]'::jsonb)))), coalesce(${raffles.plan}->>'promo', ''), ${raffles.marketPriceNaira}, ${raffles.entryPriceRaffs}, ${raffles.description}, ${raffles.rules}::text, (select string_agg(p.position || ':' || p.prize_item || ':' || p.prize_type || ':' || p.raffs_value, ',' order by p.position) from raffle_prizes p where p.raffle_id = "raffles"."id")))`,
     })
     .from(raffles)
     .where(and(shownToPlayers, or(inArray(raffles.status, ['open', 'drawing']), and(eq(raffles.status, 'drawn'), gt(raffles.drawnAt, cutoff)))))

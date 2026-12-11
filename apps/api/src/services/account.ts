@@ -8,7 +8,7 @@
  * so the Mini App reads them exactly like the mock API.
  */
 import { and, eq, isNull, ne, or, sql } from 'drizzle-orm'
-import type { Bootstrap, ContactPrefs, Profile } from '@raffwin/shared'
+import type { Bootstrap, ContactPrefs, PlayerStats, Profile } from '@raffwin/shared'
 import type { KycBody, ProfilePatchBody } from '@raffwin/shared/schemas'
 import type { AppContext, RequestMeta } from '../context'
 import { uniqueViolation } from '../db/client'
@@ -20,8 +20,11 @@ import { recentTransactions } from './ledger'
 import { flagSelfReferral, phoneInUseError, saveVerifiedPhone, verifyContactProof } from './phone'
 import { entriesForPlayer, listForPlayer } from './raffles'
 import { tagStateOf, type TagState } from './tags'
+import { playerStats } from './entry-rules'
 
-export function toProfile(user: UserRow, delivery: DeliveryPointRow | null, isAdmin: boolean, tags: TagState = { tagIds: [], blocked: false }): Profile | null {
+const NO_STATS: PlayerStats = { raffles: 0, drawnRaffles: 0, balance: 0, bought: 0, accountDays: 0, referrals: 0, phoneVerified: false, kycComplete: false, wins: 0 }
+
+export function toProfile(user: UserRow, delivery: DeliveryPointRow | null, isAdmin: boolean, tags: TagState = { tagIds: [], blocked: false }, stats: PlayerStats = NO_STATS): Profile | null {
   if (!user.signedUpAt || !user.username || !user.fullName) return null
   return {
     id: user.id,
@@ -42,6 +45,7 @@ export function toProfile(user: UserRow, delivery: DeliveryPointRow | null, isAd
     remindersOn: user.remindersOptOutAt === null,
     tagIds: tags.tagIds,
     rafflesBlocked: tags.blocked,
+    stats,
   }
 }
 
@@ -84,8 +88,8 @@ function requireAccount(user: UserRow): void {
 }
 
 async function profileOf(ctx: AppContext, user: UserRow): Promise<Profile> {
-  const [delivery, admin, tags] = await Promise.all([loadDelivery(ctx, user.id), isAdminAccount(ctx, user), tagStateOf(ctx.db, user.id)])
-  const profile = toProfile(user, delivery, admin, tags)
+  const [delivery, admin, tags, stats] = await Promise.all([loadDelivery(ctx, user.id), isAdminAccount(ctx, user), tagStateOf(ctx.db, user.id), playerStats(ctx.db, user.id)])
+  const profile = toProfile(user, delivery, admin, tags, stats)
   if (!profile) throw new HttpError('NOT_SIGNED_IN', 'Close Raffle Win and open it again from the bot.')
   return profile
 }

@@ -4,6 +4,7 @@
  */
 export type * from './types'
 export * from './audience'
+export * from './entry-rules'
 export * from './draw'
 export * from './errors'
 export * from './features'

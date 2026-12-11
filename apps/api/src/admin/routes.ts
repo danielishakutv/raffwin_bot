@@ -25,6 +25,7 @@ import {
   tagMembersBody,
   userTagsBody,
   audienceCountBody,
+  entryRuleBody,
   openRaffleBody,
   reasonBody,
   salesOptionsBody,
@@ -46,6 +47,7 @@ import { decide, deleteRaffle, executeDirect, listApprovals, requestApproval } f
 import { appendAudit, verifyChain } from './audit'
 import * as ops from './operations'
 import * as tags from './tags'
+import * as rules from './entry-rules'
 import { can, permissionsOf } from './permissions'
 import { adminOf, auditEveryRequest, exchangeTicket, idleMinutesFor, logout, requireAdmin, requirePermission, resumeSession, type AdminChannel } from './session'
 import { startWebLogin, verifyWebLogin } from './web-login'
@@ -324,7 +326,21 @@ export function adminRoutes(ctx: AppContext): Router {
   // Who a raffle's "Who can enter" reaches, for the editor
   r.post('/tags/audience-count', authed, perm('raffles.read'), async (req, res) => {
     const body = audienceCountBody.parse(req.body)
-    res.json(await tags.audienceCount(ctx, body.include, body.exclude))
+    res.json(await tags.audienceCount(ctx, body.include, body.exclude, body.rules))
+  })
+
+  /* Entry rules ------------------------------------------------------------ */
+
+  r.get('/entry-rules', authed, perm('raffles.read'), async (_req, res) => {
+    res.json(await rules.listRules(ctx))
+  })
+  r.post('/entry-rules', authed, perm('raffles.write'), async (req, res) => {
+    res.status(201).json(await rules.createRule(ctx, adminId(req), entryRuleBody.parse(req.body)))
+  })
+  r.put('/entry-rules/:id', authed, perm('raffles.write'), async (req, res) => {
+    res.json(await rules.updateRule(ctx, adminId(req), idParam(req), entryRuleBody.parse(req.body)))
+    // Raffles using it show players the new conditions on their next poll
+    forgetRaffles(ctx.cache)
   })
 
   r.post('/users/:id/suspend', authed, perm('users.suspend'), async (req, res) => {

@@ -7,8 +7,9 @@ import { eq, inArray, sql, type SQL } from 'drizzle-orm'
 import { audienceOf, type Audience, type PublicAudience } from '@raffwin/shared'
 import type { Db } from '../db/client'
 import { playerTags, userTags } from '../db/schema'
+import { rulesByIds, rulesOkSql } from './entry-rules'
 
-type Reader = Pick<Db, 'select'>
+type Reader = Pick<Db, 'select' | 'execute'>
 type Writer = Pick<Db, 'execute'>
 
 export interface TagState {
@@ -46,15 +47,22 @@ export async function publicAudiences(db: Reader, audiences: unknown[]): Promise
         ])
       : [],
   )
-  return parsed.map((a) => ({ include: a.include.map((id) => ({ id, name: names.get(id) ?? null })), exclude: a.exclude }))
+  const rules = new Map((await rulesByIds(db, [...new Set(parsed.flatMap((a) => a.rules))])).map((r) => [r.id, r]))
+  return parsed.map((a) => ({
+    include: a.include.map((id) => ({ id, name: names.get(id) ?? null })),
+    exclude: a.exclude,
+    rules: a.rules.map((id) => rules.get(id)).filter((r) => r !== undefined),
+  }))
 }
 
 /**
  * SQL: the user in `userId` may enter a raffle whose audience is `audience`
- * (a jsonb expression). Mirrors canEnter() in @raffwin/shared.
+ * (a jsonb expression): its tags (canEnter() in @raffwin/shared) and its
+ * entry rules, with raffle `raffleId` left out of the raffle counts.
  */
-export function mayEnterSql(userId: SQL, audience: SQL): SQL {
+export function mayEnterSql(userId: SQL, audience: SQL, raffleId: SQL | null = null): SQL {
   return sql`(
+    ${rulesOkSql(userId, audience, raffleId)} and
     not exists (select 1 from ${userTags} ut join ${playerTags} pt on pt.id = ut.tag_id
                 where ut.user_id = ${userId} and pt.blocks_entries and pt.archived_at is null)
     and not exists (select 1 from ${userTags} ut where ut.user_id = ${userId}

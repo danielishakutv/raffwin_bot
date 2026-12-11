@@ -4,6 +4,7 @@
  */
 import { z } from 'zod'
 import { TAG_COLORS } from './audience'
+import { CONDITION_KINDS, CONDITIONS } from './entry-rules'
 import { FALLBACKS, GUARD_MODES } from './guard'
 import { IMAGE_BACKDROPS, IMAGE_FITS, IMAGE_PADDING_MAX, IMAGE_SIZES, IMAGE_ZOOM_MAX, MAX_RAFFLE_IMAGES } from './image-style'
 import { MAX_PRIZES, ordinal } from './prizes'
@@ -69,8 +70,13 @@ export const raffleBody = z
      */
     /** Who may enter: empty include = everyone; exclude always wins */
     audience: z
-      .object({ include: z.array(z.string().uuid()).max(20).default([]), exclude: z.array(z.string().uuid()).max(20).default([]) })
-      .default({ include: [], exclude: [] }),
+      .object({
+        include: z.array(z.string().uuid()).max(20).default([]),
+        exclude: z.array(z.string().uuid()).max(20).default([]),
+        /** Entry rules: every one must be met */
+        rules: z.array(z.string().uuid()).max(10).default([]),
+      })
+      .default({ include: [], exclude: [], rules: [] }),
     images: z
       .array(z.object({ url: imageUrl, style: imageStyleSchema.nullable().default(null) }))
       .max(MAX_RAFFLE_IMAGES, `At most ${MAX_RAFFLE_IMAGES} photos`)
@@ -193,7 +199,32 @@ export const tagMembersBody = z.object({
 })
 
 /** How many players a raffle audience reaches */
-export const audienceCountBody = z.object({ include: z.array(z.string().uuid()).max(20).default([]), exclude: z.array(z.string().uuid()).max(20).default([]) })
+export const audienceCountBody = z.object({
+  include: z.array(z.string().uuid()).max(20).default([]),
+  exclude: z.array(z.string().uuid()).max(20).default([]),
+  rules: z.array(z.string().uuid()).max(10).default([]),
+})
+
+/** An entry rule: a name players see, and conditions (all, or any one of them) */
+export const entryRuleBody = z
+  .object({
+    name: z.string().trim().min(2, 'Name it (2 letters or more)').max(40),
+    description: z.string().trim().max(200).default(''),
+    match: z.enum(['all', 'any']).default('all'),
+    conditions: z
+      .array(z.object({ kind: z.enum(CONDITION_KINDS), value: z.number().int().min(0).max(100_000_000).default(0) }))
+      .min(1, 'Add at least one condition')
+      .max(10),
+    archived: z.boolean().default(false),
+  })
+  .superRefine((r, ctx) => {
+    const seen = new Set<string>()
+    r.conditions.forEach((c, i) => {
+      if (seen.has(c.kind)) ctx.addIssue({ code: 'custom', path: ['conditions', i, 'kind'], message: 'This condition is already in the rule' })
+      seen.add(c.kind)
+      if (CONDITIONS[c.kind].numeric && c.kind !== 'raffles_max' && c.value < 1) ctx.addIssue({ code: 'custom', path: ['conditions', i, 'value'], message: 'Enter a number of 1 or more' })
+    })
+  })
 
 /** Settings > Money guard (super admin) */
 export const guardSettingsBody = z.object({
@@ -370,6 +401,7 @@ export type BroadcastBody = z.infer<typeof broadcastBody>
 export type BroadcastAudience = z.infer<typeof broadcastAudience>
 export type EngagementBody = z.infer<typeof engagementBody>
 export type ExpenseBody = z.infer<typeof expenseBody>
+export type EntryRuleBody = z.infer<typeof entryRuleBody>
 export type RateBaseBody = z.infer<typeof rateBaseBody>
 export type LimitsBody = z.infer<typeof limitsBody>
 export type AdjustmentBody = z.infer<typeof adjustmentBody>

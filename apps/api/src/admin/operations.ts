@@ -46,6 +46,7 @@ import { stopDrawReminders } from '../services/draw-reminders'
 import { currentQuote } from '../services/rates'
 import { guardParams, lockPlan, planCheck } from '../services/guard'
 import { unknownTags } from '../services/tags'
+import { unknownRules } from '../services/entry-rules'
 import { getAllSettings, getSetting, putSetting, type SalesSettings } from '../services/settings'
 import { appendAudit } from './audit'
 import { recordSecurityEvent } from '../lib/security-events'
@@ -269,10 +270,13 @@ function photoFields(body: RaffleBody) {
   return { images, imageUrl: images[0]?.url ?? null, imageStyle: images[0]?.style ?? null }
 }
 
-/** Every tag a raffle names must exist: a typo must not quietly open it to everyone */
-async function checkAudience(db: Pick<AppContext['db'], 'select'>, body: RaffleBody): Promise<void> {
+/** Every tag and entry rule a raffle names must exist: a typo must not quietly open it to everyone */
+async function checkAudience(db: Pick<AppContext['db'], 'select' | 'execute'>, body: RaffleBody): Promise<void> {
   const missing = await unknownTags(db, body.audience)
   if (missing.length) throw new HttpError('INVALID_INPUT', 'A tag in "Who can enter" no longer exists. Choose the tags again.', { audience: 'Unknown tag' })
+  if ((await unknownRules(db, body.audience.rules)).length) {
+    throw new HttpError('INVALID_INPUT', 'An entry rule in "Who can enter" no longer exists. Choose the rules again.', { audience: 'Unknown rule' })
+  }
 }
 
 /** Tag ids per player, for the players list and detail */

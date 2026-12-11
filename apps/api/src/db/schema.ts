@@ -7,7 +7,7 @@
  * may need a feature newer than 14.
  */
 import { sql } from 'drizzle-orm'
-import type { Audience, ImageStyle, RaffleImage, RaffleOutcome, RafflePlan, SystemTag, TagColor } from '@raffwin/shared'
+import type { Audience, EntryCondition, ImageStyle, RaffleImage, RaffleOutcome, RafflePlan, SystemTag, TagColor } from '@raffwin/shared'
 import {
   type AnyPgColumn,
   bigint,
@@ -278,7 +278,7 @@ export const raffles = pgTable(
     /** Every photo, cover first; image_url and image_style always copy the first. Empty on raffles from before 11 Dec */
     images: jsonb('images').$type<RaffleImage[]>().notNull().default([]),
     /** Who may enter (player tags): empty include = everyone */
-    audience: jsonb('audience').$type<Audience>().notNull().default({ include: [], exclude: [] }),
+    audience: jsonb('audience').$type<Audience>().notNull().default({ include: [], exclude: [], rules: [] }),
     marketPriceNaira: integer('market_price_naira').notNull(),
     /** Fixed once the raffle opens */
     entryPriceRaffs: integer('entry_price_raffs').notNull(),
@@ -372,6 +372,26 @@ export const rafflePrizes = pgTable(
  * some tags or keep some out; a tag that blocks entries keeps its players out
  * of every raffle. Archived, never deleted: raffles may still name it.
  */
+/**
+ * Entry rules (owner, 11 Dec): reusable conditions to enter a raffle, ticked
+ * on raffles by id (raffles.audience.rules). Archived, never deleted.
+ */
+export const entryRules = pgTable(
+  'entry_rules',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    match: text('match', { enum: ['all', 'any'] }).notNull().default('all'),
+    conditions: jsonb('conditions').$type<EntryCondition[]>().notNull(),
+    createdByAdminId: uuid('created_by_admin_id'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+  },
+  (t) => [uniqueIndex('entry_rules_name_key').on(sql`lower(${t.name})`)],
+)
+
 export const playerTags = pgTable(
   'player_tags',
   {
@@ -1179,3 +1199,4 @@ export type PurchaseRow = typeof purchases.$inferSelect
 export type AdminUserRow = typeof adminUsers.$inferSelect
 export type AdminDeviceRow = typeof adminDevices.$inferSelect
 export type PlayerTagRow = typeof playerTags.$inferSelect
+export type EntryRuleRow = typeof entryRules.$inferSelect

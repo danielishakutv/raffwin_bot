@@ -9,7 +9,7 @@
  * good (refunding an open one first); the database keeps every record.
  */
 import { useMemo, useState } from 'react'
-import { Archive, ArchiveRestore, CalendarClock, Copy, Megaphone, Pencil, Plus, Repeat, Search, Send, Trash2, Undo2, XCircle } from 'lucide-react'
+import { Archive, ArchiveRestore, CalendarClock, Copy, ListChecks, Megaphone, Pencil, Plus, Repeat, Search, Send, Trash2, Undo2, XCircle } from 'lucide-react'
 import type { AdminApproval, AdminRaffle } from '@raffwin/shared/admin-types'
 import { minEntriesToDraw, prizeLabel, promoLoss } from '@raffwin/shared'
 import { PrizeVisual } from '@/components/ui/PrizeVisual'
@@ -19,6 +19,7 @@ import { askConfirm, askText } from '../ask'
 import { Bar, Button, Empty, Err, Loading, Notice, Segmented, TextInput } from '../ui'
 import type { PrizeKind } from './draft'
 import { RaffleEditor } from './RaffleEditor'
+import { RulesManager } from '../rules/RulesManager'
 import { PendingRewards } from './Rewards'
 import { StatusBadge } from './StatusBadge'
 
@@ -65,6 +66,7 @@ export function RafflesTab({ can, superAdmin, onScrollTop }: { can: string[]; su
   const [filter, setFilter] = useState<Filter>('all')
   const [q, setQ] = useState('')
   const [msg, setMsg] = useState<string | null>(null)
+  const [showRules, setShowRules] = useState(false)
   const action = useAction()
   const write = can.includes('raffles.write')
 
@@ -218,12 +220,16 @@ export function RafflesTab({ can, superAdmin, onScrollTop }: { can: string[]; su
           <h2 className="text-[20px] font-extrabold tracking-tight">Raffles</h2>
           <p className="text-[12.5px] text-neutral-600">Create drafts, preview them as players will, then publish.</p>
         </div>
+        <Button variant={showRules ? 'solid' : 'outline'} icon={<ListChecks size={16} />} onClick={() => setShowRules(!showRules)}>
+          Entry rules
+        </Button>
         {write && (
           <Button variant="solid" icon={<Plus size={16} />} onClick={() => open('new')}>
             New raffle
           </Button>
         )}
       </div>
+      {showRules && <RulesManager canWrite={write} />}
 
       {msg && (
         <Notice tone="success" onClose={() => setMsg(null)}>
