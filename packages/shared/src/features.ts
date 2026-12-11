@@ -87,6 +87,13 @@ export const FEATURES = {
     audience: 'automation',
     announce: null,
   },
+  whatsapp_channel: {
+    name: 'WhatsApp channel invite',
+    description: 'Each time a player opens the app, Home shows a small card inviting them to follow the Raffle Win WhatsApp channel for important updates (they can close it); Profile always has the link.',
+    defaultEnabled: true,
+    audience: 'player',
+    announce: null,
+  },
   require_phone_for_entry: {
     name: 'Phone needed to enter',
     description: 'Players must share their phone number through Telegram before entering a raffle, so winners can always be reached.',

@@ -9,10 +9,11 @@ import { Bot, InlineKeyboard, type Transformer } from 'grammy'
 import type { UserFromGetMe } from 'grammy/types'
 import type { Logger } from 'pino'
 import { eq } from 'drizzle-orm'
-import { parseStartParam } from '@raffwin/shared'
+import { parseStartParam, WHATSAPP_CHANNEL_URL } from '@raffwin/shared'
 import type { AppContext } from '../context'
 import { referralHints, users } from '../db/schema'
 import { escapeHtml } from '../lib/html'
+import { isFeatureOn } from '../services/features'
 import { installAdminLogin } from './admin-login'
 import { askForPhone, botStarted, installEngagement, isPhoneStart } from './engagement-bot'
 
@@ -49,6 +50,13 @@ export function createBot(opts: BotOptions): Bot {
   const bot = new Bot(opts.token, opts.testing ? { botInfo: opts.testing.botInfo } : {})
   if (opts.testing) bot.api.config.use(opts.testing.transformer)
   const openButton = () => new InlineKeyboard().webApp('Open Raffle Win', opts.appUrl)
+  // The WhatsApp channel (feature whatsapp_channel): guides and important updates
+  const channelOn = async () => (opts.app ? isFeatureOn(opts.app.db, 'whatsapp_channel', null) : true)
+  const withChannel = async () => {
+    const keyboard = openButton()
+    if (await channelOn()) keyboard.row().url('Join our WhatsApp channel', WHATSAPP_CHANNEL_URL)
+    return keyboard
+  }
   const envNote = opts.envLabel === 'production' ? '' : `\n\n<i>Test environment: no real money.</i>`
 
   bot.command('start', async (ctx) => {
@@ -67,9 +75,11 @@ export function createBot(opts: BotOptions): Bot {
         'Enter raffles for phones, laptops, TVs and more, and watch the draw happen live. Each raffle shows its prizes and how many winners it has.',
         '',
         'Tap the button below to open the app. There is nothing to sign up for.',
+        '',
+        'For guides, new raffles, winners and important notices, follow our WhatsApp channel too.',
         envNote,
       ].join('\n'),
-      { parse_mode: 'HTML', reply_markup: openButton() },
+      { parse_mode: 'HTML', reply_markup: await withChannel() },
     )
   })
 
@@ -81,11 +91,33 @@ export function createBot(opts: BotOptions): Bot {
         '/start - open the app',
         '/rules - how draws work',
         '/phone - share your phone number',
+        '/community - our WhatsApp channel: guides and updates',
         '/paysupport - help with a payment',
         '/help - this message',
         envNote,
       ].join('\n'),
-      { parse_mode: 'HTML', reply_markup: openButton() },
+      { parse_mode: 'HTML', reply_markup: await withChannel() },
+    )
+  })
+
+  bot.command('community', async (ctx) => {
+    if (!(await channelOn())) {
+      await ctx.reply('Open Raffle Win for the latest raffles and news.', { reply_markup: openButton() })
+      return
+    }
+    await ctx.reply(
+      [
+        '<b>Raffle Win community on WhatsApp</b>',
+        '',
+        'Follow our channel for:',
+        '• Guides: how to enter, top up, and collect a prize',
+        '• New raffles and draw times',
+        '• Winners and prize deliveries',
+        '• Important notices and changes',
+        '',
+        'It is free, and other followers cannot see your phone number.',
+      ].join('\n'),
+      { parse_mode: 'HTML', reply_markup: new InlineKeyboard().url('Join our WhatsApp channel', WHATSAPP_CHANNEL_URL).row().webApp('Open Raffle Win', opts.appUrl) },
     )
   })
 
@@ -137,6 +169,7 @@ export async function configureBot(
     { command: 'start', description: 'Open Raffle Win' },
     { command: 'rules', description: 'How the draws work' },
     { command: 'phone', description: 'Share your phone number' },
+    { command: 'community', description: 'WhatsApp channel: guides and updates' },
     { command: 'paysupport', description: 'Help with a payment' },
     { command: 'help', description: 'Commands' },
   ])

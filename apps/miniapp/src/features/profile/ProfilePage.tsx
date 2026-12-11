@@ -13,6 +13,7 @@ import { sound } from '@/services/sound'
 import { useAppStore, useMyWins } from '@/store/useAppStore'
 import { PhoneSheet } from '@/features/phone/PhoneShare'
 import { SectionCard } from './SectionCard'
+import { ChannelCard } from '@/features/community/WhatsAppChannel'
 import { BotMessagesSection, ContactSection, DemoControls, PersonalInfoSection } from './sections'
 import { cn } from '@/components/ui/cn'
 import { hasTrustedDevice, signInWithDevice, useAdminSession } from '@/features/admin/adminSession'
@@ -59,6 +60,9 @@ export function ProfilePage() {
       </motion.header>
 
       {profile.isAdmin && <AdminEntry />}
+
+      {/* Guides and updates: near the top so players find it */}
+      <ChannelCard />
 
       <motion.div variants={popIn} className="flex flex-col gap-3">
         <SectionCard id="personal" icon={<UserRound size={20} />} title="Personal info" summary={`@${profile.username}${profile.phone ? ` · ${formatPhoneDisplay(profile.phone)}` : ''}`} open={open === 'personal'} onToggle={toggle}>

@@ -1,6 +1,7 @@
 import { Ticket } from 'lucide-react'
 import { cn } from '@/components/ui/cn'
 import { useAppStore } from '@/store/useAppStore'
+import { ChannelNudge } from '@/features/community/WhatsAppChannel'
 
 /** One a day (the same all day, so it does not change between tabs), in turn */
 const QUIPS = [
@@ -35,6 +36,7 @@ export function NoDrawsToday({ className }: { className?: string }) {
       <p className="mt-1 max-w-[32ch] text-[12.5px] text-haze">
         {alerts ? 'We will message you on Telegram the moment the next raffle opens.' : 'Check back later today for the next raffle.'}
       </p>
+      <ChannelNudge className="mt-2" />
     </section>
   )
 }

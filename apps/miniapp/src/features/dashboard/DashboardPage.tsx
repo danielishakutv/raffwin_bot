@@ -18,6 +18,7 @@ import { getRaffleStatus, isEnterable, isUrgent } from '@/data/raffleStatus'
 import { PhoneSheet } from '@/features/phone/PhoneShare'
 import { NoDrawsToday } from '@/features/raffles/NoDrawsToday'
 import { StreakCard } from '@/features/streak/StreakCard'
+import { ChannelBanner, CommunityHeaderButton } from '@/features/community/WhatsAppChannel'
 import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
 import { useAppStore, useMyWins } from '@/store/useAppStore'
@@ -91,6 +92,7 @@ export function DashboardPage() {
           <p className="text-[13px] text-mist">{greeting(hour)}</p>
           <h1 className="truncate text-[20px] font-bold">@{profile.username}</h1>
         </div>
+        <CommunityHeaderButton />
         <button
           type="button"
           aria-label={muted ? 'Unmute sounds' : 'Mute sounds'}
@@ -105,6 +107,9 @@ export function DashboardPage() {
           {muted ? <VolumeX size={20} /> : <Volume2 size={20} />}
         </button>
       </motion.header>
+
+      {/* Each time the app opens, while the whatsapp_channel switch is on */}
+      <ChannelBanner />
 
       {/* Balance hero */}
       <motion.section variants={popIn} className="relative overflow-hidden rounded-card bg-brand p-5 shadow-glow">
