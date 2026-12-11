@@ -176,6 +176,13 @@
       "when": 1796974719130,
       "tag": "0024_m19_entry_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797023344026,
+      "tag": "0025_m20_winner_rules",
+      "breakpoints": true
     }
   ]
 }

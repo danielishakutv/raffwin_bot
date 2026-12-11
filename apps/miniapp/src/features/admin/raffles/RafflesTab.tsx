@@ -221,7 +221,7 @@ export function RafflesTab({ can, superAdmin, onScrollTop }: { can: string[]; su
           <p className="text-[12.5px] text-neutral-600">Create drafts, preview them as players will, then publish.</p>
         </div>
         <Button variant={showRules ? 'solid' : 'outline'} icon={<ListChecks size={16} />} onClick={() => setShowRules(!showRules)}>
-          Entry rules
+          Rules
         </Button>
         {write && (
           <Button variant="solid" icon={<Plus size={16} />} onClick={() => open('new')}>
@@ -229,7 +229,12 @@ export function RafflesTab({ can, superAdmin, onScrollTop }: { can: string[]; su
           </Button>
         )}
       </div>
-      {showRules && <RulesManager canWrite={write} />}
+      {showRules && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <RulesManager canWrite={write} purpose="entry" />
+          <RulesManager canWrite={write} purpose="win" />
+        </div>
+      )}
 
       {msg && (
         <Notice tone="success" onClose={() => setMsg(null)}>

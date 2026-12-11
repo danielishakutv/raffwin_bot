@@ -1,6 +1,6 @@
 import { Check, CircleDashed, Clock, Fingerprint, ListChecks, ShieldCheck, Ticket, Trophy, Users } from 'lucide-react'
-import { useState } from 'react'
-import { conditionText, CONSOLATION_METHOD, DRAW_METHOD, drawRuleText, FALLBACK_LABEL, imagesOf, imageStyleOf, minEntriesToDraw } from '@raffwin/shared'
+import { useState, type ReactNode } from 'react'
+import { conditionText, type EntryRule, type PlayerStats, CONSOLATION_METHOD, DRAW_METHOD, drawRuleText, FALLBACK_LABEL, imagesOf, imageStyleOf, minEntriesToDraw } from '@raffwin/shared'
 import { BouncyButton } from '@/components/ui/BouncyButton'
 import { Chip } from '@/components/ui/Chip'
 import { cn } from '@/components/ui/cn'
@@ -51,13 +51,46 @@ function DrawProof({ raffle }: { raffle: Raffle }) {
             </p>
             <p>
               Raffle id <code className="break-all font-mono text-[11px] text-cloud">{raffle.id}</code>, {formatInt(raffle.entriesCount)} tickets sold, winning tickets{' '}
-              <span className="nums font-bold text-cloud">{tickets.map((t) => `#${t ?? '?'}`).join(', ')}</span> (1st first).
+              <span className="nums font-bold text-cloud">{tickets.filter((t) => t !== null).map((t) => `#${t}`).join(', ')}</span> (1st first).
             </p>
+            {raffle.passedTickets.length > 0 && (
+              <p>
+                Passed over because the owner did not meet the winner conditions at the draw:{' '}
+                <span className="nums font-bold text-cloud">{raffle.passedTickets.map((t) => `#${t}`).join(', ')}</span>.
+              </p>
+            )}
             <p className="text-haze">{raffle.outcome === 'consolation' ? CONSOLATION_METHOD : DRAW_METHOD}</p>
           </>
         ) : (
           <p className="text-haze">The seed itself appears here with the winners, so anyone can check that they came from it.</p>
         )}
+      </div>
+    </section>
+  )
+}
+
+/** A raffle's entry or winner rules for this player: each condition, ticked when met, with where they stand */
+function RuleChecklist({ title, icon, rules, stats, note }: { title: string; icon: ReactNode; rules: EntryRule[]; stats: PlayerStats | null; note?: string }) {
+  return (
+    <section>
+      <h4 className="flex items-center gap-2 text-[15px] font-bold">
+        {icon} {title}
+      </h4>
+      {note && <p className="mt-1 text-[12px] leading-5 text-haze">{note}</p>}
+      <div className="mt-2 flex flex-col gap-2">
+        {ruleViews(rules, stats).map((v) => (
+          <div key={v.rule.id} className={cn('rounded-card p-3', v.met ? 'bg-mint/10' : 'bg-white/5')}>
+            {v.rule.match === 'any' && v.rule.conditions.length > 1 && <p className="mb-1.5 text-[12px] font-semibold text-haze">Any one of these:</p>}
+            <ul className="flex flex-col gap-1.5">
+              {v.conditions.map(({ condition, met }) => (
+                <li key={condition.kind} className="flex items-start gap-2 text-[13px] leading-5">
+                  {met ? <Check size={15} className="mt-0.5 shrink-0 text-mint" aria-label="Met" /> : <CircleDashed size={15} className="mt-0.5 shrink-0 text-haze" aria-label="Not yet" />}
+                  <span className={met ? 'text-cloud' : 'text-mist'}>{conditionText(condition, stats ?? undefined)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
       </div>
     </section>
   )
@@ -79,6 +112,7 @@ export function RaffleDetailSheet({ raffle, onClose, enterImmediately = false, o
   const forWhom = raffle ? audienceLabel(raffle) : null
   const ruleStats = useRuleStats(raffle)
   const entryRules = raffle?.audience?.rules ?? []
+  const winRules = raffle?.audience?.winRules ?? []
   const showEnter = open && eligible.ok && (entering || (enterImmediately && live))
 
   const closeEnter = () => {
@@ -249,27 +283,15 @@ export function RaffleDetailSheet({ raffle, onClose, enterImmediately = false, o
               )}
             </section>
 
-            {entryRules.length > 0 && status !== 'drawn' && (
-              <section>
-                <h4 className="flex items-center gap-2 text-[15px] font-bold">
-                  <ListChecks size={16} className="text-electric-2" /> Who can enter
-                </h4>
-                <div className="mt-2 flex flex-col gap-2">
-                  {ruleViews(entryRules, ruleStats).map((v) => (
-                    <div key={v.rule.id} className={cn('rounded-card p-3', v.met ? 'bg-mint/10' : 'bg-white/5')}>
-                      {v.rule.match === 'any' && v.rule.conditions.length > 1 && <p className="mb-1.5 text-[12px] font-semibold text-haze">Any one of these:</p>}
-                      <ul className="flex flex-col gap-1.5">
-                        {v.conditions.map(({ condition, met }) => (
-                          <li key={condition.kind} className="flex items-start gap-2 text-[13px] leading-5">
-                            {met ? <Check size={15} className="mt-0.5 shrink-0 text-mint" aria-label="Met" /> : <CircleDashed size={15} className="mt-0.5 shrink-0 text-haze" aria-label="Not yet" />}
-                            <span className={met ? 'text-cloud' : 'text-mist'}>{conditionText(condition, ruleStats ?? undefined)}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ))}
-                </div>
-              </section>
+            {entryRules.length > 0 && status !== 'drawn' && <RuleChecklist title="Who can enter" icon={<ListChecks size={16} className="text-electric-2" />} rules={entryRules} stats={ruleStats} />}
+            {winRules.length > 0 && status !== 'drawn' && (
+              <RuleChecklist
+                title="Who can win"
+                icon={<Trophy size={16} className="text-electric-2" />}
+                rules={winRules}
+                stats={ruleStats}
+                note="Checked at the draw. A winning ticket whose owner does not meet these is passed over for the next ticket, so meet them before the draw to be able to win."
+              />
             )}
 
             <section>

@@ -80,6 +80,11 @@ export interface Raffle {
    * consolation winners instead. Null until drawn.
    */
   outcome: 'prizes' | 'consolation' | null
+  /**
+   * Winning tickets passed over at the draw because their owner did not meet the
+   * winner conditions, in the order they came up; empty when none were
+   */
+  passedTickets: number[]
 }
 
 export interface Entry {

@@ -1,11 +1,13 @@
 /**
  * Entry rules: reusable conditions to enter a raffle. Make one once ("Regulars":
  * taken part in 3 draws AND holds 500 Raffs), then tick it on any raffle in
- * "Who can enter". Editing a rule changes it for every raffle that uses it.
+ * "Who can enter". Winner rules are the same, kept in their own list, ticked in
+ * "Who can win" and checked at the draw. Editing a rule changes it for every
+ * raffle that uses it.
  */
 import { useState } from 'react'
 import { Pencil, Plus, Trash2 } from 'lucide-react'
-import { CONDITION_KINDS, CONDITIONS, ruleSummary, type ConditionKind, type EntryCondition } from '@raffwin/shared'
+import { CONDITION_KINDS, CONDITIONS, ruleSummary, type ConditionKind, type EntryCondition, type RulePurpose } from '@raffwin/shared'
 import type { EntryRuleBody } from '@raffwin/shared/admin-schemas'
 import type { AdminEntryRule } from '@raffwin/shared/admin-types'
 import { adminCall } from '../adminSession'
@@ -15,9 +17,10 @@ import { reloadRules, useRules } from './useRules'
 
 type Form = { name: string; description: string; match: 'all' | 'any'; conditions: { kind: ConditionKind; value: string }[]; archived: boolean }
 type Editing = { id: string | null; form: Form } | null
+type Template = { name: string; description: string; match: 'all' | 'any'; conditions: EntryCondition[] }
 
 /** Starting points: a tap fills the form, every number can be changed */
-const TEMPLATES: { name: string; description: string; match: 'all' | 'any'; conditions: EntryCondition[] }[] = [
+const ENTRY_TEMPLATES: Template[] = [
   { name: 'Regulars', description: 'Players who have taken part in draws and hold Raffs', match: 'all', conditions: [{ kind: 'drawn_raffles_min', value: 3 }, { kind: 'balance_min', value: 500 }] },
   { name: 'First timers', description: 'A raffle just for new players', match: 'all', conditions: [{ kind: 'raffles_max', value: 0 }] },
   { name: 'Big buyers', description: 'Players who have bought plenty of Raffs', match: 'all', conditions: [{ kind: 'bought_min', value: 5000 }] },
@@ -27,6 +30,30 @@ const TEMPLATES: { name: string; description: string; match: 'all' | 'any'; cond
   { name: 'Inviters', description: 'Players who brought friends', match: 'all', conditions: [{ kind: 'referrals_min', value: 3 }] },
 ]
 
+/** Winner rules are checked at the draw: a ticket whose owner falls short is passed over */
+const WIN_TEMPLATES: Template[] = [
+  { name: 'Verified winners', description: 'Only players who finished verification can win', match: 'all', conditions: [{ kind: 'kyc_complete', value: 0 }] },
+  { name: 'Phone on file', description: 'We can call the winner', match: 'all', conditions: [{ kind: 'phone_verified', value: 0 }] },
+  { name: 'First-time winners', description: 'Nobody wins twice', match: 'all', conditions: [{ kind: 'never_won', value: 0 }] },
+  { name: 'Real buyers', description: 'Winners who have bought Raffs, not only bonuses', match: 'all', conditions: [{ kind: 'bought_min', value: 500 }] },
+  { name: 'Settled in', description: 'Accounts at least a week old', match: 'all', conditions: [{ kind: 'account_days_min', value: 7 }] },
+]
+
+const COPY: Record<RulePurpose, { title: string; subtitle: string; applies: string; templates: Template[] }> = {
+  entry: {
+    title: 'Entry rules',
+    subtitle: 'Conditions a player must meet to enter. Make a rule once, then tick it on any raffle in Who can enter.',
+    applies: 'a change applies to them from the next entry. Tickets already bought stay valid.',
+    templates: ENTRY_TEMPLATES,
+  },
+  win: {
+    title: 'Winner rules',
+    subtitle: 'Conditions a ticket owner must meet at the draw to win. A winning ticket whose owner falls short is passed over for the next one. Tick them on any raffle in Who can win.',
+    applies: 'a change applies at their draw.',
+    templates: WIN_TEMPLATES,
+  },
+}
+
 const blank: Form = { name: '', description: '', match: 'all', conditions: [{ kind: 'drawn_raffles_min', value: '1' }], archived: false }
 const toForm = (r: Pick<AdminEntryRule, 'name' | 'description' | 'match' | 'conditions'> & { archivedAt?: string | null }): Form => ({
   name: r.name,
@@ -35,25 +62,28 @@ const toForm = (r: Pick<AdminEntryRule, 'name' | 'description' | 'match' | 'cond
   conditions: r.conditions.map((c) => ({ kind: c.kind, value: CONDITIONS[c.kind].numeric ? String(c.value) : '0' })),
   archived: !!r.archivedAt,
 })
-const toBody = (f: Form): EntryRuleBody => ({
+const toBody = (f: Form, purpose: RulePurpose): EntryRuleBody => ({
   name: f.name,
   description: f.description,
   match: f.match,
+  purpose,
   conditions: f.conditions.map((c) => ({ kind: c.kind, value: CONDITIONS[c.kind].numeric ? Number(c.value || 0) : 0 })),
   archived: f.archived,
 })
 
-export function RulesManager({ canWrite, className }: { canWrite: boolean; className?: string }) {
-  const { rules, error } = useRules()
+export function RulesManager({ canWrite, purpose = 'entry', className }: { canWrite: boolean; purpose?: RulePurpose; className?: string }) {
+  const { rules: all, error } = useRules()
   const [editing, setEditing] = useState<Editing>(null)
   const [showArchived, setShowArchived] = useState(false)
+  const rules = all?.filter((r) => r.purpose === purpose) ?? null
   const shown = (rules ?? []).filter((r) => showArchived || !r.archivedAt)
   const archived = (rules ?? []).filter((r) => r.archivedAt).length
+  const copy = COPY[purpose]
   return (
     <Card
       className={className}
-      title="Entry rules"
-      subtitle="Conditions a player must meet to enter. Make a rule once, then tick it on any raffle in Who can enter."
+      title={copy.title}
+      subtitle={copy.subtitle}
       actions={
         canWrite && (
           <Button size="sm" variant="solid" icon={<Plus size={14} />} onClick={() => setEditing({ id: null, form: blank })}>
@@ -63,7 +93,7 @@ export function RulesManager({ canWrite, className }: { canWrite: boolean; class
       }
     >
       <Err message={error} />
-      {editing && <RuleForm editing={editing} onClose={() => setEditing(null)} />}
+      {editing && <RuleForm editing={editing} purpose={purpose} onClose={() => setEditing(null)} />}
       {!rules ? (
         <p className="text-[13px] text-neutral-600">Loading rules...</p>
       ) : shown.length === 0 ? (
@@ -99,7 +129,8 @@ export function RulesManager({ canWrite, className }: { canWrite: boolean; class
   )
 }
 
-function RuleForm({ editing, onClose }: { editing: NonNullable<Editing>; onClose: () => void }) {
+function RuleForm({ editing, purpose, onClose }: { editing: NonNullable<Editing>; purpose: RulePurpose; onClose: () => void }) {
+  const copy = COPY[purpose]
   const [form, setForm] = useState<Form>(editing.form)
   const action = useAction()
   const { byId } = useRules()
@@ -109,7 +140,7 @@ function RuleForm({ editing, onClose }: { editing: NonNullable<Editing>; onClose
   const free = CONDITION_KINDS.filter((k) => !form.conditions.some((c) => c.kind === k))
   const save = () =>
     void action
-      .run(() => (editing.id ? adminCall<AdminEntryRule>('PUT', `/entry-rules/${editing.id}`, toBody(form)) : adminCall<AdminEntryRule>('POST', '/entry-rules', toBody(form))))
+      .run(() => (editing.id ? adminCall<AdminEntryRule>('PUT', `/entry-rules/${editing.id}`, toBody(form, purpose)) : adminCall<AdminEntryRule>('POST', '/entry-rules', toBody(form, purpose))))
       .then((r) => {
         if (!r) return
         void reloadRules()
@@ -118,18 +149,18 @@ function RuleForm({ editing, onClose }: { editing: NonNullable<Editing>; onClose
 
   return (
     <div className="admin-in mb-3 grid gap-3 rounded-xl border-2 border-black p-3">
-      <p className="text-[13px] font-bold">{editing.id ? `Edit "${editing.form.name}"` : 'New rule'}</p>
+      <p className="text-[13px] font-bold">{editing.id ? `Edit "${editing.form.name}"` : purpose === 'win' ? 'New winner rule' : 'New entry rule'}</p>
       {!editing.id && (
         <div className="flex flex-wrap gap-1.5">
           <span className="self-center text-[11.5px] font-semibold text-neutral-500">Start from:</span>
-          {TEMPLATES.map((t) => (
+          {copy.templates.map((t) => (
             <Button key={t.name} size="sm" variant="outline" onClick={() => setForm({ ...toForm(t), archived: false })}>
               {t.name}
             </Button>
           ))}
         </div>
       )}
-      {used > 0 && <p className="rounded-lg bg-amber-100 px-3 py-2 text-[12px] font-semibold text-amber-900">Used by {fmt(used)} open or draft raffle{used === 1 ? '' : 's'}: a change applies to them from the next entry. Tickets already bought stay valid. If any of them is open for entries, only a super admin can change the conditions.</p>}
+      {used > 0 && <p className="rounded-lg bg-amber-100 px-3 py-2 text-[12px] font-semibold text-amber-900">Used by {fmt(used)} open or draft raffle{used === 1 ? '' : 's'}: {copy.applies} If any of them is open for entries, only a super admin can change the conditions.</p>}
       <Err message={action.error} />
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Name" hint="Players see it, e.g. Regulars, First timers.">
@@ -140,7 +171,7 @@ function RuleForm({ editing, onClose }: { editing: NonNullable<Editing>; onClose
         </Field>
       </div>
       {form.conditions.length > 1 && (
-        <Field label="A player needs" group>
+        <Field label={purpose === 'win' ? 'To win, a ticket owner needs' : 'A player needs'} group>
           <Segmented<'all' | 'any'>
             size="sm"
             value={form.match}
@@ -185,7 +216,7 @@ function RuleForm({ editing, onClose }: { editing: NonNullable<Editing>; onClose
         )}
       </div>
       <p className="text-[12px] text-neutral-600">
-        <b>Reads as:</b> {ruleSummary(toBody(form))}
+        <b>Reads as:</b> {ruleSummary(toBody(form, purpose))}
       </p>
       {editing.id && (
         <div className="flex items-center justify-between gap-3">

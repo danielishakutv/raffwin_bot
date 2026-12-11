@@ -21,8 +21,9 @@
  * can never land between "the deadline passed" and "the winners were picked".
  */
 import { createHash, randomBytes } from 'node:crypto'
-import { and, asc, desc, eq, isNull, lte, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, lte, sql } from 'drizzle-orm'
 import {
+  audienceOf,
   consolationAmounts,
   consolationPool,
   drawsAnyway,
@@ -42,6 +43,7 @@ import { cancelRaffle } from '../admin/approvals'
 import { escapeHtml } from '../lib/html'
 import { sha256Hex } from '../lib/crypto'
 import { stopDrawReminders } from './draw-reminders'
+import { rulesOkSql } from './entry-rules'
 import { post, type Tx } from './ledger'
 import { createBroadcast, enqueue, openAppButton } from './notify'
 import { forgetRaffles } from '../lib/shared-cache'
@@ -59,20 +61,85 @@ export function newDrawSeed(): { seed: string; commitment: string } {
  */
 export function pickWinningTickets(seed: string, raffleId: string, sold: number, places: number): number[] {
   if (places > sold) throw new Error(`cannot draw ${places} distinct tickets from ${sold}`)
+  return pickWinners(seed, raffleId, sold, places).tickets
+}
+
+/**
+ * pickWinningTickets with winner conditions (owner, 11 Dec): a ticket that may not win
+ * (`canWin` false) is passed over exactly like one that has already won, so the order stays
+ * the seed's. `eligible` = how many tickets may win; places past it go unawarded (fewer
+ * tickets back). `passed` lists the passed-over tickets once each, in the order they came up,
+ * so anyone re-running the draw from the seed can follow it.
+ */
+export function pickWinners(
+  seed: string,
+  raffleId: string,
+  sold: number,
+  places: number,
+  canWin: (ticket: number) => boolean = () => true,
+  eligible = sold,
+): { tickets: number[]; passed: number[] } {
   const taken = new Set<number>()
-  const picked: number[] = []
-  for (let place = 1; place <= places; place++) {
+  const passed = new Set<number>()
+  const tickets: number[] = []
+  for (let place = 1; place <= Math.min(places, eligible); place++) {
     for (let attempt = 0; ; attempt++) {
+      if (attempt > 5_000_000) throw new Error(`raffle ${raffleId}: no ticket found for place ${place}`)
       const digest = createHash('sha256').update(`${seed}:${raffleId}:${sold}:${place}:${attempt}`).digest('hex')
       const ticket = Number(BigInt(`0x${digest}`) % BigInt(sold)) + 1
-      if (!taken.has(ticket)) {
-        taken.add(ticket)
-        picked.push(ticket)
-        break
+      if (taken.has(ticket) || passed.has(ticket)) continue
+      if (!canWin(ticket)) {
+        passed.add(ticket)
+        continue
       }
+      taken.add(ticket)
+      tickets.push(ticket)
+      break
     }
   }
-  return picked
+  return { tickets, passed: [...passed] }
+}
+
+/** A raffle's entries as ticket ranges, in ticket order */
+type TicketRange = { id: string; userId: string; ticketFrom: number; ticketTo: number }
+
+async function ticketRanges(tx: Tx, raffleId: string): Promise<TicketRange[]> {
+  return tx
+    .select({ id: entries.id, userId: entries.userId, ticketFrom: entries.ticketFrom, ticketTo: entries.ticketTo })
+    .from(entries)
+    .where(eq(entries.raffleId, raffleId))
+    .orderBy(asc(entries.ticketFrom))
+}
+
+/** The entry holding `ticket` (binary search over ranges in ticket order) */
+function rangeOf(ranges: TicketRange[], ticket: number, raffleId: string): TicketRange {
+  let lo = 0
+  let hi = ranges.length - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    const e = ranges[mid] as TicketRange
+    if (ticket < e.ticketFrom) hi = mid - 1
+    else if (ticket > e.ticketTo) lo = mid + 1
+    else return e
+  }
+  throw new Error(`raffle ${raffleId}: no entry holds ticket ${ticket}`)
+}
+
+/**
+ * Winner rules (owner, 11 Dec): the entrants who meet every one at the draw, measured like
+ * entry rules with this raffle left out of the counts. null = the raffle has no winner rules.
+ */
+async function winnersAllowed(tx: Tx, raffle: RaffleRow): Promise<Set<string> | null> {
+  const ids = audienceOf(raffle.audience).winRules
+  if (!ids.length) return null
+  const ok = rulesOkSql(sql`x.id`, sql`${JSON.stringify({ rules: ids })}::jsonb`, sql`${raffle.id}`)
+  const res = await tx.execute(sql`select x.id::text as id from (select distinct user_id as id from entries where raffle_id = ${raffle.id}) x where ${ok}`)
+  return new Set((res.rows as { id: string }[]).map((r) => r.id))
+}
+
+/** Tickets whose owners may win */
+function eligibleTickets(ranges: TicketRange[], allowed: Set<string> | null): number {
+  return ranges.reduce((n, e) => n + (!allowed || allowed.has(e.userId) ? e.ticketTo - e.ticketFrom + 1 : 0), 0)
 }
 
 /** "@ada_obi", or a first name for a player without a username. Never a phone or a full name. */
@@ -151,10 +218,24 @@ export async function settleRaffle(ctx: AppContext, raffleId: string): Promise<'
       return 'cancelled'
     }
 
+    // Winner rules: nobody who entered meets them, so nobody can win; everyone is refunded
+    const allowed = await winnersAllowed(tx, raffle)
+    if (allowed && allowed.size === 0) {
+      const result = await cancelRaffle(tx, raffleId, null, at, { noWinner: true })
+      await appendAudit(tx, {
+        adminId: null,
+        action: 'raffle.not_drawn',
+        targetType: 'raffle',
+        targetId: raffleId,
+        after: { reason: 'no_eligible_winner', sold: raffle.entriesCount, ...result },
+      })
+      return 'cancelled'
+    }
+
     const plan = raffle.plan
     // A promotion draws its prizes whatever sells; the loss is recorded as marketing cost (drawWinners)
     if (plan && raffle.entriesCount < plan.threshold && !drawsAnyway(plan)) {
-      const consolation = plan.fallback === 'refund' ? null : await drawConsolation(ctx, tx, raffle, plan, plan.fallback, at)
+      const consolation = plan.fallback === 'refund' ? null : await drawConsolation(ctx, tx, raffle, plan, plan.fallback, at, allowed)
       if (consolation) return 'drawn'
       const notReached = { sold: raffle.entriesCount, need: plan.threshold }
       const result = await cancelRaffle(tx, raffleId, null, at, notReached)
@@ -168,7 +249,7 @@ export async function settleRaffle(ctx: AppContext, raffleId: string): Promise<'
       return 'cancelled'
     }
 
-    await drawWinners(ctx, tx, raffle, prizes, at)
+    await drawWinners(ctx, tx, raffle, prizes, at, allowed)
     return 'drawn'
   })
 }
@@ -194,7 +275,7 @@ function rewardLabel(kind: RewardKind, amountNaira: number, raffs: number): stri
  * now; airtime and data wait for an admin to send them. Null when the pool
  * allows no shape (then the caller refunds everyone).
  */
-async function drawConsolation(ctx: AppContext, tx: Tx, raffle: RaffleRow, plan: RafflePlan, kind: RewardKind, at: Date): Promise<'drawn' | null> {
+async function drawConsolation(ctx: AppContext, tx: Tx, raffle: RaffleRow, plan: RafflePlan, kind: RewardKind, at: Date, allowed: Set<string> | null): Promise<'drawn' | null> {
   const sold = raffle.entriesCount
   const list = await tx
     .select({ userId: entries.userId, ticketFrom: entries.ticketFrom, ticketTo: entries.ticketTo, raffsSpent: entries.raffsSpent })
@@ -206,7 +287,10 @@ async function drawConsolation(ctx: AppContext, tx: Tx, raffle: RaffleRow, plan:
 
   const pool = consolationPool(plan, sold)
   const minReward = kind === 'raffs' ? Math.max(1, Math.ceil(plan.baseNairaPerRaff)) : plan.minRewardNaira
-  const shapes = eligibleShapes(pool, spent.size, minReward)
+  // Winner rules: only players who meet them can be picked
+  const canWin = (userId: string) => !allowed || allowed.has(userId)
+  const players = [...spent.keys()].filter(canWin).length
+  const shapes = eligibleShapes(pool, players, minReward)
   if (shapes.length === 0) return null
 
   const late = !raffle.drawSeed
@@ -228,11 +312,16 @@ async function drawConsolation(ctx: AppContext, tx: Tx, raffle: RaffleRow, plan:
     throw new Error(`raffle ${raffle.id}: no entry holds ticket ${ticket} of ${sold}`)
   }
   const picks: { ticket: number; userId: string }[] = []
+  const passed = new Set<number>()
   for (let place = 1; place <= shape; place++) {
     for (let attempt = 0; ; attempt++) {
-      if (attempt > 100_000) throw new Error(`raffle ${raffle.id}: no new winner found for consolation place ${place}`)
+      if (attempt > 5_000_000) throw new Error(`raffle ${raffle.id}: no new winner found for consolation place ${place}`)
       const ticket = hashMod(`${seed}:${raffle.id}:${sold}:c${place}:${attempt}`, sold) + 1
       const userId = ownerOf(ticket)
+      if (!canWin(userId)) {
+        passed.add(ticket)
+        continue
+      }
       if (!picks.some((p) => p.userId === userId)) {
         picks.push({ ticket, userId })
         break
@@ -301,7 +390,7 @@ async function drawConsolation(ctx: AppContext, tx: Tx, raffle: RaffleRow, plan:
       drawnAt: at,
       drawSeed: seed,
       seedCommitment: commitment,
-      outcome: { type: 'consolation', sold, threshold: plan.threshold, shape, poolNaira: pool, kind, rewardsNaira },
+      outcome: { type: 'consolation', sold, threshold: plan.threshold, shape, poolNaira: pool, kind, rewardsNaira, ...(passed.size ? { passed: [...passed] } : {}) },
       updatedAt: sql`now()`,
     })
     .where(eq(raffles.id, raffle.id))
@@ -310,7 +399,7 @@ async function drawConsolation(ctx: AppContext, tx: Tx, raffle: RaffleRow, plan:
     action: 'raffle.consolation_drawn',
     targetType: 'raffle',
     targetId: raffle.id,
-    after: { sold, threshold: plan.threshold, seed, commitment, committedLate: late, shape, poolNaira: pool, rewardsNaira, kind, winners: results.map(({ position, ticket, userId, amountNaira, raffs }) => ({ position, ticket, userId, amountNaira, raffs })) },
+    after: { sold, threshold: plan.threshold, seed, commitment, committedLate: late, shape, poolNaira: pool, rewardsNaira, kind, passed: [...passed], winners: results.map(({ position, ticket, userId, amountNaira, raffs }) => ({ position, ticket, userId, amountNaira, raffs })) },
   })
 
   const board = results.map((r) => `${prizeLabel(r.position, results.length)}: ${r.name} (ticket ${r.ticket}) wins ${r.label}`)
@@ -352,26 +441,27 @@ async function drawConsolation(ctx: AppContext, tx: Tx, raffle: RaffleRow, plan:
 
 type PrizeRow = typeof rafflePrizes.$inferSelect
 
-async function drawWinners(ctx: AppContext, tx: Tx, raffle: RaffleRow, prizes: PrizeRow[], at: Date): Promise<void> {
+async function drawWinners(ctx: AppContext, tx: Tx, raffle: RaffleRow, prizes: PrizeRow[], at: Date, allowed: Set<string> | null): Promise<void> {
   // A raffle opened before seeds existed and never committed (the commitment pass had not run): seed it now
   const late = !raffle.drawSeed
   const seed = raffle.drawSeed ?? newDrawSeed().seed
   const commitment = raffle.seedCommitment ?? sha256Hex(seed)
   const sold = raffle.entriesCount
-  const tickets = pickWinningTickets(seed, raffle.id, sold, prizes.length)
-
-  // Each ticket's entry: the one whose range starts at or below it (entries_ticket_from_key)
-  const owners: { entryId: string; userId: string }[] = []
-  for (const ticket of tickets) {
-    const [e] = await tx
-      .select({ id: entries.id, userId: entries.userId, ticketTo: entries.ticketTo })
-      .from(entries)
-      .where(and(eq(entries.raffleId, raffle.id), lte(entries.ticketFrom, ticket)))
-      .orderBy(desc(entries.ticketFrom))
-      .limit(1)
-    if (!e || e.ticketTo < ticket) throw new Error(`raffle ${raffle.id}: no entry holds ticket ${ticket} of ${sold}`)
-    owners.push({ entryId: e.id, userId: e.userId })
-  }
+  // Winner rules: a ticket whose owner does not meet them is passed over for the next in the seed's order;
+  // places past the last ticket that may win go unawarded
+  const ranges = await ticketRanges(tx, raffle.id)
+  const { tickets, passed } = pickWinners(
+    seed,
+    raffle.id,
+    sold,
+    prizes.length,
+    (ticket) => !allowed || allowed.has(rangeOf(ranges, ticket, raffle.id).userId),
+    eligibleTickets(ranges, allowed),
+  )
+  const owners = tickets.map((ticket) => {
+    const e = rangeOf(ranges, ticket, raffle.id)
+    return { entryId: e.id, userId: e.userId }
+  })
 
   // Raffle locked first, then users in id order (the global lock order); also read what the messages need
   const winnerIds = [...new Set(owners.map((o) => o.userId))].sort()
@@ -385,6 +475,7 @@ async function drawWinners(ctx: AppContext, tx: Tx, raffle: RaffleRow, prizes: P
 
   const results: { position: number; prizeItem: string; ticket: number; userId: string; name: string; raffs: number }[] = []
   for (const [i, prize] of prizes.entries()) {
+    if (i >= tickets.length) break
     const ticket = tickets[i] as number
     const owner = owners[i] as { userId: string }
     const person = byId.get(owner.userId)
@@ -431,7 +522,7 @@ async function drawWinners(ctx: AppContext, tx: Tx, raffle: RaffleRow, prizes: P
       drawnAt: at,
       drawSeed: seed,
       seedCommitment: commitment,
-      ...(raffle.plan ? { outcome: { type: 'prizes' as const, sold, ...(promo ? { marketingNaira } : {}) } } : {}),
+      ...(raffle.plan || passed.length ? { outcome: { type: 'prizes' as const, sold, ...(promo ? { marketingNaira } : {}), ...(passed.length ? { passed } : {}) } } : {}),
       updatedAt: sql`now()`,
     })
     .where(eq(raffles.id, raffle.id))
@@ -440,12 +531,15 @@ async function drawWinners(ctx: AppContext, tx: Tx, raffle: RaffleRow, prizes: P
     action: 'raffle.drawn',
     targetType: 'raffle',
     targetId: raffle.id,
-    after: { sold, seed, commitment, committedLate: late, winners: results.map(({ position, ticket, userId }) => ({ position, ticket, userId })), ...(loss ? { promo: { ...loss, threshold: raffle.plan?.threshold } } : {}) },
+    after: { sold, seed, commitment, committedLate: late, passed, unawarded: prizes.length - results.length, winners: results.map(({ position, ticket, userId }) => ({ position, ticket, userId })), ...(loss ? { promo: { ...loss, threshold: raffle.plan?.threshold } } : {}) },
   })
 
   // The bot: the whole board to the entrants and to everyone with new-raffle alerts on, and each winner their own message
   const total = prizes.length
-  const board = results.map((r) => `${prizeLabel(r.position, total)}: ${r.name} (ticket ${r.ticket}) wins ${r.prizeItem}`)
+  const board = [
+    ...results.map((r) => `${prizeLabel(r.position, total)}: ${r.name} (ticket ${r.ticket}) wins ${r.prizeItem}`),
+    ...prizes.slice(results.length).map((p) => `${prizeLabel(p.position, total)}: not won (no other ticket met the winner conditions)`),
+  ]
   await createBroadcast(tx, {
     kind: 'raffle_drawn',
     title: `Winners: ${raffle.prizeName}`,

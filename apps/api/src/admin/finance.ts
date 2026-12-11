@@ -97,7 +97,8 @@ export async function report(ctx: AppContext, p: Period): Promise<AdminFinance> 
         prizeItem: x.prizeItem,
         prizeType: x.prizeType,
         raffsValue: x.raffsValue,
-        costNaira: x.prizeType === 'raffs_credit' ? naira(x.raffsValue) : x.costNaira,
+        // Drawn with nobody: no ticket met the winner conditions, so it was never bought or credited
+        costNaira: r.status === 'drawn' && x.winnerTicket === null ? 0 : x.prizeType === 'raffs_credit' ? naira(x.raffsValue) : x.costNaira,
       }))
     const spent = raisedBy.get(r.id)?.raffs ?? 0
     const refunded = refundBy.get(r.id)?.raffs ?? 0

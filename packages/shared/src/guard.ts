@@ -263,8 +263,9 @@ export type RewardKind = Exclude<Fallback, 'refund'>
 /** How a guarded raffle's draw ended, stored on the raffle */
 export type RaffleOutcome =
   /** marketingNaira: what a promotion lost, recorded as marketing cost (0 or missing otherwise) */
-  | { type: 'prizes'; sold: number; marketingNaira?: number }
-  | { type: 'consolation'; sold: number; threshold: number; shape: ConsolationShape; poolNaira: number; kind: RewardKind; rewardsNaira: number }
+  /** passed: tickets passed over because their owner did not meet the winner conditions at the draw */
+  | { type: 'prizes'; sold: number; marketingNaira?: number; passed?: number[] }
+  | { type: 'consolation'; sold: number; threshold: number; shape: ConsolationShape; poolNaira: number; kind: RewardKind; rewardsNaira: number; passed?: number[] }
 
 /** The pool a consolation draw shares: what `sold` entries brought in, less the margin. */
 export function consolationPool(plan: Pick<RafflePlan, 'netPerEntryNaira' | 'marginPct'>, sold: number): number {
@@ -299,7 +300,7 @@ export function consolationAmounts(shape: ConsolationShape, pool: number, spentN
 export const CONSOLATION_METHOD =
   'Below its threshold the raffle runs a consolation draw from the same seed. Shapes allowed by the pool, in the order 1, 2, 3 winners: ' +
   'shape = allowed[(SHA-256 of "seed:raffleId:ticketsSold:shape" as a number) mod count]. Then for each place: ticket = 1 + (SHA-256 of ' +
-  '"seed:raffleId:ticketsSold:c<place>:try" as a number) mod ticketsSold, adding 1 to try whenever that ticket belongs to a player who has already won.'
+  '"seed:raffleId:ticketsSold:c<place>:try" as a number) mod ticketsSold, adding 1 to try whenever that ticket belongs to a player who has already won, or who did not meet the winner conditions at the draw.'
 
 /** One sentence for players on what happens at the deadline. */
 export function drawRuleText(

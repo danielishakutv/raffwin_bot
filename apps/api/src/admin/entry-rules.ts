@@ -1,6 +1,8 @@
 /**
- * Entry rules, admin side (11 Dec): make, edit and archive the reusable
- * conditions raffles tick in "Who can enter". Editing a rule changes it for
+ * Entry and winner rules, admin side (11 Dec): make, edit and archive the
+ * reusable conditions raffles tick in "Who can enter" (purpose entry) and
+ * "Who can win" (purpose win, checked at the draw). A rule's purpose is fixed
+ * when it is made. Editing a rule changes it for
  * every raffle that uses it, from the next entry on (tickets already bought
  * stay valid); the list says how many open and draft raffles use each.
  * Archived, never deleted. Every change is in the audit log.
@@ -15,14 +17,17 @@ import { HttpError } from '../lib/http-error'
 import { appendAudit } from './audit'
 
 function toAdmin(r: EntryRuleRow, used: number): AdminEntryRule {
-  return { id: r.id, name: r.name, description: r.description, match: r.match, conditions: r.conditions, raffles: used, archivedAt: r.archivedAt?.toISOString() ?? null }
+  return { id: r.id, name: r.name, description: r.description, match: r.match, purpose: r.purpose, conditions: r.conditions, raffles: used, archivedAt: r.archivedAt?.toISOString() ?? null }
 }
+
+/** A raffle's entry and winner rule ids, as one jsonb array */
+const ruleIdsOf = sql`(coalesce(${raffles.audience}->'rules', '[]'::jsonb) || coalesce(${raffles.audience}->'winRules', '[]'::jsonb))`
 
 /** Open and draft raffles naming each rule */
 async function usage(ctx: AppContext): Promise<Map<string, number>> {
   const rows = await ctx.db
-    .select({ id: sql<string>`x.id`, n: sql<number>`count(*)::int` })
-    .from(sql`${raffles}, jsonb_array_elements_text(coalesce(${raffles.audience}->'rules', '[]'::jsonb)) as x(id)`)
+    .select({ id: sql<string>`x.id`, n: sql<number>`count(distinct "raffles"."id")::int` })
+    .from(sql`${raffles}, jsonb_array_elements_text(${ruleIdsOf}) as x(id)`)
     .where(sql`${raffles.status} in ('open', 'draft') and ${raffles.deletedAt} is null`)
     .groupBy(sql`x.id`)
   return new Map(rows.map((r) => [r.id, r.n]))
@@ -49,7 +54,7 @@ export async function createRule(ctx: AppContext, adminId: string, body: EntryRu
     .transaction(async (tx) => {
       const [row] = await tx
         .insert(entryRules)
-        .values({ name: body.name, description: body.description, match: body.match, conditions: body.conditions, createdByAdminId: adminId, archivedAt: body.archived ? sql`now()` : null })
+        .values({ name: body.name, description: body.description, match: body.match, purpose: body.purpose, conditions: body.conditions, createdByAdminId: adminId, archivedAt: body.archived ? sql`now()` : null })
         .returning({ id: entryRules.id })
       if (!row) throw new Error('entry rule insert returned no row')
       await appendAudit(tx, { adminId, action: 'entry_rule.create', targetType: 'entry_rule', targetId: row.id, after: body })
@@ -71,7 +76,7 @@ export async function updateRule(ctx: AppContext, adminId: string, id: string, b
         const [open] = await tx
           .select({ n: sql<number>`count(*)::int` })
           .from(raffles)
-          .where(sql`${raffles.status} = 'open' and ${raffles.deletedAt} is null and coalesce(${raffles.audience}->'rules', '[]'::jsonb) ? ${id}`)
+          .where(sql`${raffles.status} = 'open' and ${raffles.deletedAt} is null and ${ruleIdsOf} ? ${id}`)
         if ((open?.n ?? 0) > 0) {
           throw new HttpError('FORBIDDEN', `This rule is used by ${open!.n === 1 ? 'a raffle' : `${open!.n} raffles`} open for entries. Only a super admin can change its conditions; you can still rename it or make a new rule.`)
         }
@@ -93,7 +98,7 @@ export async function updateRule(ctx: AppContext, adminId: string, id: string, b
         targetType: 'entry_rule',
         targetId: id,
         before: { name: row.name, description: row.description, match: row.match, conditions: row.conditions, archived: !!row.archivedAt },
-        after: body,
+        after: { ...body, purpose: row.purpose },
       })
     })
     .catch(nameTaken)

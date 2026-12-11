@@ -18,4 +18,5 @@ export function minEntriesToDraw(prizeCount: number): number {
  */
 export const DRAW_METHOD =
   'For each place, from 1st down: ticket = 1 + (SHA-256 of "seed:raffleId:ticketsSold:place:try" as a number) mod ticketsSold, ' +
-  'starting at try 0 and adding 1 whenever that ticket has already won. The seed was fixed, and its SHA-256 shown, before the draw.'
+  'starting at try 0 and adding 1 whenever that ticket has already won, or (when the raffle has winner conditions) its owner did not meet them at the draw; ' +
+  'those passed-over tickets are listed. The seed was fixed, and its SHA-256 shown, before the draw.'

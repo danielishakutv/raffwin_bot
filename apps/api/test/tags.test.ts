@@ -80,7 +80,7 @@ describe('player tags', () => {
     const vip = await newTag(a, `VIP ${randomUUID().slice(0, 6)}`, { public: true, color: 'amber' })
     const staff = await newTag(a, `Staff ${randomUUID().slice(0, 6)}`)
     const [ada, bayo, chi] = [await member(), await member(), await member()]
-    const r = await createRaffle(db, { entryPriceRaffs: 10, audience: { include: [vip.id], exclude: [staff.id], rules: [] } })
+    const r = await createRaffle(db, { entryPriceRaffs: 10, audience: { include: [vip.id], exclude: [staff.id], rules: [], winRules: [] } })
 
     // Players see who it is for (public tag name)
     const seen = ((await ada.get('/v1/raffles')).body as Raffle[]).find((x) => x.id === r.id)

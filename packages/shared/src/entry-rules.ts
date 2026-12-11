@@ -32,6 +32,14 @@ export interface EntryCondition {
 
 export type RuleMatch = 'all' | 'any'
 
+/**
+ * entry: checked when a player enters (raffle "Who can enter").
+ * win: checked at the draw for each winning ticket's owner (raffle "Who can win");
+ * a ticket whose owner falls short is passed over. The two lists are kept apart.
+ */
+export const RULE_PURPOSES = ['entry', 'win'] as const
+export type RulePurpose = (typeof RULE_PURPOSES)[number]
+
 /** A rule as players and the entry check see it */
 export interface EntryRule {
   id: string
@@ -185,11 +193,11 @@ export function unmetRules(rules: EntryRule[], s: PlayerStats): EntryRule[] {
 }
 
 /** What a player is told when rules keep them out: each unmet condition with where they stand */
-export function unmetText(rules: EntryRule[], s: PlayerStats): string {
+export function unmetText(rules: EntryRule[], s: PlayerStats, lead = 'To enter this raffle'): string {
   const parts = unmetRules(rules, s).map((r) => {
     const missing = r.match === 'any' ? r.conditions : r.conditions.filter((c) => !meetsCondition(c, s))
     const words = missing.map((c) => conditionText(c, s))
     return r.match === 'any' && words.length > 1 ? `one of: ${words.join('; or ')}` : words.join('; ')
   })
-  return parts.length ? `To enter this raffle: ${parts.join('. ')}.` : ''
+  return parts.length ? `${lead}: ${parts.join('. ')}.` : ''
 }

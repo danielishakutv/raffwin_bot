@@ -3,7 +3,7 @@ import type { FeatureKey } from './features'
 import type { Fallback, GuardParams, GuardResult, RaffleMode, RaffleOutcome, RafflePlan, RewardKind } from './guard'
 import type { GuardSettingsBody } from './admin-schemas'
 import type { Audience, SystemTag, TagColor } from './audience'
-import type { EntryCondition } from './entry-rules'
+import type { EntryCondition, RulePurpose } from './entry-rules'
 import type { ImageStyle, RaffleImage } from './image-style'
 
 export type AdminRole = 'super_admin' | 'raffle_manager' | 'finance' | 'support' | 'viewer'
@@ -603,6 +603,8 @@ export interface AdminEntryRule {
   name: string
   description: string
   match: 'all' | 'any'
+  /** entry: "Who can enter"; win: "Who can win" (checked at the draw) */
+  purpose: RulePurpose
   conditions: EntryCondition[]
   /** Open or draft raffles that use it */
   raffles: number

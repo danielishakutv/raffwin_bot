@@ -1,6 +1,7 @@
 /**
  * Raffle editor > Who can enter: everyone, or only players with some tags;
- * and tags that may never enter. Shows how many players that lets in now.
+ * and tags that may never enter; entry rules; and winner rules, checked at the
+ * draw. Shows how many players can enter now.
  */
 import { useEffect, useState } from 'react'
 import type { Audience } from '@raffwin/shared'
@@ -10,7 +11,7 @@ import { cn } from '@/components/ui/cn'
 import { adminCall } from '../adminSession'
 import { fmt } from '../hooks'
 import { Err, Field, Segmented } from '../ui'
-import { ruleSummary } from '@raffwin/shared'
+import { ruleSummary, type RulePurpose } from '@raffwin/shared'
 import { RulesManager } from '../rules/RulesManager'
 import { useRules } from '../rules/useRules'
 import { TagChip } from './TagChip'
@@ -18,8 +19,6 @@ import { useTags } from './useTags'
 
 export function AudiencePicker({ value, onChange }: { value: Audience; onChange: (a: Audience) => void }) {
   const { tags, error } = useTags()
-  const { rules, error: rulesError } = useRules()
-  const [managing, setManaging] = useState(false)
   const [only, setOnly] = useState(value.include.length > 0)
   const [count, setCount] = useState<{ players: number; total: number } | null>(null)
   const [countError, setCountError] = useState<string | null>(null)
@@ -100,39 +99,20 @@ export function AudiencePicker({ value, onChange }: { value: Audience; onChange:
       <Field label="Never these tags" group hint='Optional. Players with "No raffles" are always kept out.'>
         {chips('exclude', usable)}
       </Field>
-      <Field
+      <RuleToggles
+        purpose="entry"
         label="Entry rules"
-        group
-        aside={
-          <button type="button" className="font-semibold text-black underline" onClick={() => setManaging(!managing)}>
-            {managing ? 'Done' : 'Make or edit rules'}
-          </button>
-        }
-        hint="Optional. A player must meet every rule ticked here. Players see what each needs and how far they are."
-      >
-        <Err message={rulesError} />
-        <div className="grid gap-1.5">
-          {(rules ?? [])
-            .filter((r) => !r.archivedAt || value.rules.includes(r.id))
-            .map((r) => {
-              const on = value.rules.includes(r.id)
-              return (
-                <button
-                  key={r.id}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => onChange({ ...value, rules: on ? value.rules.filter((x) => x !== r.id) : [...value.rules, r.id] })}
-                  className={cn('rounded-lg border px-3 py-2 text-left transition-colors', on ? 'border-black bg-black text-white' : 'border-black/15 hover:border-black/40')}
-                >
-                  <span className="block text-[12.5px] font-bold">{r.name}</span>
-                  <span className={cn('block text-[11.5px]', on ? 'text-white/80' : 'text-neutral-600')}>{ruleSummary(r)}</span>
-                </button>
-              )
-            })}
-          {rules && rules.filter((r) => !r.archivedAt).length === 0 && <span className="text-[12.5px] text-neutral-500">No rules yet: make one with "Make or edit rules".</span>}
-        </div>
-      </Field>
-      {managing && <RulesManager canWrite />}
+        hint="Optional. A player must meet every rule ticked here to enter. Players see what each needs and how far they are."
+        ids={value.rules}
+        onChange={(rules) => onChange({ ...value, rules })}
+      />
+      <RuleToggles
+        purpose="win"
+        label="Who can win"
+        hint="Optional. Checked at the draw: a winning ticket whose owner does not meet every rule ticked here is passed over for the next ticket. Players see these before they enter. If nobody who entered meets them, everyone is refunded."
+        ids={value.winRules}
+        onChange={(winRules) => onChange({ ...value, winRules })}
+      />
       <p className="rounded-lg bg-neutral-50 px-3 py-2.5 text-[12.5px]">
         {countError ? (
           countError
@@ -146,5 +126,49 @@ export function AudiencePicker({ value, onChange }: { value: Audience; onChange:
         )}
       </p>
     </div>
+  )
+}
+
+/** Tick reusable rules of one kind (entry or winner) on a raffle, with the manager a tap away */
+function RuleToggles({ purpose, label, hint, ids, onChange }: { purpose: RulePurpose; label: string; hint: string; ids: string[]; onChange: (ids: string[]) => void }) {
+  const { rules: all, error } = useRules()
+  const [managing, setManaging] = useState(false)
+  const rules = all?.filter((r) => r.purpose === purpose) ?? null
+  return (
+    <>
+      <Field
+        label={label}
+        group
+        aside={
+          <button type="button" className="font-semibold text-black underline" onClick={() => setManaging(!managing)}>
+            {managing ? 'Done' : 'Make or edit rules'}
+          </button>
+        }
+        hint={hint}
+      >
+        <Err message={error} />
+        <div className="grid gap-1.5">
+          {(rules ?? [])
+            .filter((r) => !r.archivedAt || ids.includes(r.id))
+            .map((r) => {
+              const on = ids.includes(r.id)
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => onChange(on ? ids.filter((x) => x !== r.id) : [...ids, r.id])}
+                  className={cn('rounded-lg border px-3 py-2 text-left transition-colors', on ? 'border-black bg-black text-white' : 'border-black/15 hover:border-black/40')}
+                >
+                  <span className="block text-[12.5px] font-bold">{r.name}</span>
+                  <span className={cn('block text-[11.5px]', on ? 'text-white/80' : 'text-neutral-600')}>{ruleSummary(r)}</span>
+                </button>
+              )
+            })}
+          {rules && rules.filter((r) => !r.archivedAt).length === 0 && <span className="text-[12.5px] text-neutral-500">No rules yet: make one with "Make or edit rules".</span>}
+        </div>
+      </Field>
+      {managing && <RulesManager canWrite purpose={purpose} />}
+    </>
   )
 }

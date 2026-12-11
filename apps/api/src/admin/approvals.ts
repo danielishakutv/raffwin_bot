@@ -15,7 +15,7 @@ import { createBatch } from '../services/vouchers'
 import { enqueue, openAppButton } from '../services/notify'
 import { putSetting, type RateSettings, type SalesSettings } from '../services/settings'
 import { appendAudit } from './audit'
-import { announceRaffleCancelled } from './messages'
+import { announceRaffleCancelled, type NotDrawn } from './messages'
 import { can } from './permissions'
 import { applyRisk, isRiskAction, tellRiskDecision } from './risk'
 
@@ -408,9 +408,9 @@ export async function cancelRaffle(
   raffleId: string,
   adminId: string | null,
   at: Date,
-  notReached?: { sold: number; need: number },
+  notReached?: NotDrawn,
 ): Promise<Record<string, unknown>> {
-  const why = notReached ? `did not reach ${notReached.need} entries` : 'was cancelled'
+  const why = !notReached ? 'was cancelled' : 'noWinner' in notReached ? 'had no ticket meeting its winner conditions' : `did not reach ${notReached.need} entries`
   const [raffle] = await tx.select().from(raffles).where(eq(raffles.id, raffleId)).for('update')
   if (!raffle) throw new Error('raffle no longer exists')
   if (raffle.status === 'drawn' || raffle.status === 'cancelled') throw new Error(`raffle is already ${raffle.status}`)

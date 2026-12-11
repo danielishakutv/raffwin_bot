@@ -41,7 +41,7 @@ export function testApp(overrides: Partial<Record<keyof Config, string>> = {}) {
   const ctx: AppContext = {
     config,
     db: handle.db,
-    log: pino({ level: 'silent' }),
+    log: pino({ level: process.env.TEST_LOG ?? 'silent' }),
     tokens: new AccessTokens(config.JWT_SECRET, config.ACCESS_TOKEN_TTL_SECONDS),
     now: clock.now,
   }

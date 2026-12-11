@@ -47,11 +47,12 @@ export async function publicAudiences(db: Reader, audiences: unknown[]): Promise
         ])
       : [],
   )
-  const rules = new Map((await rulesByIds(db, [...new Set(parsed.flatMap((a) => a.rules))])).map((r) => [r.id, r]))
+  const rules = new Map((await rulesByIds(db, [...new Set(parsed.flatMap((a) => [...a.rules, ...a.winRules]))])).map((r) => [r.id, r]))
   return parsed.map((a) => ({
     include: a.include.map((id) => ({ id, name: names.get(id) ?? null })),
     exclude: a.exclude,
     rules: a.rules.map((id) => rules.get(id)).filter((r) => r !== undefined),
+    winRules: a.winRules.map((id) => rules.get(id)).filter((r) => r !== undefined),
   }))
 }
 

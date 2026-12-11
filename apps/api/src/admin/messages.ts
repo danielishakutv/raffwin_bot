@@ -397,13 +397,19 @@ export async function announceRaffleOpened(
  * entry in full). Nobody entered = no message. Its new-raffle alert, if still
  * going out, is stopped.
  */
+/**
+ * Why the draw refunded a raffle instead of drawing it: too few entries, or (winner
+ * conditions) no ticket's owner met them at the draw
+ */
+export type NotDrawn = { sold: number; need: number } | { noWinner: true }
+
 export async function announceRaffleCancelled(
   tx: Tx,
   raffle: Pick<RaffleRow, 'id' | 'prizeName'>,
   entrantIds: string[],
   adminId: string | null,
   at: Date,
-  notReached?: { sold: number; need: number },
+  notReached?: NotDrawn,
 ): Promise<string | null> {
   await cancelBroadcastsFor(tx, { type: 'raffle', id: raffle.id }, ['raffle_new'], at)
   const userIds = [...new Set(entrantIds)]
@@ -411,7 +417,9 @@ export async function announceRaffleCancelled(
   const b = await createBroadcast(tx, {
     kind: 'raffle_cancelled',
     title: notReached ? `Not drawn: ${raffle.prizeName}` : `Raffle cancelled: ${raffle.prizeName}`,
-    text: notReached
+    text: notReached && 'noWinner' in notReached
+      ? `The ${raffle.prizeName} raffle closed, but no ticket's owner met its winner conditions at the draw, so nobody could win it. Every Raff you spent on it has been refunded to your Raffle Win balance, in full.\n\nTap below to see your balance and the raffles still open.`
+      : notReached
       ? `The ${raffle.prizeName} raffle closed with ${notReached.sold} ${notReached.sold === 1 ? 'entry' : 'entries'}. A draw needs at least ${notReached.need}, so it was not drawn. Every Raff you spent on it has been refunded to your Raffle Win balance, in full.\n\nTap below to see your balance and the raffles still open.`
       : `The ${raffle.prizeName} raffle has been cancelled. Every Raff you spent on entries in it has been refunded to your Raffle Win balance, in full.\n\nWe are sorry about this. Tap below to see your balance and the raffles still open.`,
     openButton: true,

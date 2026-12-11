@@ -100,7 +100,7 @@ export function emptyDraft(now = Date.now(), deliveryNaira = 2_000): RaffleDraft
     threshold: '',
     fallback: 'airtime',
     deliveryNaira: String(deliveryNaira),
-    audience: { include: [], exclude: [], rules: [] },
+    audience: { include: [], exclude: [], rules: [], winRules: [] },
   }
 }
 
@@ -236,10 +236,12 @@ export function previewRaffle(d: RaffleDraft, saved: AdminRaffle | null, now = D
     entrants: [],
     guard,
     outcome: null,
+    passedTickets: [],
     audience: {
       include: d.audience.include.map((id) => ({ id, name: publicName(id) })),
       exclude: d.audience.exclude,
       rules: d.audience.rules.map(ruleOf).filter((r): r is EntryRule => !!r),
+      winRules: d.audience.winRules.map(ruleOf).filter((r): r is EntryRule => !!r),
     } satisfies PublicAudience,
   }
 }

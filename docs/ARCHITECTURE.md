@@ -136,6 +136,14 @@ Admins can change their own password. Super admins add, reset and disable admins
   both use it, so they cannot disagree. Raffle counts leave out the raffle being entered.
   Editing a rule applies at once to every raffle that uses it; archiving hides it from new
   raffles only. Players see each condition with a tick and where they stand.
+- **Winner rules** (owner, 11 Dec; `entry_rules.purpose = 'win'`, `raffles.audience.winRules`).
+  Same conditions, a separate list. Anyone allowed in may enter; at the draw, `winnersAllowed()`
+  measures every entrant once (this raffle left out of the counts) and `pickWinners()` passes
+  over a ticket whose owner falls short exactly as it passes over one that has already won, so
+  the order stays the seed's. Passed-over tickets are stored in `outcome.passed` and shown on
+  the draw proof. Places past the last ticket that may win go unawarded ("Not won", no prize
+  cost in Finance); with nobody eligible the raffle is refunded (`no_eligible_winner`). The
+  consolation draw follows the same rule. Players see "Who can win" before entering.
 
 ## 5. Prize delivery (KYC)
 

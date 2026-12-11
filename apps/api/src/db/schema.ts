@@ -278,7 +278,7 @@ export const raffles = pgTable(
     /** Every photo, cover first; image_url and image_style always copy the first. Empty on raffles from before 11 Dec */
     images: jsonb('images').$type<RaffleImage[]>().notNull().default([]),
     /** Who may enter (player tags): empty include = everyone */
-    audience: jsonb('audience').$type<Audience>().notNull().default({ include: [], exclude: [], rules: [] }),
+    audience: jsonb('audience').$type<Audience>().notNull().default({ include: [], exclude: [], rules: [], winRules: [] }),
     marketPriceNaira: integer('market_price_naira').notNull(),
     /** Fixed once the raffle opens */
     entryPriceRaffs: integer('entry_price_raffs').notNull(),
@@ -374,7 +374,9 @@ export const rafflePrizes = pgTable(
  */
 /**
  * Entry rules (owner, 11 Dec): reusable conditions to enter a raffle, ticked
- * on raffles by id (raffles.audience.rules). Archived, never deleted.
+ * on raffles by id (raffles.audience.rules). Winner rules are the same shape
+ * with purpose 'win', ticked in raffles.audience.winRules and checked at the
+ * draw. Two lists: purpose is fixed when a rule is made. Archived, never deleted.
  */
 export const entryRules = pgTable(
   'entry_rules',
@@ -383,6 +385,7 @@ export const entryRules = pgTable(
     name: text('name').notNull(),
     description: text('description').notNull().default(''),
     match: text('match', { enum: ['all', 'any'] }).notNull().default('all'),
+    purpose: text('purpose', { enum: ['entry', 'win'] }).notNull().default('entry'),
     conditions: jsonb('conditions').$type<EntryCondition[]>().notNull(),
     createdByAdminId: uuid('created_by_admin_id'),
     createdAt: createdAt(),

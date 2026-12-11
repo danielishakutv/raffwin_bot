@@ -274,8 +274,11 @@ function photoFields(body: RaffleBody) {
 async function checkAudience(db: Pick<AppContext['db'], 'select' | 'execute'>, body: RaffleBody): Promise<void> {
   const missing = await unknownTags(db, body.audience)
   if (missing.length) throw new HttpError('INVALID_INPUT', 'A tag in "Who can enter" no longer exists. Choose the tags again.', { audience: 'Unknown tag' })
-  if ((await unknownRules(db, body.audience.rules)).length) {
+  if ((await unknownRules(db, body.audience.rules, 'entry')).length) {
     throw new HttpError('INVALID_INPUT', 'An entry rule in "Who can enter" no longer exists. Choose the rules again.', { audience: 'Unknown rule' })
+  }
+  if ((await unknownRules(db, body.audience.winRules, 'win')).length) {
+    throw new HttpError('INVALID_INPUT', 'A winner rule in "Who can win" no longer exists. Choose the rules again.', { audience: 'Unknown rule' })
   }
 }
 

@@ -69,7 +69,7 @@ describe('entry rules', () => {
     expect((await http.post('/admin/v1/entry-rules').set(manager).send({ name: 'Zero', conditions: [{ kind: 'balance_min', value: 0 }] })).status).toBe(400)
     const made = await rule(manager, { name: 'Phone holders', conditions: [{ kind: 'phone_verified' }] })
     expect((await http.post('/admin/v1/entry-rules').set(manager).send({ name: 'PHONE HOLDERS', conditions: [{ kind: 'phone_verified' }] })).status).toBe(400)
-    await createRaffle(db, { audience: { include: [], exclude: [], rules: [made.id] } })
+    await createRaffle(db, { audience: { include: [], exclude: [], rules: [made.id], winRules: [] } })
     const list = (await http.get('/admin/v1/entry-rules').set(manager)).body as AdminEntryRule[]
     expect(list.find((r) => r.id === made.id)?.raffles).toBe(1)
 
@@ -83,7 +83,7 @@ describe('entry rules', () => {
       entriesTarget: 100,
       deadline: new Date(Date.now() + 86_400_000).toISOString(),
       prizes: [{ position: 1, prizeItem: 'Phone', prizeType: 'physical', costNaira: 1000 }],
-      audience: { include: [], exclude: [], rules: [randomUUID()] },
+      audience: { include: [], exclude: [], rules: [randomUUID()], winRules: [] },
     })
     expect(res.status).toBe(400)
   })
@@ -92,7 +92,7 @@ describe('entry rules', () => {
     const manager = await admin('raffle_manager')
     const boss = await admin()
     const used = await rule(manager, { name: `Holders ${randomUUID().slice(0, 4)}`, conditions: [{ kind: 'balance_min', value: 50 }] })
-    const r = await createRaffle(db, { audience: { include: [], exclude: [], rules: [used.id] } })
+    const r = await createRaffle(db, { audience: { include: [], exclude: [], rules: [used.id], winRules: [] } })
     expect((await db.select({ s: raffles.status }).from(raffles).where(eq(raffles.id, r.id)))[0]?.s).toBe('open')
     const looser = { name: used.name, match: 'all', conditions: [{ kind: 'balance_min', value: 1 }] }
 
@@ -111,7 +111,7 @@ describe('entry rules', () => {
   it('keeps out players who have not taken part in a draw, and lets them in once they have', async () => {
     const a = await admin()
     const veterans = await rule(a, { name: `Veterans ${randomUUID().slice(0, 4)}`, conditions: [{ kind: 'drawn_raffles_min', value: 1 }, { kind: 'balance_min', value: 25 }] })
-    const r = await createRaffle(db, { entryPriceRaffs: 10, audience: { include: [], exclude: [], rules: [veterans.id] } })
+    const r = await createRaffle(db, { entryPriceRaffs: 10, audience: { include: [], exclude: [], rules: [veterans.id], winRules: [] } })
     const ada = await member()
 
     // Players see the rule in full
@@ -136,7 +136,7 @@ describe('entry rules', () => {
   it('first-timer raffles: a second ticket in the same raffle is fine, another raffle first is not', async () => {
     const a = await admin()
     const fresh = await rule(a, { name: `First timers ${randomUUID().slice(0, 4)}`, conditions: [{ kind: 'raffles_max', value: 0 }] })
-    const r = await createRaffle(db, { entryPriceRaffs: 10, audience: { include: [], exclude: [], rules: [fresh.id] } })
+    const r = await createRaffle(db, { entryPriceRaffs: 10, audience: { include: [], exclude: [], rules: [fresh.id], winRules: [] } })
     const [bayo, chi] = [await member(), await member()]
     expect((await enter(bayo, r.id)).status).toBe(201)
     expect((await enter(bayo, r.id)).status).toBe(201)
@@ -151,7 +151,7 @@ describe('entry rules', () => {
     const a = await admin()
     const r1 = await rule(a, { name: `Phone and cash ${randomUUID().slice(0, 4)}`, match: 'all', conditions: [{ kind: 'phone_verified' }, { kind: 'balance_min', value: 40 }] })
     const r2 = await rule(a, { name: `New or referrer ${randomUUID().slice(0, 4)}`, match: 'any', conditions: [{ kind: 'raffles_max', value: 0 }, { kind: 'referrals_min', value: 3 }] })
-    const raffle = await createRaffle(db, { entryPriceRaffs: 10, audience: { include: [], exclude: [], rules: [r1.id, r2.id] } })
+    const raffle = await createRaffle(db, { entryPriceRaffs: 10, audience: { include: [], exclude: [], rules: [r1.id, r2.id], winRules: [] } })
     const players = [await member(), await member(false), await member(), await member()]
     await credit(db, players[0]!.userId, 50)
     await credit(db, players[1]!.userId, 50)
@@ -161,7 +161,7 @@ describe('entry rules', () => {
     expect((await players[3]!.post('/v1/entries', { raffleId: elsewhere.id, qty: 1, idempotencyKey: randomUUID() })).status).toBe(201)
 
     const rules = await rulesByIds(db, [r1.id, r2.id])
-    const audience = sql`${JSON.stringify({ include: [], exclude: [], rules: [r1.id, r2.id] })}::jsonb`
+    const audience = sql`${JSON.stringify({ include: [], exclude: [], rules: [r1.id, r2.id], winRules: [] })}::jsonb`
     for (const p of players) {
       const app = unmetRules(rules, await playerStats(db, p.userId, raffle.id)).length === 0
       const row = (await db.execute(sql`select ${mayEnterSql(sql`${p.userId}::uuid`, audience, sql`${raffle.id}`)} as ok`)).rows[0] as { ok: boolean }

@@ -77,11 +77,13 @@ export async function toRaffles(db: Db, rows: RaffleRow[]): Promise<Raffle[]> {
       .filter((p) => p.prize.raffleId === r.id)
       .map((p) => {
         const drawn = r.status === 'drawn' && p.prize.winnerUserId !== null
+        // Drawn with nobody: no ticket left whose owner met the winner conditions
+        const unwon = r.status === 'drawn' && p.prize.winnerTicket === null
         return {
           position: p.prize.position,
           prizeItem: p.prize.prizeItem,
           username: drawn ? p.winner : null,
-          name: drawn ? publicName({ username: p.winner, fullName: p.fullName, tgFirstName: p.tgFirstName }) : null,
+          name: drawn ? publicName({ username: p.winner, fullName: p.fullName, tgFirstName: p.tgFirstName }) : unwon ? 'Not won' : null,
           ticket: drawn ? p.prize.winnerTicket : null,
         }
       })
@@ -106,7 +108,7 @@ export async function toRaffles(db: Db, rows: RaffleRow[]): Promise<Raffle[]> {
       imageUrl: r.imageUrl,
       imageStyle: r.imageStyle ?? null,
       images: imagesOf(r),
-      audience: audiences[i] ?? { include: [], exclude: [], rules: [] },
+      audience: audiences[i] ?? { include: [], exclude: [], rules: [], winRules: [] },
       marketPriceNaira: r.marketPriceNaira,
       entryPriceRaffs: r.entryPriceRaffs,
       deadline: r.deadline.toISOString(),
@@ -121,6 +123,7 @@ export async function toRaffles(db: Db, rows: RaffleRow[]): Promise<Raffle[]> {
       entrants: entrantRows.rows.filter((e) => e.raffle_id === r.id).map((e) => e.username),
       guard: r.plan ? { mode: r.plan.mode, threshold: r.plan.threshold, fallback: r.plan.fallback, maxPerPlayer: r.plan.maxPerPlayer, sellOutDelayMinutes: sellOutDelayMinutes(r.plan), drawsAnyway: drawsAnyway(r.plan) } : null,
       outcome: r.status === 'drawn' ? (consoled ? 'consolation' : 'prizes') : null,
+      passedTickets: r.status === 'drawn' ? (r.outcome?.passed ?? []) : [],
     }
   })
 }
@@ -181,7 +184,7 @@ async function liveRaffles(db: Db, now: number): Promise<LiveRaffle[]> {
       deadline: raffles.deadline,
       drawnAt: raffles.drawnAt,
       // Everything an admin can edit that players see; entry sales leave it alone
-      version: sql<string>`md5(concat_ws('|', ${raffles.prizeName}, ${raffles.model}, ${raffles.category}, ${raffles.kind}, ${raffles.hue}, coalesce(${raffles.imageUrl}, ''), coalesce(${raffles.imageStyle}::text, ''), ${raffles.images}::text, ${raffles.audience}::text, (select coalesce(string_agg(er.updated_at::text, ',' order by er.id), '') from entry_rules er where er.id::text in (select jsonb_array_elements_text(coalesce(${raffles.audience}->'rules', '[]'::jsonb)))), coalesce(${raffles.plan}->>'promo', ''), ${raffles.marketPriceNaira}, ${raffles.entryPriceRaffs}, ${raffles.description}, ${raffles.rules}::text, (select string_agg(p.position || ':' || p.prize_item || ':' || p.prize_type || ':' || p.raffs_value, ',' order by p.position) from raffle_prizes p where p.raffle_id = "raffles"."id")))`,
+      version: sql<string>`md5(concat_ws('|', ${raffles.prizeName}, ${raffles.model}, ${raffles.category}, ${raffles.kind}, ${raffles.hue}, coalesce(${raffles.imageUrl}, ''), coalesce(${raffles.imageStyle}::text, ''), ${raffles.images}::text, ${raffles.audience}::text, (select coalesce(string_agg(er.updated_at::text, ',' order by er.id), '') from entry_rules er where er.id::text in (select jsonb_array_elements_text(coalesce(${raffles.audience}->'rules', '[]'::jsonb) || coalesce(${raffles.audience}->'winRules', '[]'::jsonb)))), coalesce(${raffles.plan}->>'promo', ''), ${raffles.marketPriceNaira}, ${raffles.entryPriceRaffs}, ${raffles.description}, ${raffles.rules}::text, (select string_agg(p.position || ':' || p.prize_item || ':' || p.prize_type || ':' || p.raffs_value, ',' order by p.position) from raffle_prizes p where p.raffle_id = "raffles"."id")))`,
     })
     .from(raffles)
     .where(and(shownToPlayers, or(inArray(raffles.status, ['open', 'drawing']), and(eq(raffles.status, 'drawn'), gt(raffles.drawnAt, cutoff)))))

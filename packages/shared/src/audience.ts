@@ -23,9 +23,14 @@ export interface Audience {
   exclude: string[]
   /** Entry rules (entry-rules.ts) the player must meet, every one */
   rules: string[]
+  /**
+   * Winner rules (purpose 'win'), every one met at the draw: a winning ticket whose
+   * owner falls short is passed over for the next ticket in the same seeded order
+   */
+  winRules: string[]
 }
 
-export const EVERYONE: Audience = { include: [], exclude: [], rules: [] }
+export const EVERYONE: Audience = { include: [], exclude: [], rules: [], winRules: [] }
 
 /** A raffle's audience as players see it: names only for tags the admin made public */
 export interface PublicAudience {
@@ -33,6 +38,8 @@ export interface PublicAudience {
   exclude: string[]
   /** Entry rules in full: players see what each needs */
   rules: EntryRule[]
+  /** Winner rules in full: what a ticket's owner must meet at the draw to win with it */
+  winRules: EntryRule[]
 }
 
 export type Eligibility = { ok: true } | { ok: false; reason: 'blocked' | 'not_included' | 'excluded' }
@@ -40,7 +47,7 @@ export type Eligibility = { ok: true } | { ok: false; reason: 'blocked' | 'not_i
 export function audienceOf(value: unknown): Audience {
   const v = (value ?? {}) as Partial<Audience>
   const ids = (x: unknown) => (Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string') : [])
-  return { include: ids(v.include), exclude: ids(v.exclude), rules: ids(v.rules) }
+  return { include: ids(v.include), exclude: ids(v.exclude), rules: ids(v.rules), winRules: ids(v.winRules) }
 }
 
 /** Whether a player with these tags may enter a raffle with this audience */

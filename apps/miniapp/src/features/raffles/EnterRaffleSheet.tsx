@@ -17,6 +17,8 @@ import { formatInt } from '@/services/format'
 import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
 import { useAppStore } from '@/store/useAppStore'
+import { unmetText } from '@raffwin/shared'
+import { useRuleStats } from './eligibility'
 
 type Step = 'pick' | 'confirm' | 'processing' | 'success' | 'error'
 
@@ -63,7 +65,12 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
     setAttemptKey(crypto.randomUUID())
   }, [qty])
 
+  const ruleStats = useRuleStats(raffle)
   if (!raffle) return null
+
+  // Winner rules: anyone allowed in may enter, but a ticket only wins if its owner meets these at the draw
+  const winRules = raffle.audience?.winRules ?? []
+  const winGap = ruleStats && winRules.length ? unmetText(winRules, ruleStats, 'To be able to win, before the draw') : ''
 
   // Fixed price in Raffs
   const unit = raffle.entryPriceRaffs
@@ -151,6 +158,13 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
                 <Row label={<span className="font-bold text-cloud">Total</span>} value={<Raffs value={totalRaffs} big />} />
                 <Row label="My balance after" value={<Raffs value={balance - totalRaffs} warn={insufficient} />} />
               </div>
+              {winGap && (
+                <div className="flex flex-col gap-1 rounded-card border border-sun/40 bg-sun/10 p-4 text-[13px] leading-5 text-mist">
+                  <p className="text-[14px] font-bold text-cloud">You can enter, but you cannot win yet</p>
+                  <p>{winGap}</p>
+                  <p className="text-haze">If one of your tickets comes up while you still fall short, it is passed over for the next ticket.</p>
+                </div>
+              )}
               {error && <p className="text-[13px] font-medium text-coral">{error}</p>}
               {insufficient ? (
                 <div className="flex flex-col gap-2 rounded-card border border-sun/40 bg-sun/10 p-4">

@@ -53,5 +53,6 @@ export function ruleViews(rules: EntryRule[], stats: PlayerStats | null): RuleVi
 export function audienceLabel(raffle: Raffle): string | null {
   const names = (raffle.audience?.include ?? []).map((t) => t.name).filter((n): n is string => !!n)
   if (names.length) return `For ${names.join(' or ')} players`
-  return raffle.audience?.rules?.length ? 'Entry conditions apply' : null
+  if (raffle.audience?.rules?.length) return 'Entry conditions apply'
+  return raffle.audience?.winRules?.length ? 'Winner conditions apply' : null
 }

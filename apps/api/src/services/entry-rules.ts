@@ -10,8 +10,8 @@
  * Raffle counts leave out the raffle being entered (`raffleId`), so a player
  * who qualified for their first ticket qualifies for their second.
  */
-import { inArray, sql, type SQL } from 'drizzle-orm'
-import type { EntryRule, PlayerStats } from '@raffwin/shared'
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
+import type { EntryRule, PlayerStats, RulePurpose } from '@raffwin/shared'
 import type { Db } from '../db/client'
 import { entryRules } from '../db/schema'
 
@@ -95,8 +95,17 @@ export async function rulesByIds(db: Reader, ids: string[]): Promise<EntryRule[]
   return ids.map((id) => byId.get(id)).filter((r): r is EntryRule => !!r)
 }
 
-/** Unknown rule ids: refused, so a typo cannot quietly open a raffle to everyone */
-export async function unknownRules(db: Reader, ids: string[]): Promise<string[]> {
-  const known = new Set((await rulesByIds(db, [...new Set(ids)])).map((r) => r.id))
-  return [...new Set(ids)].filter((id) => !known.has(id))
+/**
+ * Rule ids that are not rules of this purpose: refused, so a typo cannot quietly open a raffle
+ * to everyone, and an entry rule cannot be ticked as a winner rule or the other way round
+ */
+export async function unknownRules(db: Reader, ids: string[], purpose: RulePurpose): Promise<string[]> {
+  const wanted = [...new Set(ids)]
+  if (!wanted.length) return []
+  const rows = await db
+    .select({ id: entryRules.id })
+    .from(entryRules)
+    .where(and(inArray(entryRules.id, wanted), eq(entryRules.purpose, purpose)))
+  const known = new Set(rows.map((r) => r.id))
+  return wanted.filter((id) => !known.has(id))
 }
