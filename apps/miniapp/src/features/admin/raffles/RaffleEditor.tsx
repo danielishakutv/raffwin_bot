@@ -23,6 +23,8 @@ import { RafflePreview } from './RafflePreview'
 import { RewardList } from './Rewards'
 import { StatusBadge } from './StatusBadge'
 import { Equiv } from '../Equiv'
+import { AudiencePicker } from '../tags/AudiencePicker'
+import { useTags } from '../tags/useTags'
 
 interface RaffleEditorProps {
   raffle: AdminRaffle | null
@@ -48,6 +50,7 @@ export function RaffleEditor({ raffle, superAdmin, onClose, onSaved }: RaffleEdi
     if (!raffle && guardLoad.data) setDraft((d) => (d.deliveryNaira === '2000' ? { ...d, deliveryNaira: String(guardLoad.data?.settings.deliveryNaira ?? 2000) } : d))
   }, [raffle, guardLoad.data])
 
+  const { byId: tagsById } = useTags()
   const { body, problems } = useMemo(() => validate(draft), [draft])
   const preview = useMemo(() => {
     const guard = raffle?.plan
@@ -55,8 +58,11 @@ export function RaffleEditor({ raffle, superAdmin, onClose, onSaved }: RaffleEdi
       : check && params && check.threshold > 0
         ? { mode: draft.mode, threshold: check.threshold, fallback: draft.fallback, maxPerPlayer: maxEntriesPerPlayer(check.threshold, params.maxPlayerSharePct), sellOutDelayMinutes: params.sellOutDelayMinutes }
         : null
-    return previewRaffle(draft, raffle, Date.now(), guard)
-  }, [draft, raffle, check, params])
+    return previewRaffle(draft, raffle, Date.now(), guard, (id) => {
+      const t = tagsById.get(id)
+      return t?.public ? t.name : null
+    })
+  }, [draft, raffle, check, params, tagsById])
   const shown = tried ? problems : {}
   const problemCount = Object.keys(problems).length
   const dirty = JSON.stringify(draft).replace(/"key":"p\d+",?/g, '') !== pristine.replace(/"key":"p\d+",?/g, '')
@@ -228,6 +234,9 @@ export function RaffleEditor({ raffle, superAdmin, onClose, onSaved }: RaffleEdi
                     {d === 1 ? 'Tomorrow' : `${d} days`}, 8 pm
                   </Button>
                 ))}
+              </div>
+              <div className="border-t border-black/10 pt-3 sm:col-span-2">
+                <AudiencePicker value={draft.audience} onChange={(a) => set('audience', a)} />
               </div>
             </div>
           </Step>

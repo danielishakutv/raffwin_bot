@@ -7,7 +7,7 @@
  * may need a feature newer than 14.
  */
 import { sql } from 'drizzle-orm'
-import type { ImageStyle, RaffleImage, RaffleOutcome, RafflePlan } from '@raffwin/shared'
+import type { Audience, ImageStyle, RaffleImage, RaffleOutcome, RafflePlan, SystemTag, TagColor } from '@raffwin/shared'
 import {
   type AnyPgColumn,
   bigint,
@@ -277,6 +277,8 @@ export const raffles = pgTable(
     imageStyle: jsonb('image_style').$type<ImageStyle>(),
     /** Every photo, cover first; image_url and image_style always copy the first. Empty on raffles from before 11 Dec */
     images: jsonb('images').$type<RaffleImage[]>().notNull().default([]),
+    /** Who may enter (player tags): empty include = everyone */
+    audience: jsonb('audience').$type<Audience>().notNull().default({ include: [], exclude: [] }),
     marketPriceNaira: integer('market_price_naira').notNull(),
     /** Fixed once the raffle opens */
     entryPriceRaffs: integer('entry_price_raffs').notNull(),
@@ -365,6 +367,49 @@ export const rafflePrizes = pgTable(
  * for an admin to send them by hand ('pending' -> 'sent'), or a provider later.
  * The phone is the one on file at the draw, so the admin knows where to send.
  */
+/**
+ * Player tags (11 Dec): admin labels on players. A raffle can be limited to
+ * some tags or keep some out; a tag that blocks entries keeps its players out
+ * of every raffle. Archived, never deleted: raffles may still name it.
+ */
+export const playerTags = pgTable(
+  'player_tags',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    color: text('color').$type<TagColor>().notNull().default('slate'),
+    description: text('description').notNull().default(''),
+    /** Players see the name on raffles limited to it */
+    public: boolean('public').notNull().default(false),
+    /** Given to every new player at sign-up */
+    isDefault: boolean('is_default').notNull().default(false),
+    blocksEntries: boolean('blocks_entries').notNull().default(false),
+    /** Built-in tags cannot be archived or lose what makes them special */
+    system: text('system').$type<SystemTag>(),
+    createdByAdminId: uuid('created_by_admin_id'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+  },
+  (t) => [uniqueIndex('player_tags_name_key').on(sql`lower(${t.name})`), uniqueIndex('player_tags_system_key').on(t.system)],
+)
+
+export const userTags = pgTable(
+  'user_tags',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tagId: uuid('tag_id')
+      .notNull()
+      .references(() => playerTags.id),
+    /** Null when given automatically (the default tag at sign-up) */
+    addedByAdminId: uuid('added_by_admin_id'),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex('user_tags_pkey_idx').on(t.userId, t.tagId), index('user_tags_tag_idx').on(t.tagId)],
+)
+
 export const consolationRewards = pgTable(
   'consolation_rewards',
   {
@@ -1108,3 +1153,4 @@ export type VoucherRow = typeof vouchers.$inferSelect
 export type PurchaseRow = typeof purchases.$inferSelect
 export type AdminUserRow = typeof adminUsers.$inferSelect
 export type AdminDeviceRow = typeof adminDevices.$inferSelect
+export type PlayerTagRow = typeof playerTags.$inferSelect

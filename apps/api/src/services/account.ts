@@ -19,8 +19,9 @@ import { featuresFor } from './features'
 import { recentTransactions } from './ledger'
 import { flagSelfReferral, phoneInUseError, saveVerifiedPhone, verifyContactProof } from './phone'
 import { entriesForPlayer, listForPlayer } from './raffles'
+import { tagStateOf, type TagState } from './tags'
 
-export function toProfile(user: UserRow, delivery: DeliveryPointRow | null, isAdmin: boolean): Profile | null {
+export function toProfile(user: UserRow, delivery: DeliveryPointRow | null, isAdmin: boolean, tags: TagState = { tagIds: [], blocked: false }): Profile | null {
   if (!user.signedUpAt || !user.username || !user.fullName) return null
   return {
     id: user.id,
@@ -39,6 +40,8 @@ export function toProfile(user: UserRow, delivery: DeliveryPointRow | null, isAd
     // Identity documents are not collected (16 Oct): delivery is to a motor park, by name and phone
     verification: { status: 'unverified', idImage: null, selfieImage: null, submittedAt: null },
     remindersOn: user.remindersOptOutAt === null,
+    tagIds: tags.tagIds,
+    rafflesBlocked: tags.blocked,
   }
 }
 
@@ -81,8 +84,8 @@ function requireAccount(user: UserRow): void {
 }
 
 async function profileOf(ctx: AppContext, user: UserRow): Promise<Profile> {
-  const [delivery, admin] = await Promise.all([loadDelivery(ctx, user.id), isAdminAccount(ctx, user)])
-  const profile = toProfile(user, delivery, admin)
+  const [delivery, admin, tags] = await Promise.all([loadDelivery(ctx, user.id), isAdminAccount(ctx, user), tagStateOf(ctx.db, user.id)])
+  const profile = toProfile(user, delivery, admin, tags)
   if (!profile) throw new HttpError('NOT_SIGNED_IN', 'Close Raffle Win and open it again from the bot.')
   return profile
 }

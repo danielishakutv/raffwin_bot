@@ -2,7 +2,7 @@
  * The raffle editor's form state, and the two conversions around it: from a
  * saved raffle, and to the API body (validated with the server's own schema).
  */
-import { imagesOf, prizeLabel, type Fallback, type GuardMode, type RaffleImage } from '@raffwin/shared'
+import { audienceOf, imagesOf, prizeLabel, type Audience, type Fallback, type GuardMode, type PublicAudience, type RaffleImage } from '@raffwin/shared'
 import { raffleBody, RAFFLE_KINDS } from '@raffwin/shared/admin-schemas'
 import type { AdminRaffle } from '@raffwin/shared/admin-types'
 import type { Raffle } from '@/data/types'
@@ -57,6 +57,8 @@ export interface RaffleDraft {
   fallback: Fallback
   /** Delivery budget per physical prize, naira */
   deliveryNaira: string
+  /** Who may enter: every player, or only some tags; some tags never */
+  audience: Audience
 }
 
 let seq = 0
@@ -98,6 +100,7 @@ export function emptyDraft(now = Date.now(), deliveryNaira = 2_000): RaffleDraft
     threshold: '',
     fallback: 'airtime',
     deliveryNaira: String(deliveryNaira),
+    audience: { include: [], exclude: [] },
   }
 }
 
@@ -129,6 +132,7 @@ export function draftFromRaffle(r: AdminRaffle): RaffleDraft {
     threshold: r.mode === 'dated' && r.threshold ? String(r.threshold) : '',
     fallback: r.fallback,
     deliveryNaira: String(r.deliveryNaira),
+    audience: audienceOf(r.audience),
   }
 }
 
@@ -169,6 +173,7 @@ export function bodyFromDraft(d: RaffleDraft) {
     threshold: d.mode === 'dated' && d.threshold.trim() ? num(d.threshold) : null,
     fallback: d.fallback,
     deliveryNaira: d.deliveryNaira.trim() ? num(d.deliveryNaira) : 0,
+    audience: d.audience,
   }
 }
 
@@ -204,7 +209,7 @@ export function validate(d: RaffleDraft): { body: ReturnType<typeof bodyFromDraf
 }
 
 /** What players will see, built from the form as it stands. */
-export function previewRaffle(d: RaffleDraft, saved: AdminRaffle | null, now = Date.now(), guard: Raffle['guard'] = null): Raffle {
+export function previewRaffle(d: RaffleDraft, saved: AdminRaffle | null, now = Date.now(), guard: Raffle['guard'] = null, publicName: (tagId: string) => string | null = () => null): Raffle {
   const deadline = new Date(d.deadline)
   const target = Math.max(1, Math.floor(num(d.entriesTarget)) || 100)
   return {
@@ -231,5 +236,6 @@ export function previewRaffle(d: RaffleDraft, saved: AdminRaffle | null, now = D
     entrants: [],
     guard,
     outcome: null,
+    audience: { include: d.audience.include.map((id) => ({ id, name: publicName(id) })), exclude: d.audience.exclude } satisfies PublicAudience,
   }
 }

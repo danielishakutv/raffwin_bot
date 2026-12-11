@@ -12,6 +12,7 @@ import { consolationRewards, entries, rafflePrizes, raffles, users, type EntryRo
 import { HttpError } from '../lib/http-error'
 import { CACHE_KEYS, type SharedCache } from '../lib/shared-cache'
 import { publicName } from './draw'
+import { publicAudiences } from './tags'
 import { featuresForLive } from './features'
 
 const DRAWN_VISIBLE_DAYS = 30
@@ -68,7 +69,9 @@ export async function toRaffles(db: Db, rows: RaffleRow[]): Promise<Raffle[]> {
     ) ranked where n <= ${ENTRANTS_SHOWN}
   `)
 
-  return rows.map((r) => {
+  // Tag names only where the admin made the tag public
+  const audiences = await publicAudiences(db, rows.map((r) => r.audience))
+  return rows.map((r, i) => {
     const consoled = r.outcome?.type === 'consolation'
     const prizeWinners: WinnerSlot[] = prizes
       .filter((p) => p.prize.raffleId === r.id)
@@ -103,6 +106,7 @@ export async function toRaffles(db: Db, rows: RaffleRow[]): Promise<Raffle[]> {
       imageUrl: r.imageUrl,
       imageStyle: r.imageStyle ?? null,
       images: imagesOf(r),
+      audience: audiences[i] ?? { include: [], exclude: [] },
       marketPriceNaira: r.marketPriceNaira,
       entryPriceRaffs: r.entryPriceRaffs,
       deadline: r.deadline.toISOString(),
@@ -177,7 +181,7 @@ async function liveRaffles(db: Db, now: number): Promise<LiveRaffle[]> {
       deadline: raffles.deadline,
       drawnAt: raffles.drawnAt,
       // Everything an admin can edit that players see; entry sales leave it alone
-      version: sql<string>`md5(concat_ws('|', ${raffles.prizeName}, ${raffles.model}, ${raffles.category}, ${raffles.kind}, ${raffles.hue}, coalesce(${raffles.imageUrl}, ''), coalesce(${raffles.imageStyle}::text, ''), ${raffles.images}::text, ${raffles.marketPriceNaira}, ${raffles.entryPriceRaffs}, ${raffles.description}, ${raffles.rules}::text, (select string_agg(p.position || ':' || p.prize_item || ':' || p.prize_type || ':' || p.raffs_value, ',' order by p.position) from raffle_prizes p where p.raffle_id = "raffles"."id")))`,
+      version: sql<string>`md5(concat_ws('|', ${raffles.prizeName}, ${raffles.model}, ${raffles.category}, ${raffles.kind}, ${raffles.hue}, coalesce(${raffles.imageUrl}, ''), coalesce(${raffles.imageStyle}::text, ''), ${raffles.images}::text, ${raffles.audience}::text, ${raffles.marketPriceNaira}, ${raffles.entryPriceRaffs}, ${raffles.description}, ${raffles.rules}::text, (select string_agg(p.position || ':' || p.prize_item || ':' || p.prize_type || ':' || p.raffs_value, ',' order by p.position) from raffle_prizes p where p.raffle_id = "raffles"."id")))`,
     })
     .from(raffles)
     .where(and(shownToPlayers, or(inArray(raffles.status, ['open', 'drawing']), and(eq(raffles.status, 'drawn'), gt(raffles.drawnAt, cutoff)))))

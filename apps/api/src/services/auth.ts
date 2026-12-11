@@ -15,6 +15,7 @@ import { recordSecurityEvent } from '../lib/security-events'
 import { readInitDataUser, verifyTelegramData, type InitDataUser } from '../lib/telegram-auth'
 import { activityFields } from './engagement'
 import { tellReferrerJoined } from './referral-notices'
+import { giveDefaultTags } from './tags'
 
 export interface SessionTokens {
   accessToken: string
@@ -179,6 +180,8 @@ async function upsertTelegramUser(
         })
         .returning()
       if (row) {
+        // A missing default tag only matters for raffles limited to it; the sign-up stands either way
+        await giveDefaultTags(ctx.db, row.id).catch((error: unknown) => ctx.log.error({ err: error, userId: row.id }, 'could not give the default tags; the sign-up stands'))
         if (referrerId) {
           await tellReferrerJoined(ctx, ctx.db, referrerId, row).catch((error: unknown) =>
             ctx.log.error({ err: error, userId: row.id, referrerId }, 'could not queue the referrer message; the sign-up stands'),

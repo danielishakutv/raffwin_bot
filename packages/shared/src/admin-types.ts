@@ -2,6 +2,7 @@
 import type { FeatureKey } from './features'
 import type { Fallback, GuardParams, GuardResult, RaffleMode, RaffleOutcome, RafflePlan, RewardKind } from './guard'
 import type { GuardSettingsBody } from './admin-schemas'
+import type { Audience, SystemTag, TagColor } from './audience'
 import type { ImageStyle, RaffleImage } from './image-style'
 
 export type AdminRole = 'super_admin' | 'raffle_manager' | 'finance' | 'support' | 'viewer'
@@ -91,6 +92,7 @@ export interface AdminRaffle {
   imageUrl: string | null
   imageStyle: ImageStyle | null
   images: RaffleImage[]
+  audience: Audience
   marketPriceNaira: number
   entryPriceRaffs: number
   entriesTarget: number
@@ -156,6 +158,20 @@ export interface AdminGuard {
   params: GuardParams
 }
 
+export interface AdminTag {
+  id: string
+  name: string
+  color: TagColor
+  description: string
+  public: boolean
+  isDefault: boolean
+  blocksEntries: boolean
+  system: SystemTag | null
+  /** Players carrying it now */
+  players: number
+  archivedAt: string | null
+}
+
 export interface AdminUserSummary {
   id: string
   telegramId: number
@@ -172,6 +188,8 @@ export interface AdminUserSummary {
   phoneVerified: boolean
   /** The player blocked the bot (or deleted their account): bot messages cannot reach them */
   botBlocked: boolean
+  /** Tags on this player */
+  tagIds: string[]
 }
 
 export interface AdminLedgerRow {

@@ -13,7 +13,7 @@
  * locks both, so the lock order is global and deadlock-free.
  */
 import { and, asc, eq, gte, inArray, sql } from 'drizzle-orm'
-import { referralEarning, sellOutDelayMinutes, type Entry, type Raffle, type Transaction } from '@raffwin/shared'
+import { audienceOf, canEnter, ineligibleText, referralEarning, sellOutDelayMinutes, type Entry, type Raffle, type Transaction } from '@raffwin/shared'
 import type { EnterRaffleBody } from '@raffwin/shared/schemas'
 import type { AppContext } from '../context'
 import { uniqueViolation } from '../db/client'
@@ -23,6 +23,7 @@ import { isFeatureOn } from './features'
 import { post, toTransaction, type Tx } from './ledger'
 import { getForPlayer, toEntry } from './raffles'
 import { getSetting } from './settings'
+import { publicAudiences, tagStateOf } from './tags'
 
 export interface EnterResult {
   entry: Entry
@@ -73,6 +74,14 @@ export async function enterRaffle(ctx: AppContext, player: UserRow, body: EnterR
       const me = locked.find((u) => u.id === player.id)
       if (!me || me.status !== 'active') {
         throw new HttpError('ACCOUNT_SUSPENDED', 'This account is suspended. Send /paysupport to the bot for help.')
+      }
+
+      // Player tags (11 Dec): read under the player's row lock, so a tag added a moment ago counts
+      const tags = await tagStateOf(tx, me.id)
+      const eligible = canEnter(audienceOf(raffle.audience), tags.tagIds, tags.blocked)
+      if (!eligible.ok) {
+        const [audience] = await publicAudiences(tx, [raffle.audience])
+        throw new HttpError('NOT_ELIGIBLE', ineligibleText(eligible, audience))
       }
 
       await checkCaps(ctx, tx, me.id, raffle.id, body.qty, body.qty * raffle.entryPriceRaffs, now, raffle.plan?.maxPerPlayer ?? null)

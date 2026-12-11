@@ -20,6 +20,7 @@ import { useAppStore } from '@/store/useAppStore'
 import { DrawReveal } from './DrawReveal'
 import { EnterRaffleSheet } from './EnterRaffleSheet'
 import { MarketValue } from '@/components/ui/MarketValue'
+import { audienceLabel, useEligibility } from './eligibility'
 
 interface RaffleDetailSheetProps {
   raffle: Raffle | null
@@ -74,7 +75,9 @@ export function RaffleDetailSheet({ raffle, onClose, enterImmediately = false, o
   const myEntries = raffle ? entries.filter((e) => e.raffleId === raffle.id) : []
   const myTickets = myEntries.reduce((sum, e) => sum + e.qty, 0)
   const cost = raffle ? raffle.entryPriceRaffs : null
-  const showEnter = open && (entering || (enterImmediately && live))
+  const eligible = useEligibility(raffle)
+  const forWhom = raffle ? audienceLabel(raffle) : null
+  const showEnter = open && eligible.ok && (entering || (enterImmediately && live))
 
   const closeEnter = () => {
     setEntering(false)
@@ -257,9 +260,16 @@ export function RaffleDetailSheet({ raffle, onClose, enterImmediately = false, o
         )}
         {raffle && live && (
           <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-ink-2 via-ink-2/95 to-transparent px-5 pb-5 pt-8" style={{ paddingBottom: 'calc(var(--safe-bottom) + 16px)' }}>
-            <BouncyButton size="lg" block pulse className="pointer-events-auto" onClick={() => setEntering(true)} icon={<Ticket size={18} />}>
-              {cost !== null ? `Enter for ${formatInt(cost)} Raffs` : 'Enter raffle'}
-            </BouncyButton>
+            {eligible.ok ? (
+              <>
+                {forWhom && <p className="mb-2 text-center text-[12px] font-bold text-sun">{forWhom}</p>}
+                <BouncyButton size="lg" block pulse className="pointer-events-auto" onClick={() => setEntering(true)} icon={<Ticket size={18} />}>
+                  {cost !== null ? `Enter for ${formatInt(cost)} Raffs` : 'Enter raffle'}
+                </BouncyButton>
+              </>
+            ) : (
+              <p className="pointer-events-auto rounded-2xl bg-white/10 px-4 py-3 text-center text-[13px] font-semibold leading-5 text-cloud">{eligible.text}</p>
+            )}
           </div>
         )}
       </Sheet>

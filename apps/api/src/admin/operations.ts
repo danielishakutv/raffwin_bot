@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import { and, asc, desc, eq, gt, gte, ilike, inArray, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm'
 import type { RaffleBody, LimitsBody } from '@raffwin/shared/admin-schemas'
-import { evaluateGuard, imagesOf, type GuardParams } from '@raffwin/shared'
+import { audienceOf, evaluateGuard, imagesOf, type GuardParams } from '@raffwin/shared'
 import type {
   AdminAuditRow,
   AdminOverview,
@@ -36,6 +36,7 @@ import {
   securityEvents,
   sessions,
   users,
+  userTags,
   type RaffleRow,
   type UserRow,
 } from '../db/schema'
@@ -44,6 +45,7 @@ import { newDrawSeed } from '../services/draw'
 import { stopDrawReminders } from '../services/draw-reminders'
 import { currentQuote } from '../services/rates'
 import { guardParams, lockPlan, planProblem } from '../services/guard'
+import { unknownTags } from '../services/tags'
 import { getAllSettings, getSetting, putSetting, type SalesSettings } from '../services/settings'
 import { appendAudit } from './audit'
 import { recordSecurityEvent } from '../lib/security-events'
@@ -87,6 +89,7 @@ async function toAdminRaffles(ctx: AppContext, rows: RaffleRow[]): Promise<Admin
     imageUrl: r.imageUrl,
     imageStyle: r.imageStyle ?? null,
     images: imagesOf(r),
+    audience: audienceOf(r.audience),
     marketPriceNaira: r.marketPriceNaira,
     entryPriceRaffs: r.entryPriceRaffs,
     entriesTarget: r.entriesTarget,
@@ -266,7 +269,23 @@ function photoFields(body: RaffleBody) {
   return { images, imageUrl: images[0]?.url ?? null, imageStyle: images[0]?.style ?? null }
 }
 
+/** Every tag a raffle names must exist: a typo must not quietly open it to everyone */
+async function checkAudience(db: Pick<AppContext['db'], 'select'>, body: RaffleBody): Promise<void> {
+  const missing = await unknownTags(db, body.audience)
+  if (missing.length) throw new HttpError('INVALID_INPUT', 'A tag in "Who can enter" no longer exists. Choose the tags again.', { audience: 'Unknown tag' })
+}
+
+/** Tag ids per player, for the players list and detail */
+async function tagsByUser(ctx: AppContext, ids: string[]): Promise<Map<string, string[]>> {
+  const map = new Map<string, string[]>()
+  if (!ids.length) return map
+  const rows = await ctx.db.select({ u: userTags.userId, t: userTags.tagId }).from(userTags).where(inArray(userTags.userId, ids))
+  for (const r of rows) map.set(r.u, [...(map.get(r.u) ?? []), r.t])
+  return map
+}
+
 export async function createRaffle(ctx: AppContext, adminId: string | null, body: RaffleBody): Promise<AdminRaffle> {
+  await checkAudience(ctx.db, body)
   const id = await ctx.db.transaction(async (tx) => {
     const { prizes, deadline, ...fields } = body
     const [row] = await tx
@@ -307,6 +326,7 @@ export async function copyRaffle(ctx: AppContext, adminId: string | null, source
         imageUrl: src.imageUrl,
         imageStyle: src.imageStyle,
         images: src.images,
+        audience: src.audience,
         marketPriceNaira: src.marketPriceNaira,
         entryPriceRaffs: src.entryPriceRaffs,
         entriesTarget: src.entriesTarget,
@@ -346,6 +366,7 @@ export async function updateRaffle(
   body: RaffleBody,
   superAdmin = false,
 ): Promise<AdminRaffle> {
+  await checkAudience(ctx.db, body)
   await ctx.db.transaction(async (tx) => {
     const [row] = await tx.select().from(raffles).where(eq(raffles.id, id)).for('update')
     if (!row) throw new HttpError('NOT_FOUND', 'No such raffle.')
@@ -491,7 +512,7 @@ export async function openRaffle(ctx: AppContext, adminId: string | null, id: st
 
 const referrerName = sql<string | null>`(select r.username from ${users} r where r.id = "users"."referred_by_user_id")`
 
-function toSummary(u: UserRow, referredByUsername: string | null): AdminUserSummary {
+function toSummary(u: UserRow, referredByUsername: string | null, tagIds: string[] = []): AdminUserSummary {
   return {
     id: u.id,
     telegramId: u.telegramId,
@@ -506,6 +527,7 @@ function toSummary(u: UserRow, referredByUsername: string | null): AdminUserSumm
     referredByUsername,
     phoneVerified: u.phone !== null && u.phoneVerifiedAt !== null,
     botBlocked: u.botBlockedAt !== null,
+    tagIds,
   }
 }
 
@@ -534,7 +556,7 @@ function userFilterSql(ctx: AppContext, filter: UserFilter | undefined): SQL | u
  * id; optionally only players without a phone, with one, who blocked the bot,
  * or inactive for 2+ days.
  */
-export async function searchUsers(ctx: AppContext, q: string, filter?: UserFilter): Promise<AdminUserSummary[]> {
+export async function searchUsers(ctx: AppContext, q: string, filter?: UserFilter, tag?: string): Promise<AdminUserSummary[]> {
   const term = q.trim()
   const like = `%${term.replace(/[%_\\]/g, (c) => `\\${c}`)}%`
   const where = !term
@@ -549,10 +571,11 @@ export async function searchUsers(ctx: AppContext, q: string, filter?: UserFilte
   const rows = await ctx.db
     .select({ u: users, referredBy: referrerName })
     .from(users)
-    .where(and(where, userFilterSql(ctx, filter)))
+    .where(and(where, userFilterSql(ctx, filter), tag ? sql`exists (select 1 from ${userTags} ut where ut.user_id = ${users.id} and ut.tag_id = ${tag}::uuid)` : undefined))
     .orderBy(desc(users.createdAt))
     .limit(100)
-  return rows.map((r) => toSummary(r.u, r.referredBy))
+  const tags = await tagsByUser(ctx, rows.map((r) => r.u.id))
+  return rows.map((r) => toSummary(r.u, r.referredBy, tags.get(r.u.id)))
 }
 
 export async function userDetail(ctx: AppContext, id: string): Promise<AdminUserDetail> {
@@ -607,7 +630,7 @@ export async function userDetail(ctx: AppContext, id: string): Promise<AdminUser
   const lastDay = streak?.lastDay ?? null
   const current = lastDay === today || lastDay === yesterday ? (streak?.lastStreak ?? 0) : 0
   return {
-    user: { ...toSummary(u, row.referredBy), referralCode: u.referralCode, tgUsername: u.tgUsername, createdAt: u.createdAt.toISOString() },
+    user: { ...toSummary(u, row.referredBy, (await tagsByUser(ctx, [u.id])).get(u.id)), referralCode: u.referralCode, tgUsername: u.tgUsername, createdAt: u.createdAt.toISOString() },
     admin: admin ?? null,
     ledgerBalance: sum?.n ?? 0,
     ledger: ledgerRows.map((l) => ({

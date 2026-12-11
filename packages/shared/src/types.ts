@@ -6,6 +6,7 @@
 
 import type { FeatureMap } from './features'
 import type { Fallback, GuardMode } from './guard'
+import type { PublicAudience } from './audience'
 import type { ImageStyle, RaffleImage } from './image-style'
 
 export type RaffleStatus = 'open' | 'closing_soon' | 'drawing' | 'drawn'
@@ -39,6 +40,8 @@ export interface Raffle {
   imageStyle: ImageStyle | null
   /** Every photo, cover first (the cover is imageUrl); empty without a photo */
   images: RaffleImage[]
+  /** Who may enter: everyone when include is empty (check with canEnter and Profile.tagIds) */
+  audience: PublicAudience
   marketPriceNaira: number
   /**
    * Price of one entry in Raffs, fixed for the life of the raffle. The hourly
@@ -259,6 +262,10 @@ export interface Profile {
   verification: Verification
   /** The bot may send reminders and offers to this player (they can turn it off) */
   remindersOn: boolean
+  /** The admin's tags on this player (ids only: names are for admins), for raffle eligibility */
+  tagIds: string[]
+  /** A tag keeps this player out of every raffle */
+  rafflesBlocked: boolean
 }
 
 /** The KYC page: who to hand the prize to, and where. */

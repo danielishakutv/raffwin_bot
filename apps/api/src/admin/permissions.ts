@@ -42,6 +42,10 @@ export const PERMISSIONS = [
   'users.delete',
   /** Reset players, raffles, finance and messages back to zero (super_admin only) */
   'system.reset',
+  /** Put tags on players (support, raffle managers, super admins) */
+  'users.tag',
+  /** Make, edit and archive tags themselves (super_admin only) */
+  'tags.manage',
 ] as const
 
 export type Permission = (typeof PERMISSIONS)[number]
@@ -61,8 +65,8 @@ const READ: Permission[] = [
 
 const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<Permission>> = {
   viewer: new Set(READ),
-  support: new Set([...READ, 'users.suspend']),
-  raffle_manager: new Set([...READ, 'raffles.write', 'raffles.cancel.request']),
+  support: new Set([...READ, 'users.suspend', 'users.tag']),
+  raffle_manager: new Set([...READ, 'raffles.write', 'raffles.cancel.request', 'users.tag']),
   finance: new Set([...READ, 'settings.rate.request', 'users.adjust.request', 'approvals.decide', 'finance.read', 'finance.write', 'vouchers.write']),
   super_admin: new Set(PERMISSIONS),
 }

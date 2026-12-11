@@ -40,6 +40,8 @@ export const API_ERROR_CODES = [
   'ALREADY_CLAIMED',
   /** A daily or per-action cap was reached */
   'LIMIT_REACHED',
+  /** This raffle is not open to this player (tags), or the player may not enter raffles */
+  'NOT_ELIGIBLE',
 ] as const
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number]

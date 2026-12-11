@@ -14,6 +14,7 @@ import { CLOSING_SOON_MS, getRaffleStatus, isUrgent, STATUS_LABEL, URGENT_MS } f
 import type { Raffle } from '@/data/types'
 import { formatDate, formatInt, formatRaffs } from '@/services/format'
 import { MarketValue } from '@/components/ui/MarketValue'
+import { audienceLabel, useEligibility } from './eligibility'
 
 interface RaffleCardProps {
   raffle: Raffle
@@ -33,6 +34,10 @@ export function RaffleCard({ raffle, onOpen, onEnter }: RaffleCardProps) {
   // Fixed price in Raffs
   const cost = raffle.entryPriceRaffs
   const live = status === 'open' || status === 'closing_soon'
+  const eligible = useEligibility(raffle)
+  const forWhom = audienceLabel(raffle)
+  // Not for this player: the button opens the details, which say why
+  const canTap = live && eligible.ok
 
   const statusTone = { open: 'mint', closing_soon: 'magenta', drawing: 'sun', drawn: 'neutral' } as const
 
@@ -150,19 +155,21 @@ export function RaffleCard({ raffle, onOpen, onEnter }: RaffleCardProps) {
         )}
 
         <div className="mt-auto pt-4">
+          {forWhom && status !== 'drawn' && <p className="mb-2 text-center text-[12px] font-bold text-sun">{forWhom}</p>}
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation()
-              onEnter()
+              if (live && !eligible.ok) onOpen()
+              else onEnter()
             }}
             className={cn(
               'tap flex h-12 w-full items-center justify-center gap-2 rounded-field font-display text-[15px] font-bold transition-transform duration-100 active:scale-[0.94]',
-              live ? 'bg-brand text-white shadow-glow' : status === 'drawing' ? 'bg-sunny text-ink shadow-glow-sun' : 'glass text-cloud',
-              live && 'animate-pulse-glow',
+              canTap ? 'bg-brand text-white shadow-glow' : live ? 'glass text-mist' : status === 'drawing' ? 'bg-sunny text-ink shadow-glow-sun' : 'glass text-cloud',
+              canTap && 'animate-pulse-glow',
             )}
           >
-            {live ? 'Enter raffle' : status === 'drawing' ? 'Drawing now' : 'See the winners'}
+            {canTap ? 'Enter raffle' : live ? 'Not open to you' : status === 'drawing' ? 'Drawing now' : 'See the winners'}
           </button>
         </div>
       </div>

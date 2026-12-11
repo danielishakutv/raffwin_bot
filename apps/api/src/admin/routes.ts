@@ -21,6 +21,10 @@ import {
   guardSettingsBody,
   rewardSentBody,
   rateBaseBody,
+  tagBody,
+  tagMembersBody,
+  userTagsBody,
+  audienceCountBody,
   reasonBody,
   salesOptionsBody,
   voucherBatchBody,
@@ -40,6 +44,7 @@ import * as vouchers from '../services/vouchers'
 import { decide, deleteRaffle, executeDirect, listApprovals, requestApproval } from './approvals'
 import { appendAudit, verifyChain } from './audit'
 import * as ops from './operations'
+import * as tags from './tags'
 import { can, permissionsOf } from './permissions'
 import { adminOf, auditEveryRequest, exchangeTicket, idleMinutesFor, logout, requireAdmin, requirePermission, resumeSession, type AdminChannel } from './session'
 import { startWebLogin, verifyWebLogin } from './web-login'
@@ -281,11 +286,38 @@ export function adminRoutes(ctx: AppContext): Router {
   r.get('/users', authed, perm('users.read'), async (req, res) => {
     const q = z.string().max(100).default('').parse(req.query.q ?? '')
     const filter = z.enum(ops.USER_FILTERS).optional().parse(req.query.filter || undefined)
-    res.json(await ops.searchUsers(ctx, q, filter))
+    const tag = z.string().uuid().optional().parse(req.query.tag || undefined)
+    res.json(await ops.searchUsers(ctx, q, filter, tag))
   })
   r.get('/users/:id', authed, perm('users.read'), async (req, res) => {
     res.json(await ops.userDetail(ctx, idParam(req)))
   })
+  r.put('/users/:id/tags', authed, perm('users.tag'), async (req, res) => {
+    const body = userTagsBody.parse(req.body)
+    res.json({ tagIds: await tags.setUserTags(ctx, adminId(req), idParam(req), body.tagIds, body.reason) })
+  })
+
+  /* Player tags ------------------------------------------------------------ */
+
+  r.get('/tags', authed, perm('users.read'), async (_req, res) => {
+    res.json(await tags.listTags(ctx))
+  })
+  r.post('/tags', authed, perm('tags.manage'), async (req, res) => {
+    res.status(201).json(await tags.createTag(ctx, adminId(req), tagBody.parse(req.body)))
+  })
+  r.put('/tags/:id', authed, perm('tags.manage'), async (req, res) => {
+    res.json(await tags.updateTag(ctx, adminId(req), idParam(req), tagBody.parse(req.body)))
+  })
+  r.post('/tags/:id/players', authed, perm('users.tag'), async (req, res) => {
+    const body = tagMembersBody.parse(req.body)
+    res.json(await tags.tagMembers(ctx, adminId(req), idParam(req), body.action, body.players))
+  })
+  // Who a raffle's "Who can enter" reaches, for the editor
+  r.post('/tags/audience-count', authed, perm('raffles.read'), async (req, res) => {
+    const body = audienceCountBody.parse(req.body)
+    res.json(await tags.audienceCount(ctx, body.include, body.exclude))
+  })
+
   r.post('/users/:id/suspend', authed, perm('users.suspend'), async (req, res) => {
     const { reason } = reasonBody.parse(req.body)
     res.json(await ops.setUserStatus(ctx, adminId(req), idParam(req), 'suspended', reason))

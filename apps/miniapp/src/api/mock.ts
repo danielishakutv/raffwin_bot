@@ -74,6 +74,8 @@ function ensureProfile(): Profile {
     contactPrefs: { whatsapp: true, telegram: true, email: false },
     verification: { status: 'unverified', idImage: null, selfieImage: null, submittedAt: null },
     remindersOn: true,
+    tagIds: [],
+    rafflesBlocked: false,
   }
   return mutateDb((d) => {
     d.profile = profile

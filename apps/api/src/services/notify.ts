@@ -18,6 +18,7 @@ import {
   broadcasts,
   entries,
   notifications,
+  raffles,
   settings,
   users,
   type BroadcastRow,
@@ -27,6 +28,7 @@ import {
 import { escapeHtml } from '../lib/html'
 import { afterQuietHours, engagementSettings, inQuietHours, type EngagementSettings } from './engagement'
 import { featureSql } from './features'
+import { mayEnterSql } from './tags'
 
 type Writer = Pick<Db, 'insert'>
 type NotificationKind = NotificationRow['kind']
@@ -163,6 +165,10 @@ function audienceWhere(ctx: AppContext, b: BroadcastRow): SQL {
   }
   // Players can switch new-raffle alerts off (or an admin for them); announcements always go
   if (b.kind === 'raffle_new') parts.push(sql`${featureSql('new_raffle_alerts')} = true`)
+  // A raffle's alerts only go to players who may enter it (player tags), as it stands when they go out
+  if ((b.kind === 'raffle_new' || b.kind === 'raffle_soon') && b.refType === 'raffle' && b.refId) {
+    parts.push(mayEnterSql(sql`${users.id}`, sql`(select r.audience from ${raffles} r where r.id::text = ${b.refId})`))
+  }
   // Last chance before a draw: players not in it, with new raffle alerts and reminders on (entrants get their own message)
   if (b.kind === 'raffle_soon') {
     parts.push(

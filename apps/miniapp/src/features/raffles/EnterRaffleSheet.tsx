@@ -94,6 +94,13 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
         setAttemptKey(crypto.randomUUID())
         refreshRaffles().catch((e: unknown) => console.warn('[enter] could not reload raffles after a price change', e))
       }
+      if (isApiError(err, 'NOT_ELIGIBLE')) {
+        // Tags changed since the profile loaded: refresh it so the raffle shows why
+        useAppStore
+          .getState()
+          .refreshProfile()
+          .catch((e: unknown) => console.warn('[enter] could not reload the profile after NOT_ELIGIBLE', e))
+      }
       if (isApiError(err, 'PHONE_REQUIRED')) {
         // Nothing was charged: ask for the number, then the same confirmation is retried with its key
         setError(null)

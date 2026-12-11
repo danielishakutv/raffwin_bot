@@ -112,6 +112,13 @@ Admins can change their own password. Super admins add, reset and disable admins
   time. Null means the whole photo, framed. A transparent upload starts as a cut-out (no frame,
   room around it). Admin money fields show naira beside Raffs at this hour's rate and the base
   (`GET /admin/v1/rate`).
+- **Player tags and who may enter** (`@raffwin/shared` audience.ts, `player_tags`, `user_tags`,
+  `raffles.audience`). Every player gets the built-in "Player" tag at sign-up; the built-in
+  "No raffles" tag (and any tag marked "blocks entries") keeps its players out of every raffle.
+  A raffle is open to everyone, or only to players with one of its `include` tags; `exclude` tags
+  never may. The entry transaction checks it under the user lock (`NOT_ELIGIBLE`, 403); new-raffle
+  and closing-soon bot messages go only to players who may enter. Tag names stay private unless
+  the tag is marked public. Tickets already bought stay valid whatever changes later.
 
 ## 5. Prize delivery (KYC)
 

@@ -5,7 +5,11 @@ import { adminCall } from '../adminSession'
 import { fmt, useAction, useLoad, when } from '../hooks'
 import { askText } from '../ask'
 import { PhoneLink } from '../PhoneLink'
-import { Badge, Button, Card, Empty, Err, KeyValues, Loading, Notice, Segmented, TabHeading, TextInput } from '../ui'
+import { Badge, Button, Card, Empty, Err, KeyValues, Loading, Notice, Segmented, Select, TabHeading, TextInput } from '../ui'
+import { PlayerTags } from '../tags/PlayerTags'
+import { TagChip } from '../tags/TagChip'
+import { TagsManager } from '../tags/TagsManager'
+import { useTags } from '../tags/useTags'
 import { BulkAdjust } from './BulkAdjust'
 import { MakeAdmin, PlayerBotMessages, PlayerDelivery, PlayerEngagement, PlayerFeatures } from './PlayerCards'
 
@@ -21,7 +25,10 @@ export function PlayersTab({ can, superAdmin }: { can: string[]; superAdmin: boo
   const [q, setQ] = useState('')
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('')
-  const { data, error, busy } = useLoad<AdminUserSummary[]>(`/users?q=${encodeURIComponent(query)}${filter ? `&filter=${filter}` : ''}`, 15_000)
+  const [tag, setTag] = useState('')
+  const [showTags, setShowTags] = useState(false)
+  const { tags, byId } = useTags()
+  const { data, error, busy } = useLoad<AdminUserSummary[]>(`/users?q=${encodeURIComponent(query)}${filter ? `&filter=${filter}` : ''}${tag ? `&tag=${tag}` : ''}`, 15_000)
   const [selected, setSelected] = useState<string | null>(null)
   const canBulk = can.includes('users.adjust.request')
   // Picking players for a bulk adjustment: the picks survive new searches and filters
@@ -78,7 +85,11 @@ export function PlayersTab({ can, superAdmin }: { can: string[]; superAdmin: boo
         title="Players"
         sub="Search by username, name, phone or Telegram id."
         aside={
-          canBulk && (
+          <>
+          <Button size="sm" variant={showTags ? 'solid' : 'outline'} onClick={() => setShowTags(!showTags)}>
+            Tags
+          </Button>
+          {canBulk && (
             <Button
               size="sm"
               variant={picking ? 'solid' : 'outline'}
@@ -89,15 +100,40 @@ export function PlayersTab({ can, superAdmin }: { can: string[]; superAdmin: boo
             >
               {picking ? 'Stop selecting' : 'Select for bulk adjust'}
             </Button>
-          )
+          )}
+          </>
         }
       />
+      {showTags && (
+        <div className="mb-4">
+          <TagsManager
+            canManage={can.includes('tags.manage')}
+            canTag={can.includes('users.tag')}
+            onShow={(id) => {
+              setTag(id)
+              setShowTags(false)
+            }}
+          />
+        </div>
+      )}
       {done && (
         <Notice tone="success" className="mb-3" onClose={() => setDone(null)}>
           {done}
         </Notice>
       )}
-      <Segmented<Filter> className="mb-3" size="sm" value={filter} onChange={setFilter} options={FILTERS} />
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <Segmented<Filter> size="sm" value={filter} onChange={setFilter} options={FILTERS} />
+        <Select aria-label="Tag" className="h-9 w-auto min-w-[150px] text-[12.5px]" value={tag} onChange={(e) => setTag(e.target.value)}>
+          <option value="">Any tag</option>
+          {(tags ?? [])
+            .filter((t) => !t.archivedAt || t.id === tag)
+            .map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name} ({fmt(t.players)})
+              </option>
+            ))}
+        </Select>
+      </div>
       <form
         className="mb-4 flex gap-2"
         onSubmit={(e) => {
@@ -138,7 +174,7 @@ export function PlayersTab({ can, superAdmin }: { can: string[]; superAdmin: boo
       {!data ? (
         <Loading />
       ) : data.length === 0 ? (
-        <Empty title="No players found">{filter ? 'Nobody matches this filter and search.' : undefined}</Empty>
+        <Empty title="No players found">{filter || tag ? 'Nobody matches this filter and search.' : undefined}</Empty>
       ) : (
         <ul className="grid gap-2 lg:grid-cols-2">
           {data.map((u) => {
@@ -174,6 +210,14 @@ export function PlayersTab({ can, superAdmin }: { can: string[]; superAdmin: boo
                   <span className="block truncate text-[11.5px] text-neutral-500">
                     Telegram {u.telegramId} · seen {when(u.lastSeenAt)}
                   </span>
+                  {u.tagIds.some((id) => !byId.get(id)?.isDefault) && (
+                    <span className="mt-1 flex flex-wrap gap-1">
+                      {u.tagIds
+                        .map((id) => byId.get(id))
+                        .filter((t) => t && !t.isDefault)
+                        .map((t) => t && <TagChip key={t.id} tag={t} />)}
+                    </span>
+                  )}
                 </span>
                   {!picking && <ChevronRight size={16} className="shrink-0 text-neutral-400" />}
                 </button>
@@ -298,6 +342,8 @@ function PlayerDetail({ id, can, superAdmin, onBack }: { id: string; can: string
           {can.includes('admins.manage') && !d.admin && <MakeAdmin d={d} onMade={reload} />}
 
           {can.includes('users.delete') && <DeletePlayer d={d} onDeleted={onBack} />}
+
+          <PlayerTags d={d} canTag={can.includes('users.tag')} onChanged={reload} />
 
           <div className="grid gap-4 xl:grid-cols-2">
             <PlayerEngagement d={d} />

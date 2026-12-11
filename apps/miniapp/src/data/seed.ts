@@ -80,7 +80,7 @@ export function seedRaffles(now: number): Raffle[] {
   // Demo raffles are written in Naira (easier to read) and priced in fixed Raffs
   // at the demo base of BASE_NAIRA_PER_RAFF, exactly like the real API prices them.
   const r = (
-    partial: Omit<Raffle, 'entriesTarget' | 'rules' | 'entrants' | 'winners' | 'entryPriceRaffs' | 'seedCommitment' | 'drawSeed' | 'imageUrl' | 'imageStyle' | 'images' | 'guard' | 'outcome'> & {
+    partial: Omit<Raffle, 'entriesTarget' | 'rules' | 'entrants' | 'winners' | 'entryPriceRaffs' | 'seedCommitment' | 'drawSeed' | 'imageUrl' | 'imageStyle' | 'images' | 'guard' | 'outcome' | 'audience'> & {
       entryPriceNaira: number
       poolTargetNaira: number
       winners: [string, string, string]
@@ -110,6 +110,7 @@ export function seedRaffles(now: number): Raffle[] {
       rules: [...rules, ...commonRules],
       entrants: pick(DEMO_ENTRANTS, 14, entrantsOffset),
       guard: null,
+      audience: { include: [], exclude: [] },
       outcome: rest.drawnAt ? 'prizes' : null,
       winners: [
         { position: 1, prizeItem: winners[0], username: winnerNames[0], name: winnerNames[0] && `@${winnerNames[0]}`, ticket: null },

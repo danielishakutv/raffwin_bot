@@ -3,6 +3,7 @@
  * validate exactly like the server. Import from '@raffwin/shared/admin-schemas'.
  */
 import { z } from 'zod'
+import { TAG_COLORS } from './audience'
 import { FALLBACKS, GUARD_MODES } from './guard'
 import { IMAGE_BACKDROPS, IMAGE_FITS, IMAGE_PADDING_MAX, IMAGE_SIZES, IMAGE_ZOOM_MAX, MAX_RAFFLE_IMAGES } from './image-style'
 import { MAX_PRIZES, ordinal } from './prizes'
@@ -66,6 +67,10 @@ export const raffleBody = z
      * Every photo of the prize, cover first; players swipe through them on the card.
      * When given, the first one also becomes imageUrl and imageStyle.
      */
+    /** Who may enter: empty include = everyone; exclude always wins */
+    audience: z
+      .object({ include: z.array(z.string().uuid()).max(20).default([]), exclude: z.array(z.string().uuid()).max(20).default([]) })
+      .default({ include: [], exclude: [] }),
     images: z
       .array(z.object({ url: imageUrl, style: imageStyleSchema.nullable().default(null) }))
       .max(MAX_RAFFLE_IMAGES, `At most ${MAX_RAFFLE_IMAGES} photos`)
@@ -158,6 +163,33 @@ export const voucherBatchBody = reasonBody.extend({
 })
 
 export const voucherCodeBody = z.object({ code: z.string().trim().min(1).max(40) })
+
+/** A player tag (Players > Tags) */
+export const tagBody = z.object({
+  name: z.string().trim().min(2).max(30),
+  color: z.enum(TAG_COLORS).default('slate'),
+  description: z.string().trim().max(200).default(''),
+  /** Players see its name on raffles limited to it ("For VIP players") */
+  public: z.boolean().default(false),
+  /** New players get it when they sign up */
+  isDefault: z.boolean().default(false),
+  /** Its players cannot enter any raffle */
+  blocksEntries: z.boolean().default(false),
+  archived: z.boolean().default(false),
+})
+export type TagBody = z.infer<typeof tagBody>
+
+/** A player's tags, replaced as a whole */
+export const userTagsBody = z.object({ tagIds: z.array(z.string().uuid()).max(30), reason: z.string().trim().max(300).default('') })
+
+/** Add a tag to, or take it from, many players at once: usernames (with or without @), phones or Telegram ids */
+export const tagMembersBody = z.object({
+  action: z.enum(['add', 'remove']),
+  players: z.array(z.string().trim().min(2).max(60)).min(1).max(500),
+})
+
+/** How many players a raffle audience reaches */
+export const audienceCountBody = z.object({ include: z.array(z.string().uuid()).max(20).default([]), exclude: z.array(z.string().uuid()).max(20).default([]) })
 
 /** Settings > Money guard (super admin) */
 export const guardSettingsBody = z.object({

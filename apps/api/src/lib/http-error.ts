@@ -26,6 +26,7 @@ const STATUS: Record<ApiErrorCode, number> = {
   PHONE_REQUIRED: 422,
   ALREADY_CLAIMED: 409,
   LIMIT_REACHED: 409,
+  NOT_ELIGIBLE: 403,
 }
 
 /** An error the client is meant to see: code, user-facing message, HTTP status. */
