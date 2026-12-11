@@ -35,6 +35,24 @@ export interface ImageStyle {
   size: ImageSize
 }
 
+/** One photo of a raffle's prize, with its own look */
+export interface RaffleImage {
+  url: string
+  style: ImageStyle | null
+}
+
+/** Photos a raffle may have; the first is the cover (lists, live draw, history) */
+export const MAX_RAFFLE_IMAGES = 6
+
+/**
+ * A raffle's photos in order. Raffles saved before photo sets have only the
+ * single image_url: that one photo is the set.
+ */
+export function imagesOf(r: { images?: RaffleImage[] | null; imageUrl: string | null; imageStyle?: ImageStyle | null }): RaffleImage[] {
+  if (r.images && r.images.length) return r.images
+  return r.imageUrl ? [{ url: r.imageUrl, style: r.imageStyle ?? null }] : []
+}
+
 /** Raffles saved before 11 Dec, and new photos until the admin changes something */
 export const DEFAULT_IMAGE_STYLE: ImageStyle = {
   fit: 'whole',

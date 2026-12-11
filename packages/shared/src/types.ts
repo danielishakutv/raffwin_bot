@@ -6,7 +6,7 @@
 
 import type { FeatureMap } from './features'
 import type { Fallback, GuardMode } from './guard'
-import type { ImageStyle } from './image-style'
+import type { ImageStyle, RaffleImage } from './image-style'
 
 export type RaffleStatus = 'open' | 'closing_soon' | 'drawing' | 'drawn'
 
@@ -37,6 +37,8 @@ export interface Raffle {
   imageUrl: string | null
   /** How the photo is shown (crop, position, spacing, look); null = the default */
   imageStyle: ImageStyle | null
+  /** Every photo, cover first (the cover is imageUrl); empty without a photo */
+  images: RaffleImage[]
   marketPriceNaira: number
   /**
    * Price of one entry in Raffs, fixed for the life of the raffle. The hourly
@@ -67,7 +69,7 @@ export interface Raffle {
    *                 entrants win airtime, data or Raffs from the money raised
    *   maxPerPlayer  most entries one player may hold
    */
-  guard: { mode: GuardMode; threshold: number; fallback: Fallback; maxPerPlayer: number } | null
+  guard: { mode: GuardMode; threshold: number; fallback: Fallback; maxPerPlayer: number; sellOutDelayMinutes: number } | null
   /**
    * How a drawn raffle ended: 'prizes' = the prizes were drawn;
    * 'consolation' = the threshold was not reached, and `winners` holds the

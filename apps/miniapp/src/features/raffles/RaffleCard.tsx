@@ -1,10 +1,10 @@
 import { Clock, Trophy, Users } from 'lucide-react'
 import { Chip } from '@/components/ui/Chip'
-import { imageStyleOf } from '@raffwin/shared'
+import { imagesOf, imageStyleOf } from '@raffwin/shared'
 import { cn } from '@/components/ui/cn'
 import { Countdown } from '@/components/ui/Countdown'
 import { CARD_PHOTO_HEIGHT } from '@/components/ui/photoStyle'
-import { PrizeVisual } from '@/components/ui/PrizeVisual'
+import { PrizeGallery } from '@/components/ui/PrizeGallery'
 import { ProgressBar } from '@/components/ui/ProgressBar'
 import { RaffsCoin } from '@/components/ui/RaffsCoin'
 import { Spinner } from '@/components/ui/Spinner'
@@ -12,7 +12,8 @@ import { useNowAt } from '@/hooks/useNowAt'
 import { prizeLabel, trophyClass, winnerName, winnersLabel } from '@/data/prizes'
 import { CLOSING_SOON_MS, getRaffleStatus, isUrgent, STATUS_LABEL, URGENT_MS } from '@/data/raffleStatus'
 import type { Raffle } from '@/data/types'
-import { formatDate, formatInt, formatNaira, formatRaffs } from '@/services/format'
+import { formatDate, formatInt, formatRaffs } from '@/services/format'
+import { MarketValue } from '@/components/ui/MarketValue'
 
 interface RaffleCardProps {
   raffle: Raffle
@@ -67,14 +68,14 @@ export function RaffleCard({ raffle, onOpen, onEnter }: RaffleCardProps) {
           </span>
         </div>
         <div className={cn('relative mx-auto mt-2 [transform:translateZ(30px)]', raffle.imageUrl ? cn('w-full max-w-[17rem]', CARD_PHOTO_HEIGHT[imageStyleOf(raffle.imageStyle).size]) : 'h-40 w-40')}>
-          <div className={cn('h-full w-full', live && 'animate-bob will-change-transform')}>
-            <PrizeVisual
+          {/* The shadow sits outside the photos' clip, so it shows under every photo of a set */}
+          <div className={cn('h-full w-full drop-shadow-[0_18px_24px_rgba(0,0,0,0.35)]', live && 'animate-bob will-change-transform')}>
+            <PrizeGallery
               kind={raffle.kind}
               hue={raffle.hue}
-              imageUrl={raffle.imageUrl}
-              imageStyle={raffle.imageStyle}
+              images={imagesOf(raffle)}
               rounded="rounded-2xl ring-1 ring-white/25 shadow-[0_18px_30px_-8px_rgba(0,0,0,0.5)]"
-              className="h-full w-full drop-shadow-[0_18px_24px_rgba(0,0,0,0.35)]"
+              className="h-full w-full"
             />
           </div>
         </div>
@@ -86,9 +87,7 @@ export function RaffleCard({ raffle, onOpen, onEnter }: RaffleCardProps) {
         <div className="relative mt-1">
           <h3 className="font-display text-[22px] font-extrabold leading-tight text-white">{raffle.prizeName}</h3>
           <p className="mt-0.5 truncate text-[12px] font-semibold text-white/80">{raffle.model}</p>
-          <p className="mt-2 text-[13px] font-bold text-white">
-            Market value <span className="nums">{formatNaira(raffle.marketPriceNaira)}</span>
-          </p>
+          <MarketValue naira={raffle.marketPriceNaira} className="mt-2" />
         </div>
       </div>
 

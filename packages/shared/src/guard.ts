@@ -46,6 +46,17 @@ export const FALLBACK_LABEL: Record<Fallback, string> = {
 
 /** A sold-out raffle draws this long after its last entry, so players can open the app to watch */
 export const SELL_OUT_DRAW_DELAY_MS = 5 * 60_000
+/** Minutes from a sell-out to its draw: the raffle's own (locked when published), else the old 5 */
+export function sellOutDelayMinutes(plan: { sellOutDelayMinutes?: number } | null | undefined): number {
+  return plan?.sellOutDelayMinutes ?? SELL_OUT_DRAW_DELAY_MS / 60_000
+}
+/** "5 minutes", "1 hour", "1 hour 30 minutes" */
+export function minutesText(m: number): string {
+  const h = Math.floor(m / 60)
+  const r = m % 60
+  const part = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
+  return h ? (r ? `${part(h, 'hour')} ${part(r, 'minute')}` : part(h, 'hour')) : part(r, 'minute')
+}
 /** Shape 3 gives each winner about this share of what they spent on the raffle */
 export const CONSOLATION_SPEND_SHARE = 0.6
 /** Airtime and data amounts are rounded down to this many naira */
@@ -86,6 +97,8 @@ export interface GuardParams {
   maxPlayerSharePct: number
   /** The smallest airtime or data reward worth sending */
   minRewardNaira: number
+  /** A sell-out raffle is drawn this many minutes after its last entry */
+  sellOutDelayMinutes: number
 }
 
 export const DEFAULT_FEE: FeeRule = { percent: 1.5, flatNaira: 100, flatWaivedUnderNaira: 2500, capNaira: 2000, extraNaira: 50 }
@@ -203,6 +216,8 @@ export interface RafflePlan {
   breakEvenEntries: number
   targetEntries: number
   minRewardNaira: number
+  /** Minutes from selling out to the draw; missing on plans locked before 11 Dec (5) */
+  sellOutDelayMinutes?: number
   lockedAt: string
 }
 
@@ -250,7 +265,7 @@ export const CONSOLATION_METHOD =
 
 /** One sentence for players on what happens at the deadline. */
 export function drawRuleText(
-  r: { prizeName: string; entriesTarget: number; mode: RaffleMode; threshold: number | null; fallback: Fallback },
+  r: { prizeName: string; entriesTarget: number; mode: RaffleMode; threshold: number | null; fallback: Fallback; sellOutDelayMinutes?: number },
   minEntries: number,
 ): string {
   if (r.mode === 'classic' || !r.threshold) {
@@ -258,7 +273,7 @@ export function drawRuleText(
   }
   const start =
     r.mode === 'sell_out'
-      ? `The draw starts ${SELL_OUT_DRAW_DELAY_MS / 60_000} minutes after the last of the ${r.threshold.toLocaleString('en-NG')} entries is sold.`
+      ? `The draw starts ${minutesText(sellOutDelayMinutes(r))} after the last of the ${r.threshold.toLocaleString('en-NG')} entries is sold.`
       : `The prizes are drawn at the deadline if at least ${r.threshold.toLocaleString('en-NG')} entries were sold.`
   const below =
     r.fallback === 'refund'

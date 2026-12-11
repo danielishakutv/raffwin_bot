@@ -40,12 +40,14 @@ function shapeOf(n: Size): string {
 }
 
 export function ImageAppearance({
+  title = 'How the photo looks',
   url,
   kind,
   hue,
   value,
   onChange,
 }: {
+  title?: string
   url: string
   kind: PrizeKind
   hue: number
@@ -107,7 +109,7 @@ export function ImageAppearance({
     <div className="admin-in grid gap-4 rounded-xl border border-black/10 bg-neutral-50 p-3 sm:p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
-          <p className="text-[13px] font-bold text-black">How the photo looks</p>
+          <p className="text-[13px] font-bold text-black">{title}</p>
           <p className="text-[11.5px] text-neutral-500">
             {natural ? `${natural.w} x ${natural.h}, ${shapeOf(natural)}. ` : ''}Changes show at once below and in the player view; save the raffle to keep them.
           </p>

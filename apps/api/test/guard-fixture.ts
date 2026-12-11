@@ -20,4 +20,5 @@ export const PLAIN_GUARD: GuardParams = {
   freeShareMeasuredPct: null,
   maxPlayerSharePct: 100,
   minRewardNaira: 100,
+  sellOutDelayMinutes: 5,
 }

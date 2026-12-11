@@ -13,7 +13,7 @@ import { naira, useAction, useLoad } from '../hooks'
 import { Button, Card, Err, Field, KeyValues, Loading, TextInput } from '../ui'
 import { Equiv } from '../Equiv'
 
-type Form = Record<'margin' | 'delivery' | 'percent' | 'flat' | 'waived' | 'cap' | 'extra' | 'free' | 'share' | 'minReward', string>
+type Form = Record<'margin' | 'delivery' | 'percent' | 'flat' | 'waived' | 'cap' | 'extra' | 'free' | 'share' | 'minReward' | 'delay', string>
 
 const toForm = (s: GuardSettingsBody): Form => ({
   margin: String(s.marginPct),
@@ -26,6 +26,7 @@ const toForm = (s: GuardSettingsBody): Form => ({
   free: String(s.freeFloorPct),
   share: String(s.playerSharePct),
   minReward: String(s.minRewardNaira),
+  delay: String(s.sellOutDelayMinutes),
 })
 
 const toBody = (f: Form): GuardSettingsBody => ({
@@ -35,6 +36,7 @@ const toBody = (f: Form): GuardSettingsBody => ({
   freeFloorPct: Number(f.free),
   playerSharePct: Number(f.share),
   minRewardNaira: Number(f.minReward),
+  sellOutDelayMinutes: Number(f.delay),
 })
 
 const FIELDS: [keyof Form, string, string][] = [
@@ -48,6 +50,7 @@ const FIELDS: [keyof Form, string, string][] = [
   ['free', 'Free Raffs, at least (%)', 'Used when the measured share is lower'],
   ['share', 'Most one player may hold (%)', 'Of the entries that unlock the prizes'],
   ['minReward', 'Smallest airtime or data reward (₦)', 'Smaller shares are not drawn'],
+  ['delay', 'Sell-out raffles: draw after (minutes)', 'From the moment the last entry sells. 5 by default, up to 1440 (24 hours)'],
 ]
 
 export function MoneyGuard({ superAdmin, onDone }: { superAdmin: boolean; onDone: (msg: string) => void }) {

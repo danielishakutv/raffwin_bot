@@ -130,7 +130,9 @@ async function failPending(tx: Tx, at: Date, which: { actions: ApprovalAction[] 
 const PAID_FOR = sql`('purchase', 'voucher')`
 
 /** Raffle photos uploaded to the media table are referenced by URL (/v1/media/<id>) */
-const MEDIA_ID = sql`substring(image_url from '/v1/media/([0-9a-fA-F-]{36})')::uuid`
+const MEDIA_ID = sql`substring(u from '/v1/media/([0-9a-fA-F-]{36})')::uuid`
+/** Every photo URL of every raffle: the cover and the rest of the set */
+const PHOTO_URLS = sql`(select image_url as u from raffles union all select jsonb_array_elements(images)->>'url' from raffles) as photo_urls`
 
 /* Preview ----------------------------------------------------------------- */
 
@@ -229,7 +231,7 @@ export async function resetData(ctx: AppContext, adminId: string, input: ResetIn
     // Raffles and tickets
     if (P || R) deleted.entries = await rows(tx, sql`delete from entries`)
     if (R) {
-      const photos = (await tx.execute(sql`select distinct ${MEDIA_ID} as id from raffles where image_url ~ '/v1/media/'`)).rows
+      const photos = (await tx.execute(sql`select distinct ${MEDIA_ID} as id from ${PHOTO_URLS} where u ~ '/v1/media/'`)).rows
         .map((r) => (r as { id: string | null }).id)
         .filter((id): id is string => !!id)
       deleted.raffle_prizes = await rows(tx, sql`delete from raffle_prizes`)

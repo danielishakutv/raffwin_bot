@@ -2,7 +2,7 @@
  * The raffle editor's form state, and the two conversions around it: from a
  * saved raffle, and to the API body (validated with the server's own schema).
  */
-import { prizeLabel, type Fallback, type GuardMode, type ImageStyle } from '@raffwin/shared'
+import { imagesOf, prizeLabel, type Fallback, type GuardMode, type RaffleImage } from '@raffwin/shared'
 import { raffleBody, RAFFLE_KINDS } from '@raffwin/shared/admin-schemas'
 import type { AdminRaffle } from '@raffwin/shared/admin-types'
 import type { Raffle } from '@/data/types'
@@ -39,9 +39,8 @@ export interface RaffleDraft {
   category: string
   kind: PrizeKind
   hue: number
-  imageUrl: string | null
-  /** Crop, position, spacing and look of the photo; null = the default */
-  imageStyle: ImageStyle | null
+  /** Every photo of the prize with its own look, cover first; players swipe through them */
+  images: RaffleImage[]
   marketPriceNaira: string
   entryPriceRaffs: string
   entriesTarget: string
@@ -87,8 +86,7 @@ export function emptyDraft(now = Date.now(), deliveryNaira = 2_000): RaffleDraft
     category: 'Phones',
     kind: 'phone',
     hue: 260,
-    imageUrl: null,
-    imageStyle: null,
+    images: [],
     marketPriceNaira: '',
     entryPriceRaffs: '',
     entriesTarget: '',
@@ -110,8 +108,7 @@ export function draftFromRaffle(r: AdminRaffle): RaffleDraft {
     category: r.category,
     kind: (RAFFLE_KINDS as readonly string[]).includes(r.kind) ? (r.kind as PrizeKind) : 'phone',
     hue: r.hue,
-    imageUrl: r.imageUrl,
-    imageStyle: r.imageStyle,
+    images: imagesOf(r),
     marketPriceNaira: String(r.marketPriceNaira),
     entryPriceRaffs: String(r.entryPriceRaffs),
     entriesTarget: String(r.entriesTarget),
@@ -151,8 +148,9 @@ export function bodyFromDraft(d: RaffleDraft) {
     category: d.category,
     kind: d.kind,
     hue: d.hue,
-    imageUrl: d.imageUrl,
-    imageStyle: d.imageUrl ? d.imageStyle : null,
+    images: d.images,
+    imageUrl: d.images[0]?.url ?? null,
+    imageStyle: d.images[0]?.style ?? null,
     marketPriceNaira: num(d.marketPriceNaira),
     entryPriceRaffs: num(d.entryPriceRaffs),
     entriesTarget: num(d.entriesTarget),
@@ -216,8 +214,9 @@ export function previewRaffle(d: RaffleDraft, saved: AdminRaffle | null, now = D
     category: d.category.trim() || 'Category',
     kind: d.kind,
     hue: d.hue,
-    imageUrl: d.imageUrl,
-    imageStyle: d.imageStyle,
+    images: d.images,
+    imageUrl: d.images[0]?.url ?? null,
+    imageStyle: d.images[0]?.style ?? null,
     marketPriceNaira: num(d.marketPriceNaira) || 0,
     entryPriceRaffs: num(d.entryPriceRaffs) || 0,
     deadline: Number.isNaN(deadline.getTime()) ? new Date(now + 86_400_000).toISOString() : deadline.toISOString(),

@@ -84,6 +84,47 @@ describe('raffle photo look', () => {
   })
 })
 
+describe('photo sets', () => {
+  const photo = () => `/v1/media/${randomUUID()}`
+
+  it('keeps every photo in order, the first as the cover, and sends them to players', async () => {
+    const a = await admin()
+    const images = [{ url: photo(), style: STYLE }, { url: photo(), style: null }, { url: photo(), style: CUTOUT_IMAGE_STYLE }]
+    const made = await http.post('/admin/v1/raffles').set(a).send(body({ imageUrl: null, images }))
+    expect(made.status, JSON.stringify(made.body)).toBe(201)
+    const raffle = made.body as AdminRaffle
+    expect(raffle.images).toEqual(images)
+    expect(raffle.imageUrl).toBe(images[0]!.url)
+    expect(raffle.imageStyle).toEqual(STYLE)
+
+    // Reordered: the new first photo becomes the cover
+    const reordered = [images[2]!, images[0]!, images[1]!]
+    const put = await http.put(`/admin/v1/raffles/${raffle.id}`).set(a).send(body({ imageUrl: null, images: reordered }))
+    expect(put.status, JSON.stringify(put.body)).toBe(200)
+    expect((put.body as AdminRaffle).imageUrl).toBe(images[2]!.url)
+    expect((put.body as AdminRaffle).images).toEqual(reordered)
+
+    const open = await createRaffle(db, { imageUrl: images[0]!.url, imageStyle: STYLE, images })
+    const m = await member(http)
+    const seen = ((await m.get('/v1/raffles')).body as Raffle[]).find((x) => x.id === open.id)
+    expect(seen?.images).toEqual(images)
+  })
+
+  it('treats a single photo from an older app as a set of one', async () => {
+    const a = await admin()
+    const url = photo()
+    const made = await http.post('/admin/v1/raffles').set(a).send(body({ imageUrl: url, imageStyle: STYLE }))
+    expect((made.body as AdminRaffle).images).toEqual([{ url, style: STYLE }])
+  })
+
+  it('refuses more than 6 photos, or a photo that was not uploaded here', async () => {
+    const a = await admin()
+    const seven = Array.from({ length: 7 }, () => ({ url: photo(), style: null }))
+    expect((await http.post('/admin/v1/raffles').set(a).send(body({ images: seven }))).status).toBe(400)
+    expect((await http.post('/admin/v1/raffles').set(a).send(body({ images: [{ url: 'https://example.com/a.jpg', style: null }] }))).status).toBe(400)
+  })
+})
+
 describe('GET /admin/v1/rate', () => {
   it('gives any signed-in admin this hour\'s rate and the base', async () => {
     const a = await admin('viewer')

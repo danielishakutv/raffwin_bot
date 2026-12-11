@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import { and, asc, desc, eq, gt, gte, ilike, inArray, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm'
 import type { RaffleBody, LimitsBody } from '@raffwin/shared/admin-schemas'
-import { evaluateGuard, type GuardParams } from '@raffwin/shared'
+import { evaluateGuard, imagesOf, type GuardParams } from '@raffwin/shared'
 import type {
   AdminAuditRow,
   AdminOverview,
@@ -86,6 +86,7 @@ async function toAdminRaffles(ctx: AppContext, rows: RaffleRow[]): Promise<Admin
     hue: r.hue,
     imageUrl: r.imageUrl,
     imageStyle: r.imageStyle ?? null,
+    images: imagesOf(r),
     marketPriceNaira: r.marketPriceNaira,
     entryPriceRaffs: r.entryPriceRaffs,
     entriesTarget: r.entriesTarget,
@@ -259,12 +260,18 @@ function slugify(name: string): string {
   return `${base || 'raffle'}-${randomUUID().slice(0, 6)}`
 }
 
+/** The photo set and its cover, from either the set or (older clients) the single photo */
+function photoFields(body: RaffleBody) {
+  const images = imagesOf(body)
+  return { images, imageUrl: images[0]?.url ?? null, imageStyle: images[0]?.style ?? null }
+}
+
 export async function createRaffle(ctx: AppContext, adminId: string | null, body: RaffleBody): Promise<AdminRaffle> {
   const id = await ctx.db.transaction(async (tx) => {
     const { prizes, deadline, ...fields } = body
     const [row] = await tx
       .insert(raffles)
-      .values({ ...fields, threshold: body.mode === 'dated' ? body.threshold : null, deadline: new Date(deadline), slug: slugify(body.prizeName), createdByAdminId: adminId })
+      .values({ ...fields, ...photoFields(body), threshold: body.mode === 'dated' ? body.threshold : null, deadline: new Date(deadline), slug: slugify(body.prizeName), createdByAdminId: adminId })
       .returning()
     if (!row) throw new Error('raffle insert returned no row')
     await tx.insert(rafflePrizes).values(prizes.map((p) => ({ ...p, raffleId: row.id })))
@@ -299,6 +306,7 @@ export async function copyRaffle(ctx: AppContext, adminId: string | null, source
         hue: src.hue,
         imageUrl: src.imageUrl,
         imageStyle: src.imageStyle,
+        images: src.images,
         marketPriceNaira: src.marketPriceNaira,
         entryPriceRaffs: src.entryPriceRaffs,
         entriesTarget: src.entriesTarget,
@@ -372,7 +380,7 @@ export async function updateRaffle(
     if (row.status === 'open' && row.plan) refuseUnguardedEdit(row, body)
     await tx
       .update(raffles)
-      .set({ ...fields, ...guardFields, deadline: new Date(deadline), updatedAt: sql`now()` })
+      .set({ ...fields, ...photoFields(body), ...guardFields, deadline: new Date(deadline), updatedAt: sql`now()` })
       .where(eq(raffles.id, id))
     for (const p of prizes) {
       await tx

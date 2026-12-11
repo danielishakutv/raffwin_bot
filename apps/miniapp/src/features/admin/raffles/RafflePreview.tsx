@@ -58,7 +58,8 @@ export function RafflePreview({ raffle }: { raffle: Raffle }) {
       <div className="rounded-[28px] bg-ink p-3 font-body text-cloud shadow-[0_20px_50px_-20px_rgba(0,0,0,0.6)] ring-1 ring-black/20 sm:p-4">
         <div className="mx-auto w-full max-w-[360px]">
           {view === 'card' ? (
-            <div key="card" className="admin-in pointer-events-none">
+            // Taps do nothing here, but the photos can be swiped as players will
+            <div key="card" className="admin-in">
               <RaffleCard raffle={raffle} onOpen={() => {}} onEnter={() => {}} />
             </div>
           ) : (

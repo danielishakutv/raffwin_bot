@@ -2,7 +2,7 @@
 import type { FeatureKey } from './features'
 import type { Fallback, GuardParams, GuardResult, RaffleMode, RaffleOutcome, RafflePlan, RewardKind } from './guard'
 import type { GuardSettingsBody } from './admin-schemas'
-import type { ImageStyle } from './image-style'
+import type { ImageStyle, RaffleImage } from './image-style'
 
 export type AdminRole = 'super_admin' | 'raffle_manager' | 'finance' | 'support' | 'viewer'
 
@@ -90,6 +90,7 @@ export interface AdminRaffle {
   hue: number
   imageUrl: string | null
   imageStyle: ImageStyle | null
+  images: RaffleImage[]
   marketPriceNaira: number
   entryPriceRaffs: number
   entriesTarget: number

@@ -61,6 +61,8 @@ const SETTINGS = {
   'guard.player_share_pct': z.number().int().min(1).max(100).default(15),
   /** Smallest airtime or data reward worth sending, in naira */
   'guard.min_reward_naira': z.number().int().min(50).max(100_000).default(100),
+  /** A sell-out raffle is drawn this many minutes after its last entry is sold */
+  'guard.sell_out_delay_min': z.number().int().min(1).max(1440).default(5),
 
   /* Engagement (admin > Messages). Hours are Lagos time. */
   /** An inactivity reminder goes out a random 6..10 h after the last open, then again every 6..10 h */

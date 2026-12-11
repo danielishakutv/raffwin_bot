@@ -4,7 +4,7 @@
  */
 import { z } from 'zod'
 import { FALLBACKS, GUARD_MODES } from './guard'
-import { IMAGE_BACKDROPS, IMAGE_FITS, IMAGE_PADDING_MAX, IMAGE_SIZES, IMAGE_ZOOM_MAX } from './image-style'
+import { IMAGE_BACKDROPS, IMAGE_FITS, IMAGE_PADDING_MAX, IMAGE_SIZES, IMAGE_ZOOM_MAX, MAX_RAFFLE_IMAGES } from './image-style'
 import { MAX_PRIZES, ordinal } from './prizes'
 
 export const RAFFLE_KINDS = ['phone', 'laptop', 'tv', 'earbuds', 'powerbank', 'voucher', 'console'] as const
@@ -62,6 +62,14 @@ export const raffleBody = z
     imageUrl: imageUrl.nullable().default(null),
     /** Crop, position, spacing and look of the photo; null = the default (whole photo, never cut) */
     imageStyle: imageStyleSchema.nullable().default(null),
+    /**
+     * Every photo of the prize, cover first; players swipe through them on the card.
+     * When given, the first one also becomes imageUrl and imageStyle.
+     */
+    images: z
+      .array(z.object({ url: imageUrl, style: imageStyleSchema.nullable().default(null) }))
+      .max(MAX_RAFFLE_IMAGES, `At most ${MAX_RAFFLE_IMAGES} photos`)
+      .default([]),
     marketPriceNaira: z.number().int().min(0).max(1_000_000_000),
     entryPriceRaffs: z.number().int().min(1).max(1_000_000),
     entriesTarget: z.number().int().min(1).max(1_000_000),
@@ -165,6 +173,8 @@ export const guardSettingsBody = z.object({
   freeFloorPct: z.number().int().min(0).max(90),
   playerSharePct: z.number().int().min(1).max(100),
   minRewardNaira: z.number().int().min(50).max(100_000),
+  /** A sell-out raffle is drawn this many minutes after its last entry is sold (1 minute to 24 hours) */
+  sellOutDelayMinutes: z.number().int().min(1).max(1440),
 })
 
 /** Marks an airtime or data reward as sent by hand */

@@ -7,7 +7,7 @@
  * may need a feature newer than 14.
  */
 import { sql } from 'drizzle-orm'
-import type { ImageStyle, RaffleOutcome, RafflePlan } from '@raffwin/shared'
+import type { ImageStyle, RaffleImage, RaffleOutcome, RafflePlan } from '@raffwin/shared'
 import {
   type AnyPgColumn,
   bigint,
@@ -275,6 +275,8 @@ export const raffles = pgTable(
     imageUrl: text('image_url'),
     /** Crop, position, spacing and look of the photo (image-style.ts); null = the default */
     imageStyle: jsonb('image_style').$type<ImageStyle>(),
+    /** Every photo, cover first; image_url and image_style always copy the first. Empty on raffles from before 11 Dec */
+    images: jsonb('images').$type<RaffleImage[]>().notNull().default([]),
     marketPriceNaira: integer('market_price_naira').notNull(),
     /** Fixed once the raffle opens */
     entryPriceRaffs: integer('entry_price_raffs').notNull(),

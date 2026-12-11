@@ -24,6 +24,7 @@ async function settingsOf(ctx: AppContext): Promise<GuardSettingsBody> {
     freeFloorPct: await getSetting(ctx.db, 'guard.free_floor_pct'),
     playerSharePct: await getSetting(ctx.db, 'guard.player_share_pct'),
     minRewardNaira: await getSetting(ctx.db, 'guard.min_reward_naira'),
+    sellOutDelayMinutes: await getSetting(ctx.db, 'guard.sell_out_delay_min'),
   }
 }
 
@@ -41,6 +42,7 @@ export async function putGuard(ctx: AppContext, adminId: string, body: GuardSett
     await putSetting(tx, 'guard.free_floor_pct', body.freeFloorPct, adminId)
     await putSetting(tx, 'guard.player_share_pct', body.playerSharePct, adminId)
     await putSetting(tx, 'guard.min_reward_naira', body.minRewardNaira, adminId)
+    await putSetting(tx, 'guard.sell_out_delay_min', body.sellOutDelayMinutes, adminId)
     await appendAudit(tx, { adminId, action: 'settings.guard', targetType: 'settings', before, after: body })
   })
   return getGuard(ctx)

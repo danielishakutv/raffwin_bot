@@ -10,7 +10,7 @@ import {
   FALLBACKS,
   maxEntriesPerPlayer,
   MODE_LABEL,
-  SELL_OUT_DRAW_DELAY_MS,
+  minutesText,
   type Fallback,
   type GuardParams,
   type RafflePlan,
@@ -53,7 +53,7 @@ export function GuardPanel({ draft, set, params, problems }: GuardPanelProps) {
         />
         <p className="mt-1.5 text-[12px] text-neutral-600">
           {draft.mode === 'sell_out'
-            ? `The prizes are drawn ${SELL_OUT_DRAW_DELAY_MS / 60_000} minutes after the last entry on sale is sold. The draw date is the last day: if it has not sold out by then, the plan below applies.`
+            ? `The prizes are drawn ${minutesText(params.sellOutDelayMinutes)} after the last entry on sale is sold (Settings > Money guard). The draw date is the last day: if it has not sold out by then, the plan below applies.`
             : 'The prizes are drawn on the draw date if enough entries were sold. If not, the plan below applies.'}
         </p>
       </Field>

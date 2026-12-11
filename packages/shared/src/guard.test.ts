@@ -27,6 +27,7 @@ const params: GuardParams = {
   freeShareMeasuredPct: 25,
   maxPlayerSharePct: 15,
   minRewardNaira: 100,
+  sellOutDelayMinutes: 5,
 }
 
 describe('the payment fee', () => {
@@ -118,5 +119,7 @@ describe('the rule players read', () => {
     expect(drawRuleText({ ...base, mode: 'dated', fallback: 'airtime' }, 5)).toMatch(/at least 800 entries.*up to 3 entrants win airtime/)
     expect(drawRuleText({ ...base, mode: 'sell_out', fallback: 'refund' }, 5)).toMatch(/5 minutes after the last of the 800 entries.*refunded in full/)
     expect(drawRuleText({ ...base, mode: 'classic', fallback: 'refund', threshold: null }, 5)).toMatch(/at least 5 entries/)
+    expect(drawRuleText({ ...base, mode: 'sell_out', fallback: 'refund', sellOutDelayMinutes: 90 }, 5)).toMatch(/starts 1 hour 30 minutes after/)
+    expect(drawRuleText({ ...base, mode: 'sell_out', fallback: 'refund', sellOutDelayMinutes: 1 }, 5)).toMatch(/starts 1 minute after/)
   })
 })

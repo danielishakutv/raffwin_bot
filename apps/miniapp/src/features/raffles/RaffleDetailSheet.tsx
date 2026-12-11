@@ -1,12 +1,12 @@
 import { Clock, Fingerprint, ShieldCheck, Ticket, Trophy, Users } from 'lucide-react'
 import { useState } from 'react'
-import { CONSOLATION_METHOD, DRAW_METHOD, drawRuleText, FALLBACK_LABEL, imageStyleOf, minEntriesToDraw } from '@raffwin/shared'
+import { CONSOLATION_METHOD, DRAW_METHOD, drawRuleText, FALLBACK_LABEL, imagesOf, imageStyleOf, minEntriesToDraw } from '@raffwin/shared'
 import { BouncyButton } from '@/components/ui/BouncyButton'
 import { Chip } from '@/components/ui/Chip'
 import { cn } from '@/components/ui/cn'
 import { Countdown } from '@/components/ui/Countdown'
 import { CARD_PHOTO_HEIGHT } from '@/components/ui/photoStyle'
-import { PrizeVisual } from '@/components/ui/PrizeVisual'
+import { PrizeGallery } from '@/components/ui/PrizeGallery'
 import { medalClass, prizeLabel, winnersLabel } from '@/data/prizes'
 import { ProgressBar } from '@/components/ui/ProgressBar'
 import { RaffsCoin } from '@/components/ui/RaffsCoin'
@@ -15,10 +15,11 @@ import { Spinner } from '@/components/ui/Spinner'
 import { useNow } from '@/hooks/useNow'
 import { getRaffleStatus, STATUS_LABEL } from '@/data/raffleStatus'
 import type { Raffle } from '@/data/types'
-import { formatDateTime, formatInt, formatNaira, formatRaffs, formatRelative } from '@/services/format'
+import { formatDateTime, formatInt, formatRaffs, formatRelative } from '@/services/format'
 import { useAppStore } from '@/store/useAppStore'
 import { DrawReveal } from './DrawReveal'
 import { EnterRaffleSheet } from './EnterRaffleSheet'
+import { MarketValue } from '@/components/ui/MarketValue'
 
 interface RaffleDetailSheetProps {
   raffle: Raffle | null
@@ -94,25 +95,20 @@ export function RaffleDetailSheet({ raffle, onClose, enterImmediately = false, o
               <div className="pointer-events-none absolute -right-12 -top-16 h-44 w-44 rounded-full bg-white/20 blur-2xl" />
               {/* A photo gets the full width, so its own shape is kept; the illustration sits beside the text */}
               <div className={cn('relative flex gap-4', raffle.imageUrl ? 'flex-col' : 'items-center')}>
-                <PrizeVisual
-                  kind={raffle.kind}
-                  hue={raffle.hue}
-                  imageUrl={raffle.imageUrl}
-                  imageStyle={raffle.imageStyle}
-                  rounded="rounded-2xl ring-1 ring-white/25"
+                <div
                   className={cn(
                     'shrink-0 drop-shadow-[0_18px_24px_rgba(0,0,0,0.35)]',
                     raffle.imageUrl ? cn('w-full', CARD_PHOTO_HEIGHT[imageStyleOf(raffle.imageStyle).size]) : 'h-32 w-32',
                   )}
-                />
+                >
+                  <PrizeGallery kind={raffle.kind} hue={raffle.hue} images={imagesOf(raffle)} rounded="rounded-2xl ring-1 ring-white/25" className="h-full w-full" />
+                </div>
                 <div className="min-w-0">
                   <Chip tone="neutral" className="bg-ink/40 text-white backdrop-blur" icon={status === 'drawing' ? <Spinner className="h-3 w-3" /> : undefined}>
                     {STATUS_LABEL[status]}
                   </Chip>
                   <p className="mt-2 text-[13px] font-semibold text-white/85">{raffle.model}</p>
-                  <p className="mt-1 text-[14px] font-bold text-white">
-                    Market value <span className="nums">{formatNaira(raffle.marketPriceNaira)}</span>
-                  </p>
+                  <MarketValue naira={raffle.marketPriceNaira} className="mt-1" />
                 </div>
               </div>
             </div>
@@ -137,6 +133,7 @@ export function RaffleDetailSheet({ raffle, onClose, enterImmediately = false, o
                     mode: raffle.guard?.mode ?? 'classic',
                     threshold: raffle.guard?.threshold ?? null,
                     fallback: raffle.guard?.fallback ?? 'refund',
+                    sellOutDelayMinutes: raffle.guard?.sellOutDelayMinutes,
                   },
                   minEntriesToDraw(raffle.guard ? 1 : raffle.winners.length),
                 )}

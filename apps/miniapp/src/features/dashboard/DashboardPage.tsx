@@ -18,10 +18,10 @@ import { getRaffleStatus, isEnterable, isUrgent } from '@/data/raffleStatus'
 import { PhoneSheet } from '@/features/phone/PhoneShare'
 import { NoDrawsToday } from '@/features/raffles/NoDrawsToday'
 import { StreakCard } from '@/features/streak/StreakCard'
-import { formatNaira } from '@/services/format'
 import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
 import { useAppStore, useMyWins } from '@/store/useAppStore'
+import { MarketValue } from '@/components/ui/MarketValue'
 
 function greeting(hour: number): string {
   if (hour < 12) return 'Good morning'
@@ -174,7 +174,7 @@ export function DashboardPage() {
             </div>
             <div className="min-w-0 flex-1">
               <h3 className="truncate text-[16px] font-bold">{stats.nextDraw.prizeName}</h3>
-              <p className="text-[12px] text-mist">Market value {formatNaira(stats.nextDraw.marketPriceNaira)}</p>
+              <MarketValue compact naira={stats.nextDraw.marketPriceNaira} className="text-[12px] text-mist" />
             </div>
           </div>
           <Countdown target={stats.nextDraw.deadline} variant="segments" className="mt-4" />

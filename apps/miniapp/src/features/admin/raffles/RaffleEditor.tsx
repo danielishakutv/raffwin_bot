@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ArrowLeft, Eye, PencilLine } from 'lucide-react'
 import { RAFFLE_KINDS } from '@raffwin/shared/admin-schemas'
-import { maxEntriesPerPlayer } from '@raffwin/shared'
+import { maxEntriesPerPlayer, sellOutDelayMinutes } from '@raffwin/shared'
 import type { AdminGuard, AdminRaffle, AdminReward } from '@raffwin/shared/admin-types'
 import { cn } from '@/components/ui/cn'
 import { adminCall } from '../adminSession'
@@ -19,7 +19,6 @@ import { GuardPanel, LockedPlan } from './GuardPanel'
 import { useGuardCheck } from './guardCheck'
 import { ImagePicker } from './ImagePicker'
 import { PrizeEditor } from './PrizeEditor'
-import { ImageAppearance } from './ImageAppearance'
 import { RafflePreview } from './RafflePreview'
 import { RewardList } from './Rewards'
 import { StatusBadge } from './StatusBadge'
@@ -52,9 +51,9 @@ export function RaffleEditor({ raffle, superAdmin, onClose, onSaved }: RaffleEdi
   const { body, problems } = useMemo(() => validate(draft), [draft])
   const preview = useMemo(() => {
     const guard = raffle?.plan
-      ? { mode: raffle.plan.mode, threshold: raffle.plan.threshold, fallback: raffle.plan.fallback, maxPerPlayer: raffle.plan.maxPerPlayer }
+      ? { mode: raffle.plan.mode, threshold: raffle.plan.threshold, fallback: raffle.plan.fallback, maxPerPlayer: raffle.plan.maxPerPlayer, sellOutDelayMinutes: sellOutDelayMinutes(raffle.plan) }
       : check && params && check.threshold > 0
-        ? { mode: draft.mode, threshold: check.threshold, fallback: draft.fallback, maxPerPlayer: maxEntriesPerPlayer(check.threshold, params.maxPlayerSharePct) }
+        ? { mode: draft.mode, threshold: check.threshold, fallback: draft.fallback, maxPerPlayer: maxEntriesPerPlayer(check.threshold, params.maxPlayerSharePct), sellOutDelayMinutes: params.sellOutDelayMinutes }
         : null
     return previewRaffle(draft, raffle, Date.now(), guard)
   }, [draft, raffle, check, params])
@@ -169,20 +168,8 @@ export function RaffleEditor({ raffle, superAdmin, onClose, onSaved }: RaffleEdi
             </div>
           </Step>
 
-          <Step n={2} title="Photo and colour" subtitle="Upload a photo or import one from a link, then choose how it looks: whole or cropped, position, space and frame. Without one, the card shows a drawn illustration.">
-            <ImagePicker
-              value={draft.imageUrl}
-              onChange={(v) => set('imageUrl', v)}
-              style={draft.imageStyle}
-              onStyleChange={(v) => set('imageStyle', v)}
-              kind={draft.kind}
-              hue={draft.hue}
-            />
-            {draft.imageUrl && (
-              <div className="mt-4">
-                <ImageAppearance url={draft.imageUrl} kind={draft.kind} hue={draft.hue} value={draft.imageStyle} onChange={(v) => set('imageStyle', v)} />
-              </div>
-            )}
+          <Step n={2} title="Photo and colour" subtitle="Add up to 6 photos (players swipe through them), choose the cover, and set how each looks. Without a photo, the card shows a drawn illustration.">
+            <ImagePicker images={draft.images} onChange={(change) => setDraft((d) => ({ ...d, images: change(d.images) }))} kind={draft.kind} hue={draft.hue} />
             <div className="mt-4 grid gap-3 border-t border-black/10 pt-4 sm:grid-cols-2">
               <Field label="Card colour">
                 <div className="flex flex-wrap gap-1.5">
@@ -200,7 +187,7 @@ export function RaffleEditor({ raffle, superAdmin, onClose, onSaved }: RaffleEdi
                 </div>
                 <input type="range" min={0} max={360} value={draft.hue} onChange={(e) => set('hue', Number(e.target.value))} className="mt-2 w-full accent-black" aria-label="Fine-tune colour" />
               </Field>
-              <Field label="Illustration" hint={draft.imageUrl ? 'Used only if the photo cannot load.' : 'Shown on the card while there is no photo.'}>
+              <Field label="Illustration" hint={draft.images.length ? 'Used only if a photo cannot load.' : 'Shown on the card while there is no photo.'}>
                 <Select value={draft.kind} onChange={(e) => set('kind', e.target.value as PrizeKind)}>
                   {RAFFLE_KINDS.map((k) => (
                     <option key={k} value={k}>

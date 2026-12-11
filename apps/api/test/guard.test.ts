@@ -93,6 +93,7 @@ describe('settings and what the guard works with', () => {
       freeFloorPct: 10,
       playerSharePct: 15,
       minRewardNaira: 100,
+      sellOutDelayMinutes: 5,
     })
     expect(g.params).toMatchObject({ marginPct: 30, referralPct: 10, baseNairaPerRaff: 10, moveMaxPct: 15, maxBonusPct: 15 })
 
@@ -101,6 +102,10 @@ describe('settings and what the guard works with', () => {
     const saved = await http.put('/admin/v1/guard').set(boss).send({ ...g.settings, marginPct: 35 })
     expect(saved.status, JSON.stringify(saved.body)).toBe(200)
     expect(saved.body.params.marginPct).toBe(35)
+    const delayed = await http.put('/admin/v1/guard').set(boss).send({ ...g.settings, sellOutDelayMinutes: 45 })
+    expect(delayed.status, JSON.stringify(delayed.body)).toBe(200)
+    expect(delayed.body.params.sellOutDelayMinutes).toBe(45)
+    expect((await http.put('/admin/v1/guard').set(boss).send({ ...g.settings, sellOutDelayMinutes: 0 })).status).toBe(400)
     expect((await http.put('/admin/v1/guard').set(boss).send(g.settings)).status).toBe(200)
   })
 })
@@ -166,7 +171,7 @@ describe('publishing', () => {
     // Players see the rules
     const player = await member()
     const seen = (await player.get(`/v1/raffles/${r.id}`)).body as Raffle
-    expect(seen.guard).toEqual({ mode: 'dated', threshold: target, fallback: 'airtime', maxPerPlayer: maxEntriesPerPlayer(target, 15) })
+    expect(seen.guard).toEqual({ mode: 'dated', threshold: target, fallback: 'airtime', maxPerPlayer: maxEntriesPerPlayer(target, 15), sellOutDelayMinutes: 5 })
 
     // A live guarded raffle: the price cannot drop, the prizes cannot outgrow the plan
     const cheaper = await http.put(`/admin/v1/raffles/${r.id}`).set(boss).send(body({ entriesTarget: target + 100, entryPriceRaffs: 40 }))
@@ -200,6 +205,17 @@ describe('entries', () => {
     expect(await settleRaffle(ctx, raffle.id)).toBe('drawn')
     const [row] = await db.select().from(raffles).where(eq(raffles.id, raffle.id))
     expect(row?.outcome).toEqual({ type: 'prizes', sold: 6 })
+  })
+
+  it('waits as long as the raffle\'s own sell-out delay says', async () => {
+    const raffle = await guardedRaffle({ ...plan(4, 'refund', 'sell_out'), sellOutDelayMinutes: 30 })
+    const ada = await member()
+    await buy(ada, raffle.id, 4)
+    const after = (await db.select({ d: raffles.deadline }).from(raffles).where(eq(raffles.id, raffle.id)))[0]?.d as Date
+    expect(after.getTime() - Date.now()).toBeGreaterThan(29 * 60_000)
+    expect(after.getTime() - Date.now()).toBeLessThanOrEqual(30 * 60_000)
+    const list = (await ada.get('/v1/raffles')).body as Raffle[]
+    expect(list.find((x) => x.id === raffle.id)?.guard?.sellOutDelayMinutes).toBe(30)
   })
 })
 

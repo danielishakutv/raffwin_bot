@@ -13,7 +13,7 @@
  * locks both, so the lock order is global and deadlock-free.
  */
 import { and, asc, eq, gte, inArray, sql } from 'drizzle-orm'
-import { referralEarning, SELL_OUT_DRAW_DELAY_MS, type Entry, type Raffle, type Transaction } from '@raffwin/shared'
+import { referralEarning, sellOutDelayMinutes, type Entry, type Raffle, type Transaction } from '@raffwin/shared'
 import type { EnterRaffleBody } from '@raffwin/shared/schemas'
 import type { AppContext } from '../context'
 import { uniqueViolation } from '../db/client'
@@ -86,7 +86,7 @@ export async function enterRaffle(ctx: AppContext, player: UserRow, body: EnterR
       const ticketTo = raffle.entriesCount + body.qty
       // A sell-out raffle draws a few minutes after its last entry (the deadline only ever moves closer)
       const soldOut = raffle.plan?.mode === 'sell_out' && ticketTo >= raffle.entriesTarget
-      const drawAt = new Date(now + SELL_OUT_DRAW_DELAY_MS)
+      const drawAt = new Date(now + sellOutDelayMinutes(raffle.plan) * 60_000)
       await tx
         .update(raffles)
         .set({ entriesCount: ticketTo, ...(soldOut && drawAt < raffle.deadline ? { deadline: drawAt } : {}), updatedAt: sql`now()` })

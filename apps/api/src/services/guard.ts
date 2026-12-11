@@ -66,6 +66,7 @@ export async function guardParams(db: Reader, now: number): Promise<GuardParams>
     freeShareMeasuredPct: paid + free > 0 ? Math.round((free / (paid + free)) * 1000) / 10 : null,
     maxPlayerSharePct: await getSetting(db, 'guard.player_share_pct'),
     minRewardNaira: await getSetting(db, 'guard.min_reward_naira'),
+    sellOutDelayMinutes: await getSetting(db, 'guard.sell_out_delay_min'),
   }
 }
 
@@ -118,6 +119,7 @@ export function lockPlan(params: GuardParams, req: PlanRequest, at: Date): Raffl
     breakEvenEntries: g.breakEvenEntries as number,
     targetEntries: g.targetEntries as number,
     minRewardNaira: params.minRewardNaira,
+    sellOutDelayMinutes: params.sellOutDelayMinutes,
     lockedAt: at.toISOString(),
   }
 }
