@@ -88,6 +88,26 @@ describe('entry rules', () => {
     expect(res.status).toBe(400)
   })
 
+  it('only a super admin changes the conditions of a rule an open raffle uses', async () => {
+    const manager = await admin('raffle_manager')
+    const boss = await admin()
+    const used = await rule(manager, { name: `Holders ${randomUUID().slice(0, 4)}`, conditions: [{ kind: 'balance_min', value: 50 }] })
+    const r = await createRaffle(db, { audience: { include: [], exclude: [], rules: [used.id] } })
+    expect((await db.select({ s: raffles.status }).from(raffles).where(eq(raffles.id, r.id)))[0]?.s).toBe('open')
+    const looser = { name: used.name, match: 'all', conditions: [{ kind: 'balance_min', value: 1 }] }
+
+    const refused = await http.put(`/admin/v1/entry-rules/${used.id}`).set(manager).send(looser)
+    expect(refused.status).toBe(403)
+    expect(refused.body.error.message).toMatch(/super admin/)
+    // A rename changes nobody's chances
+    expect((await http.put(`/admin/v1/entry-rules/${used.id}`).set(manager).send({ ...looser, name: `${used.name} v2`, conditions: used.conditions })).status).toBe(200)
+    expect((await http.put(`/admin/v1/entry-rules/${used.id}`).set(boss).send(looser)).status).toBe(200)
+
+    // An unused rule is the manager's to change
+    const spare = await rule(manager, { name: `Spare ${randomUUID().slice(0, 4)}`, conditions: [{ kind: 'balance_min', value: 50 }] })
+    expect((await http.put(`/admin/v1/entry-rules/${spare.id}`).set(manager).send({ name: spare.name, match: 'all', conditions: [{ kind: 'balance_min', value: 5 }] })).status).toBe(200)
+  })
+
   it('keeps out players who have not taken part in a draw, and lets them in once they have', async () => {
     const a = await admin()
     const veterans = await rule(a, { name: `Veterans ${randomUUID().slice(0, 4)}`, conditions: [{ kind: 'drawn_raffles_min', value: 1 }, { kind: 'balance_min', value: 25 }] })

@@ -59,11 +59,23 @@ export async function createRule(ctx: AppContext, adminId: string, body: EntryRu
   return getRule(ctx, id)
 }
 
-export async function updateRule(ctx: AppContext, adminId: string, id: string, body: EntryRuleBody): Promise<AdminEntryRule> {
+export async function updateRule(ctx: AppContext, adminId: string, id: string, body: EntryRuleBody, superAdmin = false): Promise<AdminEntryRule> {
   await ctx.db
     .transaction(async (tx) => {
       const [row] = await tx.select().from(entryRules).where(eq(entryRules.id, id)).for('update')
       if (!row) throw new HttpError('NOT_FOUND', 'No such entry rule.')
+      // Changing a raffle that is open for entries takes a super admin (operations.updateRaffle);
+      // changing the conditions of a rule an open raffle uses changes that raffle just the same
+      const changesWho = body.match !== row.match || JSON.stringify(body.conditions) !== JSON.stringify(row.conditions)
+      if (changesWho && !superAdmin) {
+        const [open] = await tx
+          .select({ n: sql<number>`count(*)::int` })
+          .from(raffles)
+          .where(sql`${raffles.status} = 'open' and ${raffles.deletedAt} is null and coalesce(${raffles.audience}->'rules', '[]'::jsonb) ? ${id}`)
+        if ((open?.n ?? 0) > 0) {
+          throw new HttpError('FORBIDDEN', `This rule is used by ${open!.n === 1 ? 'a raffle' : `${open!.n} raffles`} open for entries. Only a super admin can change its conditions; you can still rename it or make a new rule.`)
+        }
+      }
       await tx
         .update(entryRules)
         .set({

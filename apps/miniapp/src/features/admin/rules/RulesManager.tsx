@@ -129,7 +129,7 @@ function RuleForm({ editing, onClose }: { editing: NonNullable<Editing>; onClose
           ))}
         </div>
       )}
-      {used > 0 && <p className="rounded-lg bg-amber-100 px-3 py-2 text-[12px] font-semibold text-amber-900">Used by {fmt(used)} open or draft raffle{used === 1 ? '' : 's'}: a change applies to them from the next entry. Tickets already bought stay valid.</p>}
+      {used > 0 && <p className="rounded-lg bg-amber-100 px-3 py-2 text-[12px] font-semibold text-amber-900">Used by {fmt(used)} open or draft raffle{used === 1 ? '' : 's'}: a change applies to them from the next entry. Tickets already bought stay valid. If any of them is open for entries, only a super admin can change the conditions.</p>}
       <Err message={action.error} />
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Name" hint="Players see it, e.g. Regulars, First timers.">

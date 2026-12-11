@@ -338,7 +338,7 @@ export function adminRoutes(ctx: AppContext): Router {
     res.status(201).json(await rules.createRule(ctx, adminId(req), entryRuleBody.parse(req.body)))
   })
   r.put('/entry-rules/:id', authed, perm('raffles.write'), async (req, res) => {
-    res.json(await rules.updateRule(ctx, adminId(req), idParam(req), entryRuleBody.parse(req.body)))
+    res.json(await rules.updateRule(ctx, adminId(req), idParam(req), entryRuleBody.parse(req.body), isSuper(req)))
     // Raffles using it show players the new conditions on their next poll
     forgetRaffles(ctx.cache)
   })
