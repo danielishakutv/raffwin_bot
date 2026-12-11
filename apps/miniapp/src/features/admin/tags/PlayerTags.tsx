@@ -13,7 +13,7 @@ import { Button, Card, Err, Notice } from '../ui'
 import { TagChip } from './TagChip'
 import { reloadTags, useTags } from './useTags'
 
-export function PlayerTags({ d, canTag, onChanged }: { d: AdminUserDetail; canTag: boolean; onChanged: () => void }) {
+export function PlayerTags({ d, canTag, canBlock, onChanged }: { d: AdminUserDetail; canTag: boolean; canBlock: boolean; onChanged: () => void }) {
   const { tags, error, byId } = useTags()
   const saved = d.user.tagIds
   const [picked, setPicked] = useState<string[] | null>(null)
@@ -68,13 +68,17 @@ export function PlayerTags({ d, canTag, onChanged }: { d: AdminUserDetail; canTa
           <div className="flex flex-wrap gap-1.5">
             {choices.map((t) => {
               const on = current.includes(t.id)
+              // Blocking tags are a block by another name: only admins who can suspend change them
+              const locked = t.blocksEntries && !canBlock
               return (
                 <button
                   key={t.id}
                   type="button"
                   aria-pressed={on}
+                  disabled={locked}
+                  title={locked ? 'Only admins who can suspend players change this tag' : undefined}
                   onClick={() => toggle(t.id)}
-                  className={cn('inline-flex items-center gap-1 rounded-full transition-opacity', on ? 'opacity-100' : 'opacity-45 hover:opacity-80')}
+                  className={cn('inline-flex items-center gap-1 rounded-full transition-opacity disabled:cursor-not-allowed', on ? 'opacity-100' : 'opacity-45 hover:opacity-80', locked && 'hover:opacity-45')}
                 >
                   <span className={cn('flex h-4 w-4 items-center justify-center rounded-full border', on ? 'border-black bg-black text-white' : 'border-black/30 bg-white')}>
                     {on && <CheckIcon size={10} strokeWidth={3.5} />}

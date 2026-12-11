@@ -109,6 +109,7 @@ export function PlayersTab({ can, superAdmin }: { can: string[]; superAdmin: boo
           <TagsManager
             canManage={can.includes('tags.manage')}
             canTag={can.includes('users.tag')}
+            canBlock={can.includes('users.suspend')}
             onShow={(id) => {
               setTag(id)
               setShowTags(false)
@@ -343,7 +344,7 @@ function PlayerDetail({ id, can, superAdmin, onBack }: { id: string; can: string
 
           {can.includes('users.delete') && <DeletePlayer d={d} onDeleted={onBack} />}
 
-          <PlayerTags d={d} canTag={can.includes('users.tag')} onChanged={reload} />
+          <PlayerTags d={d} canTag={can.includes('users.tag')} canBlock={can.includes('users.suspend')} onChanged={reload} />
 
           <div className="grid gap-4 xl:grid-cols-2">
             <PlayerEngagement d={d} />

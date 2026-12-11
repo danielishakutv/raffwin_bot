@@ -180,12 +180,13 @@ export const tagBody = z.object({
 export type TagBody = z.infer<typeof tagBody>
 
 /** A player's tags, replaced as a whole */
-export const userTagsBody = z.object({ tagIds: z.array(z.string().uuid()).max(30), reason: z.string().trim().max(300).default('') })
+export const userTagsBody = z.object({ tagIds: z.array(z.string().uuid()).max(30), reason: z.string().trim().min(3, 'Say why (3 letters or more)').max(300) })
 
-/** Add a tag to, or take it from, many players at once: usernames (with or without @), phones or Telegram ids */
+/** Add a tag to, or take it from, many players at once: usernames (@ for all-digit ones), phones or Telegram ids */
 export const tagMembersBody = z.object({
   action: z.enum(['add', 'remove']),
   players: z.array(z.string().trim().min(2).max(60)).min(1).max(500),
+  reason: z.string().trim().min(3, 'Say why (3 letters or more)').max(300),
 })
 
 /** How many players a raffle audience reaches */

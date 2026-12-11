@@ -10,6 +10,7 @@ import type { TagBody } from '@raffwin/shared/admin-schemas'
 import type { AdminTag } from '@raffwin/shared/admin-types'
 import { cn } from '@/components/ui/cn'
 import { adminCall } from '../adminSession'
+import { askText } from '../ask'
 import { fmt, useAction } from '../hooks'
 import { Button, Card, Err, Field, Notice, Segmented, Switch, TextArea, TextInput } from '../ui'
 import { TagChip } from './TagChip'
@@ -20,7 +21,7 @@ type Editing = { id: string | null; form: TagBody } | null
 
 const blank: TagBody = { name: '', color: 'blue', description: '', public: false, isDefault: false, blocksEntries: false, archived: false }
 
-export function TagsManager({ canManage, canTag, onShow }: { canManage: boolean; canTag: boolean; onShow: (tagId: string) => void }) {
+export function TagsManager({ canManage, canTag, canBlock, onShow }: { canManage: boolean; canTag: boolean; canBlock: boolean; onShow: (tagId: string) => void }) {
   const { tags, error } = useTags()
   const [editing, setEditing] = useState<Editing>(null)
   const [members, setMembers] = useState<string | null>(null)
@@ -56,7 +57,7 @@ export function TagsManager({ canManage, canTag, onShow }: { canManage: boolean;
                   <Button size="sm" variant="ghost" icon={<Users size={13} />} onClick={() => onShow(t.id)}>
                     Show players
                   </Button>
-                  {canTag && !t.archivedAt && (
+                  {canTag && !t.archivedAt && (canBlock || !t.blocksEntries) && (
                     <Button size="sm" variant="ghost" onClick={() => setMembers(members === t.id ? null : t.id)}>
                       Add or remove players
                     </Button>
@@ -178,19 +179,27 @@ function Members({ tag, onDone }: { tag: AdminTag; onDone: () => void }) {
     .split(/[\n,;]+/)
     .map((l) => l.trim())
     .filter(Boolean)
-  const submit = () =>
-    void action
-      .run(() => adminCall<{ changed: number; matched: number; notFound: string[] }>('POST', `/tags/${tag.id}/players`, { action: mode, players: lines }))
-      .then((r) => {
-        if (!r) return
-        void reloadTags()
-        setText(r.notFound.join('\n'))
-        setResult(
-          `${mode === 'add' ? 'Added to' : 'Removed from'} ${fmt(r.changed)} player${r.changed === 1 ? '' : 's'}` +
-            (r.matched > r.changed ? ` (${fmt(r.matched - r.changed)} already ${mode === 'add' ? 'had it' : 'did not have it'})` : '') +
-            (r.notFound.length ? `. Not found, left in the box: ${r.notFound.length}.` : '.'),
-        )
-      })
+  const submit = async () => {
+    const reason = await askText(
+      tag.blocksEntries && mode === 'add' ? `Why keep these players out of raffles? (recorded in the audit log)` : 'Why? (recorded in the audit log)',
+      { confirm: mode === 'add' ? 'Add tag' : 'Remove tag', danger: tag.blocksEntries && mode === 'add' },
+    )
+    if (!reason) return
+    const r = await action.run(() =>
+      adminCall<{ changed: number; matched: number; notFound: string[]; ambiguous: string[] }>('POST', `/tags/${tag.id}/players`, { action: mode, players: lines, reason }),
+    )
+    if (!r) return
+    void reloadTags()
+    // What did not land stays in the box to fix and send again
+    setText([...r.notFound, ...r.ambiguous].join('\n'))
+    setResult(
+      `${mode === 'add' ? 'Added to' : 'Removed from'} ${fmt(r.changed)} player${r.changed === 1 ? '' : 's'}` +
+        (r.matched > r.changed ? ` (${fmt(r.matched - r.changed)} already ${mode === 'add' ? 'had it' : 'did not have it'})` : '') +
+        (r.notFound.length ? `. Not found: ${r.notFound.length}.` : '.') +
+        (r.ambiguous.length ? ` Matches more than one player (use a phone or Telegram id instead): ${r.ambiguous.length}.` : '') +
+        (r.notFound.length || r.ambiguous.length ? ' Those are left in the box.' : ''),
+    )
+  }
   return (
     <div className="admin-in mt-3 grid gap-2 border-t border-black/10 pt-3">
       <Segmented<'add' | 'remove'>
@@ -202,13 +211,13 @@ function Members({ tag, onDone }: { tag: AdminTag; onDone: () => void }) {
           { value: 'remove', label: `Remove "${tag.name}"` },
         ]}
       />
-      <Field label="Players" hint="One per line (or separated by commas): username, phone number or Telegram id. Up to 500.">
+      <Field label="Players" hint="One per line (or separated by commas): username, phone number (0803...) or Telegram id. A username made only of digits needs its @. Up to 500.">
         <TextArea rows={4} value={text} placeholder={'@ada_obi\n08031234567\n5720065937'} onChange={(e) => setText(e.target.value)} />
       </Field>
       <Err message={action.error} />
       {result && <Notice tone="success">{result}</Notice>}
       <div className="flex gap-2">
-        <Button size="sm" variant="solid" busy={action.busy} disabled={!lines.length || lines.length > 500} onClick={submit}>
+        <Button size="sm" variant="solid" busy={action.busy} disabled={!lines.length || lines.length > 500} onClick={() => void submit()}>
           {mode === 'add' ? 'Add' : 'Remove'} {lines.length ? `${lines.length} ` : ''}player{lines.length === 1 ? '' : 's'}
         </Button>
         <Button size="sm" variant="ghost" onClick={onDone}>

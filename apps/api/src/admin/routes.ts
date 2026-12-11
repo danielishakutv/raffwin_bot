@@ -294,7 +294,7 @@ export function adminRoutes(ctx: AppContext): Router {
   })
   r.put('/users/:id/tags', authed, perm('users.tag'), async (req, res) => {
     const body = userTagsBody.parse(req.body)
-    res.json({ tagIds: await tags.setUserTags(ctx, adminId(req), idParam(req), body.tagIds, body.reason) })
+    res.json({ tagIds: await tags.setUserTags(ctx, adminOf(req).user, idParam(req), body.tagIds, body.reason) })
   })
 
   /* Player tags ------------------------------------------------------------ */
@@ -310,7 +310,7 @@ export function adminRoutes(ctx: AppContext): Router {
   })
   r.post('/tags/:id/players', authed, perm('users.tag'), async (req, res) => {
     const body = tagMembersBody.parse(req.body)
-    res.json(await tags.tagMembers(ctx, adminId(req), idParam(req), body.action, body.players))
+    res.json(await tags.tagMembers(ctx, adminOf(req).user, idParam(req), body.action, body.players, body.reason))
   })
   // Who a raffle's "Who can enter" reaches, for the editor
   r.post('/tags/audience-count', authed, perm('raffles.read'), async (req, res) => {
