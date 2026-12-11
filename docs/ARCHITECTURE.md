@@ -106,6 +106,12 @@ Admins can change their own password. Super admins add, reset and disable admins
   3 different players share the pool (what came in less the margin) as one big reward, two
   equal ones, or three of about 60% of what each spent. Raffs rewards are credited at once;
   airtime and data wait in `consolation_rewards` for an admin to send and mark as sent.
+- **Photo look** (`@raffwin/shared` image-style.ts, `raffles.image_style`). The stored photo is never
+  cropped: fit (whole or fill), zoom, focus point, spacing, backdrop, frame and card size are saved
+  with the raffle and applied wherever the photo is drawn (`PrizeVisual`), so they can change at any
+  time. Null means the whole photo, framed. A transparent upload starts as a cut-out (no frame,
+  room around it). Admin money fields show naira beside Raffs at this hour's rate and the base
+  (`GET /admin/v1/rate`).
 
 ## 5. Prize delivery (KYC)
 

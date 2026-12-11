@@ -5,6 +5,7 @@
  */
 import { useRef, useState } from 'react'
 import { ImagePlus, Link2, Trash2, Upload } from 'lucide-react'
+import { CUTOUT_IMAGE_STYLE, DEFAULT_IMAGE_STYLE, type ImageStyle } from '@raffwin/shared'
 import { errorMessage } from '@/api/errors'
 import { PrizeVisual } from '@/components/ui/PrizeVisual'
 import { shrinkPhoto } from '@/services/media'
@@ -23,7 +24,22 @@ interface Uploaded {
 type Mode = 'upload' | 'link'
 type Status = { kind: 'idle' } | { kind: 'working'; text: string } | { kind: 'done'; text: string } | { kind: 'error'; text: string }
 
-export function ImagePicker({ value, onChange, kind, hue }: { value: string | null; onChange: (url: string | null) => void; kind: PrizeKind; hue: number }) {
+export function ImagePicker({
+  value,
+  onChange,
+  style,
+  onStyleChange,
+  kind,
+  hue,
+}: {
+  value: string | null
+  onChange: (url: string | null) => void
+  /** How the photo is shown; a new photo gets a look to suit it (cut-out or not) */
+  style: ImageStyle | null
+  onStyleChange: (style: ImageStyle | null) => void
+  kind: PrizeKind
+  hue: number
+}) {
   const [mode, setMode] = useState<Mode>('upload')
   const [link, setLink] = useState('')
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
@@ -35,13 +51,16 @@ export function ImagePicker({ value, onChange, kind, hue }: { value: string | nu
   /** Shrink under 500 KB, upload, and use the stored copy. */
   const store = async (original: Blob, from: string) => {
     setStatus({ kind: 'working', text: `Optimising ${kb(original.size)}...` })
-    const { blob, width, height } = await shrinkPhoto(original)
+    const { blob, width, height, transparent } = await shrinkPhoto(original)
     setStatus({ kind: 'working', text: `Uploading ${kb(blob.size)}...` })
     const res = await adminUpload<Uploaded>('/media', blob)
     onChange(res.url)
+    // A cut-out floats on the card with room around it; JPEG (no transparency on this phone) sits on white instead
+    const cutout = transparent && blob.type !== 'image/jpeg'
+    onStyleChange(cutout ? CUTOUT_IMAGE_STYLE : transparent ? { ...DEFAULT_IMAGE_STYLE, backdrop: 'white', padding: 6 } : DEFAULT_IMAGE_STYLE)
     setStatus({
       kind: 'done',
-      text: `${from}: ${width} x ${height}, ${kb(original.size)} optimised to ${kb(res.sizeBytes)}.${width < 500 && height < 500 ? ' It is small, so it may look soft on large phones.' : ''} Save the raffle to keep it.`,
+      text: `${from}: ${width} x ${height}, ${kb(original.size)} optimised to ${kb(res.sizeBytes)}.${transparent ? (cutout ? ' It has no background, so it is shown without a frame, with space around it.' : ' It has no background; this phone saves it on white.') : ''}${width < 500 && height < 500 ? ' It is small, so it may look soft on large phones.' : ''} Adjust the look below, then save the raffle to keep it.`,
     })
   }
 
@@ -75,7 +94,7 @@ export function ImagePicker({ value, onChange, kind, hue }: { value: string | nu
         className="relative mx-auto aspect-square w-[132px] overflow-hidden rounded-xl ring-1 ring-black/15"
         style={{ backgroundImage: `linear-gradient(150deg, hsl(${hue} 80% 48%) 0%, hsl(${(hue + 45) % 360} 85% 42%) 100%)` }}
       >
-        <PrizeVisual key={value ?? 'none'} kind={kind} hue={hue} imageUrl={value} rounded="rounded-none" className="h-full w-full" />
+        <PrizeVisual key={value ?? 'none'} kind={kind} hue={hue} imageUrl={value} imageStyle={style} rounded="rounded-lg" className="h-full w-full" />
         {!value && <span className="absolute inset-x-0 bottom-0 bg-black/55 py-1 text-center text-[10.5px] font-semibold text-white">Illustration</span>}
         {working && (
           <span className="admin-fade absolute inset-0 flex items-center justify-center bg-white/70">
@@ -116,7 +135,7 @@ export function ImagePicker({ value, onChange, kind, hue }: { value: string | nu
                 {value ? 'Replace photo' : 'Choose photo'}
               </Button>
               {value && (
-                <Button variant="ghost" icon={<Trash2 size={15} />} disabled={working} onClick={() => (onChange(null), setStatus({ kind: 'idle' }))}>
+                <Button variant="ghost" icon={<Trash2 size={15} />} disabled={working} onClick={() => (onChange(null), onStyleChange(null), setStatus({ kind: 'idle' }))}>
                   Remove
                 </Button>
               )}
@@ -149,7 +168,7 @@ export function ImagePicker({ value, onChange, kind, hue }: { value: string | nu
                 Import image
               </Button>
               {value && (
-                <Button variant="ghost" icon={<Trash2 size={15} />} disabled={working} onClick={() => (onChange(null), setStatus({ kind: 'idle' }))}>
+                <Button variant="ghost" icon={<Trash2 size={15} />} disabled={working} onClick={() => (onChange(null), onStyleChange(null), setStatus({ kind: 'idle' }))}>
                   Remove
                 </Button>
               )}

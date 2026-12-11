@@ -7,7 +7,7 @@
  * may need a feature newer than 14.
  */
 import { sql } from 'drizzle-orm'
-import type { RaffleOutcome, RafflePlan } from '@raffwin/shared'
+import type { ImageStyle, RaffleOutcome, RafflePlan } from '@raffwin/shared'
 import {
   type AnyPgColumn,
   bigint,
@@ -273,6 +273,8 @@ export const raffles = pgTable(
     hue: integer('hue').notNull().default(260),
     /** https address or /v1/media/<id> (an upload in the media table); null = drawn illustration */
     imageUrl: text('image_url'),
+    /** Crop, position, spacing and look of the photo (image-style.ts); null = the default */
+    imageStyle: jsonb('image_style').$type<ImageStyle>(),
     marketPriceNaira: integer('market_price_naira').notNull(),
     /** Fixed once the raffle opens */
     entryPriceRaffs: integer('entry_price_raffs').notNull(),

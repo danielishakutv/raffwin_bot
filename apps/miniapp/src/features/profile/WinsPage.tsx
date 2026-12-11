@@ -53,7 +53,7 @@ export function WinsPage() {
                 className="tap surface flex w-full items-center gap-3 rounded-2xl p-3 text-left"
               >
                 <div className="relative h-16 w-16 shrink-0 rounded-xl bg-white/5">
-                  <PrizeVisual kind={raffle.kind} hue={raffle.hue} imageUrl={raffle.imageUrl} rounded="rounded-xl" className="h-full w-full" />
+                  <PrizeVisual kind={raffle.kind} hue={raffle.hue} imageUrl={raffle.imageUrl} imageStyle={raffle.imageStyle} rounded="rounded-xl" className="h-full w-full" />
                   <span className={cn('absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-lg font-display text-[11px] font-extrabold', medalClass(slot.position))}>
                     {prizeLabel(slot.position, raffle.winners.length)}
                   </span>

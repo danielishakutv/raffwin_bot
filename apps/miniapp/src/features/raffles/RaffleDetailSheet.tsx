@@ -1,10 +1,11 @@
 import { Clock, Fingerprint, ShieldCheck, Ticket, Trophy, Users } from 'lucide-react'
 import { useState } from 'react'
-import { CONSOLATION_METHOD, DRAW_METHOD, drawRuleText, FALLBACK_LABEL, minEntriesToDraw } from '@raffwin/shared'
+import { CONSOLATION_METHOD, DRAW_METHOD, drawRuleText, FALLBACK_LABEL, imageStyleOf, minEntriesToDraw } from '@raffwin/shared'
 import { BouncyButton } from '@/components/ui/BouncyButton'
 import { Chip } from '@/components/ui/Chip'
 import { cn } from '@/components/ui/cn'
 import { Countdown } from '@/components/ui/Countdown'
+import { CARD_PHOTO_HEIGHT } from '@/components/ui/photoStyle'
 import { PrizeVisual } from '@/components/ui/PrizeVisual'
 import { medalClass, prizeLabel, winnersLabel } from '@/data/prizes'
 import { ProgressBar } from '@/components/ui/ProgressBar'
@@ -91,13 +92,18 @@ export function RaffleDetailSheet({ raffle, onClose, enterImmediately = false, o
               }}
             >
               <div className="pointer-events-none absolute -right-12 -top-16 h-44 w-44 rounded-full bg-white/20 blur-2xl" />
-              <div className="relative flex items-center gap-4">
+              {/* A photo gets the full width, so its own shape is kept; the illustration sits beside the text */}
+              <div className={cn('relative flex gap-4', raffle.imageUrl ? 'flex-col' : 'items-center')}>
                 <PrizeVisual
                   kind={raffle.kind}
                   hue={raffle.hue}
                   imageUrl={raffle.imageUrl}
+                  imageStyle={raffle.imageStyle}
                   rounded="rounded-2xl ring-1 ring-white/25"
-                  className="h-32 w-32 shrink-0 drop-shadow-[0_18px_24px_rgba(0,0,0,0.35)]"
+                  className={cn(
+                    'shrink-0 drop-shadow-[0_18px_24px_rgba(0,0,0,0.35)]',
+                    raffle.imageUrl ? cn('w-full', CARD_PHOTO_HEIGHT[imageStyleOf(raffle.imageStyle).size]) : 'h-32 w-32',
+                  )}
                 />
                 <div className="min-w-0">
                   <Chip tone="neutral" className="bg-ink/40 text-white backdrop-blur" icon={status === 'drawing' ? <Spinner className="h-3 w-3" /> : undefined}>

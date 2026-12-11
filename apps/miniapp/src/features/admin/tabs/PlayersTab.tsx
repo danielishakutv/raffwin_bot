@@ -221,7 +221,7 @@ function PlayerDetail({ id, can, superAdmin, onBack }: { id: string; can: string
     }
   }
   const adjust = async () => {
-    const raffs = Number((await askText('Raffs to credit (negative to debit)', { placeholder: 'e.g. 500 or -200' })) ?? '')
+    const raffs = Number((await askText('Raffs to credit (negative to debit)', { placeholder: 'e.g. 500 or -200', unit: 'raffs' })) ?? '')
     if (!Number.isInteger(raffs) || raffs === 0) return
     const told = raffs > 0 ? ' The player gets a bot message when the Raffs land.' : ''
     const reason = await askText(superAdmin ? `Why? It happens at once and is recorded.${told}` : `Why? A second admin approves before it happens.${told}`)

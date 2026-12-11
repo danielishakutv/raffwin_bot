@@ -305,7 +305,7 @@ function RaffleItem({
           className="h-[72px] w-[72px] shrink-0 overflow-hidden rounded-lg"
           style={{ backgroundImage: `linear-gradient(150deg, hsl(${r.hue} 80% 48%) 0%, hsl(${(r.hue + 45) % 360} 85% 42%) 100%)` }}
         >
-          <PrizeVisual kind={r.kind as PrizeKind} hue={r.hue} imageUrl={r.imageUrl} rounded="rounded-none" className="h-full w-full" />
+          <PrizeVisual kind={r.kind as PrizeKind} hue={r.hue} imageUrl={r.imageUrl} imageStyle={r.imageStyle} rounded="rounded-none" className="h-full w-full" />
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">

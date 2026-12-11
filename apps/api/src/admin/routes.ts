@@ -174,6 +174,11 @@ export function adminRoutes(ctx: AppContext): Router {
     res.json(await ops.overview(ctx))
   })
 
+  // This hour's Raff rate and the base: every admin form shows naira beside Raffs. Players see the same rate.
+  r.get('/rate', authed, async (_req, res) => {
+    res.json(await ops.adminRate(ctx))
+  })
+
   /* Raffles ---------------------------------------------------------------- */
 
   r.get('/raffles', authed, perm('raffles.read'), async (req, res) => {

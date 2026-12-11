@@ -5,6 +5,7 @@ import { adminCall } from '../adminSession'
 import { day, digits, fmt, naira, useAction, useLoad } from '../hooks'
 import { askText } from '../ask'
 import { Badge, Button, Card, Empty, Err, Field, KeyValues, Loading, Segmented, Select, Stat, TabHeading, TextInput } from '../ui'
+import { Equiv } from '../Equiv'
 
 type PeriodKey = 'all' | 'month' | '30d'
 
@@ -166,6 +167,7 @@ export function FinanceTab({ can }: { can: string[] }) {
                   </Field>
                   <Field label="Amount (₦)">
                     <TextInput inputMode="numeric" value={exp.amountNaira} onChange={(e) => setExp({ ...exp, amountNaira: digits(e.target.value) })} />
+                    <Equiv naira={exp.amountNaira} />
                   </Field>
                   <Field label="Date">
                     <TextInput type="date" value={exp.spentOn} onChange={(e) => setExp({ ...exp, spentOn: e.target.value })} />

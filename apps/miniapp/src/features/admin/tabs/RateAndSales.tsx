@@ -10,6 +10,7 @@ import { adminCall } from '../adminSession'
 import { askText } from '../ask'
 import { useAction } from '../hooks'
 import { Button, Card, Err, Field, TextInput } from '../ui'
+import { Equiv } from '../Equiv'
 
 type Pack = { naira: string; bonus: string; label: string }
 
@@ -76,6 +77,7 @@ export function RateAndSales({ s, canChange, superAdmin, onDone }: { s: AdminSet
         </Field>
       </div>
       <p className="mt-2 text-[12px] text-neutral-600">{rateOk ? `${range}, up or down at random, always from the base.` : 'Enter a price and a range.'}</p>
+      <Equiv raffs={1} label="1 Raff now:" className="mt-1" />
       {canChange && (
         <Button className="mt-3" disabled={!rateOk || !rateChanged || action.busy} onClick={() => void saveRate()}>
           {superAdmin ? 'Change the rate' : 'Ask to change the rate'}
@@ -100,6 +102,7 @@ export function RateAndSales({ s, canChange, superAdmin, onDone }: { s: AdminSet
                 Remove
               </Button>
             )}
+            <Equiv className="col-span-full -mt-1" naira={Number(p.naira || 0) * (1 + Number(p.bonus || 0) / 100)} label={Number(p.bonus || 0) > 0 ? `Buys, with the ${p.bonus}% bonus:` : 'Buys:'} />
           </div>
         ))}
         {packs.length === 0 && <p className="text-[12.5px] text-neutral-600">No packages: buyers type their own amount.</p>}
@@ -112,9 +115,11 @@ export function RateAndSales({ s, canChange, superAdmin, onDone }: { s: AdminSet
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
         <Field label="Smallest purchase (₦)" hint="A typed amount gets no bonus">
           <TextInput inputMode="numeric" value={limits.min} disabled={!canChange} onChange={(e) => setLimits({ ...limits, min: digits(e.target.value) })} />
+          <Equiv naira={limits.min} />
         </Field>
         <Field label="Largest purchase (₦)" error={maxN < minN ? 'Below the smallest' : null}>
           <TextInput inputMode="numeric" value={limits.max} disabled={!canChange} onChange={(e) => setLimits({ ...limits, max: digits(e.target.value) })} />
+          <Equiv naira={limits.max} />
         </Field>
       </div>
       {!packsOk && <p className="mt-2 text-[12px] font-semibold">⚠ Every package must be between the smallest and largest purchase, with a bonus of at most 15%.</p>}

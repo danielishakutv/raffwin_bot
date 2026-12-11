@@ -9,6 +9,14 @@ import { engagementBody } from '@raffwin/shared/admin-schemas'
 import { adminCall } from '../adminSession'
 import { digits, fmt, problemsOf, useAction, useLoad } from '../hooks'
 import { Button, Card, Err, Field, Loading, Notice, Segmented, Stat, TextInput } from '../ui'
+import { Equiv } from '../Equiv'
+
+/** Raffs a player collects over a 7-day streak; the last number repeats */
+function streakWeek(list: string): number {
+  const days = list.split(/[,;\s]+/).filter(Boolean).map(Number).filter((n) => Number.isFinite(n))
+  if (!days.length) return 0
+  return Array.from({ length: 7 }, (_, i) => days[Math.min(i, days.length - 1)] ?? 0).reduce((a, b) => a + b, 0)
+}
 
 type NumberKey =
   | 'reminderMinHours'
@@ -98,9 +106,10 @@ export function EngagementSettings({ canWrite }: { canWrite: boolean }) {
     }
   }
 
-  const field = (k: NumberKey, label: string, hint?: string, max = 7) => (
+  const field = (k: NumberKey, label: string, hint?: string, max = 7, raffs = false) => (
     <Field label={label} hint={hint} error={problems[k]}>
       <TextInput inputMode="numeric" value={form?.[k] ?? ''} disabled={!canWrite} onChange={(ev) => edit({ [k]: digits(ev.target.value).slice(0, max) } as Partial<Form>)} />
+      {raffs && <Equiv raffs={form?.[k] ?? ''} />}
     </Field>
   )
 
@@ -153,6 +162,7 @@ export function EngagementSettings({ canWrite }: { canWrite: boolean }) {
                       { value: '1', label: '1 Raff' },
                     ]}
                   />
+                  <Equiv raffs={form.comebackRaffs} />
                 </Field>
               </div>
             </Card>
@@ -160,13 +170,14 @@ export function EngagementSettings({ canWrite }: { canWrite: boolean }) {
             <Card title="Daily streak rewards" subtitle="Raffs for day 1, day 2, and so on; the last number repeats for longer streaks.">
               <Field label="Rewards by day" hint="e.g. 1, 1, 2, 2, 3, 3, 5" error={problems.streakRewards}>
                 <TextInput value={form.streakRewards} disabled={!canWrite} onChange={(ev) => edit({ streakRewards: ev.target.value.replace(/[^0-9,;\s]/g, '') })} />
+                <Equiv raffs={streakWeek(form.streakRewards)} label="First 7 days:" />
               </Field>
             </Card>
 
             <Card title="Send Raffs limits" subtitle="For players sending Raffs to each other, when that feature is on.">
               <div className="grid gap-3 sm:grid-cols-2">
-                {field('transferMinRaffs', 'Smallest transfer (Raffs)')}
-                {field('transferDailyMaxRaffs', 'Most a player sends per day (Raffs)', 'Lagos day')}
+                {field('transferMinRaffs', 'Smallest transfer (Raffs)', undefined, 7, true)}
+                {field('transferDailyMaxRaffs', 'Most a player sends per day (Raffs)', 'Lagos day', 7, true)}
               </div>
             </Card>
           </div>

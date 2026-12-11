@@ -6,6 +6,7 @@ import { forwardRef, useEffect, useId, useRef, useState, type ButtonHTMLAttribut
 import { Eye, EyeOff } from 'lucide-react'
 import { cn } from '@/components/ui/cn'
 import { useAsk } from './ask'
+import { Equiv } from './Equiv'
 
 /* Buttons --------------------------------------------------------------------- */
 
@@ -443,6 +444,8 @@ export function AskDialog() {
         ) : (
           <TextInput ref={inputRef} className="mt-3" placeholder={options.placeholder} value={value} onChange={(e) => setValue(e.target.value)} />
         )}
+        {options.unit === 'raffs' && <Equiv className="mt-1.5" raffs={Math.abs(Number(value)) || 0} />}
+        {options.unit === 'naira' && <Equiv className="mt-1.5" naira={Math.abs(Number(value)) || 0} />}
         <div className="mt-4 flex flex-wrap justify-end gap-2">
           <Button variant="ghost" onClick={() => done(null)}>
             Cancel

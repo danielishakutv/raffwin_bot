@@ -13,6 +13,8 @@ export interface AskOptions {
   confirmOnly?: boolean
   /** OK with an empty box answers '' (cancel still answers null) */
   optional?: boolean
+  /** The answer is an amount: show it in the other unit as it is typed */
+  unit?: 'raffs' | 'naira'
 }
 export interface AskState {
   label: string | null

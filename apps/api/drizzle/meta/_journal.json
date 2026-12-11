@@ -141,6 +141,13 @@
       "when": 1796941515575,
       "tag": "0019_m14_money_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796951183331,
+      "tag": "0020_m15_image_style",
+      "breakpoints": true
     }
   ]
 }

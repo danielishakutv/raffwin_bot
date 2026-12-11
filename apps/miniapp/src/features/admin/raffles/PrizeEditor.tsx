@@ -9,6 +9,7 @@ import { cn } from '@/components/ui/cn'
 import { digits, fmt } from '../hooks'
 import { Badge, Button, Field, IconButton, Segmented, TextInput } from '../ui'
 import { newPrize, type PrizeDraft, type Problems } from './draft'
+import { Equiv } from '../Equiv'
 
 interface PrizeEditorProps {
   prizes: PrizeDraft[]
@@ -97,10 +98,12 @@ export function PrizeEditor({ prizes, onChange, raffleName, locked, problems }: 
                 {p.prizeType === 'raffs_credit' ? (
                   <Field label="Raffs paid to the winner" error={err('raffsValue')} hint="Credited to their balance at the draw.">
                     <TextInput inputMode="numeric" value={p.raffsValue} placeholder="e.g. 2000" invalid={!!err('raffsValue')} onChange={(e) => update(i, { raffsValue: digits(e.target.value) })} />
+                    <Equiv raffs={p.raffsValue} />
                   </Field>
                 ) : (
                   <Field label="What it costs you (₦)" error={err('costNaira')} hint="Private, for the Finance tab. Players never see it.">
                     <TextInput inputMode="numeric" value={p.costNaira} placeholder="optional" onChange={(e) => update(i, { costNaira: digits(e.target.value) })} />
+                    <Equiv naira={p.costNaira} />
                   </Field>
                 )}
               </div>

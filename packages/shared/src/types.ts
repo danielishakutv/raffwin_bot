@@ -6,6 +6,7 @@
 
 import type { FeatureMap } from './features'
 import type { Fallback, GuardMode } from './guard'
+import type { ImageStyle } from './image-style'
 
 export type RaffleStatus = 'open' | 'closing_soon' | 'drawing' | 'drawn'
 
@@ -34,6 +35,8 @@ export interface Raffle {
   hue: number
   /** Prize photo, a /v1/media/<id> path on the API (always under 500 KB); null shows the drawn illustration */
   imageUrl: string | null
+  /** How the photo is shown (crop, position, spacing, look); null = the default */
+  imageStyle: ImageStyle | null
   marketPriceNaira: number
   /**
    * Price of one entry in Raffs, fixed for the life of the raffle. The hourly
@@ -88,7 +91,7 @@ export interface Entry {
    * deleted or archived are not sent at all.
    * refunded = the raffle was cancelled and this entry paid back in full.
    */
-  raffle?: { prizeName: string; kind: PrizeKind; hue: number; imageUrl: string | null; refunded: boolean }
+  raffle?: { prizeName: string; kind: PrizeKind; hue: number; imageUrl: string | null; imageStyle: ImageStyle | null; refunded: boolean }
 }
 
 export type TransactionType =

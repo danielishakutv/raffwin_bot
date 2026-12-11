@@ -11,6 +11,7 @@ import { adminCall } from '../adminSession'
 import { askText } from '../ask'
 import { day, digits, fmt, useAction, useLoad, when } from '../hooks'
 import { Badge, Button, Card, Empty, Err, Field, KeyValues, Loading, Notice, TabHeading, TextArea, TextInput } from '../ui'
+import { Equiv } from '../Equiv'
 
 type Issued = { batchId: string; vendor: string; valueRaffs: number; expiresAt: string | null; codes: string[] }
 
@@ -153,6 +154,7 @@ export function VouchersTab({ can, superAdmin }: { can: string[]; superAdmin: bo
                 <div className="grid grid-cols-2 gap-3">
                   <Field label="Raffs per code">
                     <TextInput inputMode="numeric" value={form.value} onChange={(e) => setForm({ ...form, value: digits(e.target.value) })} />
+                    <Equiv raffs={form.value} />
                   </Field>
                   <Field label="How many codes">
                     <TextInput inputMode="numeric" value={form.count} onChange={(e) => setForm({ ...form, count: digits(e.target.value) })} />

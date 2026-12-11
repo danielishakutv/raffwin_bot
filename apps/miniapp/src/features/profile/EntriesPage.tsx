@@ -56,7 +56,7 @@ export function EntriesPage() {
                   className="tap surface flex w-full items-center gap-3 rounded-2xl p-3 text-left"
                 >
                   <div className="h-14 w-14 shrink-0 rounded-xl bg-white/5">
-                    <PrizeVisual kind={raffle.kind} hue={raffle.hue} imageUrl={raffle.imageUrl} rounded="rounded-xl" className="h-full w-full" />
+                    <PrizeVisual kind={raffle.kind} hue={raffle.hue} imageUrl={raffle.imageUrl} imageStyle={raffle.imageStyle} rounded="rounded-xl" className="h-full w-full" />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
@@ -96,7 +96,7 @@ function PastEntry({ entry: e, past }: { entry: Entry; past: NonNullable<Entry['
     <motion.li variants={popIn}>
       <div className="surface flex w-full items-center gap-3 rounded-2xl p-3 text-left opacity-80">
         <div className="h-14 w-14 shrink-0 rounded-xl bg-white/5">
-          <PrizeVisual kind={past.kind} hue={past.hue} imageUrl={past.imageUrl} rounded="rounded-xl" className="h-full w-full" />
+          <PrizeVisual kind={past.kind} hue={past.hue} imageUrl={past.imageUrl} imageStyle={past.imageStyle} rounded="rounded-xl" className="h-full w-full" />
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">

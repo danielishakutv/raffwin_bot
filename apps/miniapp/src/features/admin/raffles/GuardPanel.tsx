@@ -20,6 +20,7 @@ import { digits, fmt, naira } from '../hooks'
 import { Button, Field, KeyValues, Notice, Segmented, Select, TextInput } from '../ui'
 import type { RaffleDraft } from './draft'
 import { both, useGuardCheck } from './guardCheck'
+import { Equiv } from '../Equiv'
 
 interface GuardPanelProps {
   draft: RaffleDraft
@@ -78,6 +79,7 @@ export function GuardPanel({ draft, set, params, problems }: GuardPanelProps) {
         </Field>
         <Field label="Delivery per physical prize (₦)" error={problems.deliveryNaira} hint={`Within Adamawa about ₦${fmt(params.defaultDeliveryNaira)}. Further away costs more.`}>
           <TextInput inputMode="numeric" value={draft.deliveryNaira} onChange={(e) => set('deliveryNaira', digits(e.target.value))} />
+          <Equiv naira={draft.deliveryNaira} />
         </Field>
       </div>
 

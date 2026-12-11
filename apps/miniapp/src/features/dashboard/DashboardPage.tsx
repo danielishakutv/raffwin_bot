@@ -170,7 +170,7 @@ export function DashboardPage() {
           </div>
           <div className="mt-2 flex items-center gap-3">
             <div className="h-16 w-16 shrink-0 rounded-2xl bg-white/5 p-1">
-              <PrizeVisual kind={stats.nextDraw.kind} hue={stats.nextDraw.hue} imageUrl={stats.nextDraw.imageUrl} rounded="rounded-xl" className="h-full w-full" />
+              <PrizeVisual kind={stats.nextDraw.kind} hue={stats.nextDraw.hue} imageUrl={stats.nextDraw.imageUrl} imageStyle={stats.nextDraw.imageStyle} rounded="rounded-xl" className="h-full w-full" />
             </div>
             <div className="min-w-0 flex-1">
               <h3 className="truncate text-[16px] font-bold">{stats.nextDraw.prizeName}</h3>
@@ -215,7 +215,7 @@ export function DashboardPage() {
                 className="tap surface flex items-center gap-3 rounded-2xl p-3 text-left active:scale-[0.98] transition-transform"
               >
                 <div className="h-12 w-12 shrink-0 rounded-xl bg-white/5">
-                  <PrizeVisual kind={r.kind} hue={r.hue} imageUrl={r.imageUrl} rounded="rounded-xl" className="h-full w-full" />
+                  <PrizeVisual kind={r.kind} hue={r.hue} imageUrl={r.imageUrl} imageStyle={r.imageStyle} rounded="rounded-xl" className="h-full w-full" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[14px] font-bold">{r.prizeName}</p>

@@ -1,7 +1,9 @@
 import { Clock, Trophy, Users } from 'lucide-react'
 import { Chip } from '@/components/ui/Chip'
+import { imageStyleOf } from '@raffwin/shared'
 import { cn } from '@/components/ui/cn'
 import { Countdown } from '@/components/ui/Countdown'
+import { CARD_PHOTO_HEIGHT } from '@/components/ui/photoStyle'
 import { PrizeVisual } from '@/components/ui/PrizeVisual'
 import { ProgressBar } from '@/components/ui/ProgressBar'
 import { RaffsCoin } from '@/components/ui/RaffsCoin'
@@ -64,12 +66,13 @@ export function RaffleCard({ raffle, onOpen, onEnter }: RaffleCardProps) {
             {raffle.category}
           </span>
         </div>
-        <div className={cn('relative mx-auto mt-2 h-40 [transform:translateZ(30px)]', raffle.imageUrl ? 'w-full max-w-[17rem]' : 'w-40')}>
+        <div className={cn('relative mx-auto mt-2 [transform:translateZ(30px)]', raffle.imageUrl ? cn('w-full max-w-[17rem]', CARD_PHOTO_HEIGHT[imageStyleOf(raffle.imageStyle).size]) : 'h-40 w-40')}>
           <div className={cn('h-full w-full', live && 'animate-bob will-change-transform')}>
             <PrizeVisual
               kind={raffle.kind}
               hue={raffle.hue}
               imageUrl={raffle.imageUrl}
+              imageStyle={raffle.imageStyle}
               rounded="rounded-2xl ring-1 ring-white/25 shadow-[0_18px_30px_-8px_rgba(0,0,0,0.5)]"
               className="h-full w-full drop-shadow-[0_18px_24px_rgba(0,0,0,0.35)]"
             />

@@ -19,9 +19,11 @@ import { GuardPanel, LockedPlan } from './GuardPanel'
 import { useGuardCheck } from './guardCheck'
 import { ImagePicker } from './ImagePicker'
 import { PrizeEditor } from './PrizeEditor'
+import { ImageAppearance } from './ImageAppearance'
 import { RafflePreview } from './RafflePreview'
 import { RewardList } from './Rewards'
 import { StatusBadge } from './StatusBadge'
+import { Equiv } from '../Equiv'
 
 interface RaffleEditorProps {
   raffle: AdminRaffle | null
@@ -162,12 +164,25 @@ export function RaffleEditor({ raffle, superAdmin, onClose, onSaved }: RaffleEdi
               </Field>
               <Field label="Market value (₦)" error={shown.marketPriceNaira} hint="What it sells for in shops; shown to players.">
                 <TextInput inputMode="numeric" value={draft.marketPriceNaira} placeholder="e.g. 185000" invalid={!!shown.marketPriceNaira} onChange={(e) => set('marketPriceNaira', digits(e.target.value))} />
+                <Equiv naira={draft.marketPriceNaira} />
               </Field>
             </div>
           </Step>
 
-          <Step n={2} title="Photo and colour" subtitle="Upload a photo or import one from a link. Without one, the card shows a drawn illustration.">
-            <ImagePicker value={draft.imageUrl} onChange={(v) => set('imageUrl', v)} kind={draft.kind} hue={draft.hue} />
+          <Step n={2} title="Photo and colour" subtitle="Upload a photo or import one from a link, then choose how it looks: whole or cropped, position, space and frame. Without one, the card shows a drawn illustration.">
+            <ImagePicker
+              value={draft.imageUrl}
+              onChange={(v) => set('imageUrl', v)}
+              style={draft.imageStyle}
+              onStyleChange={(v) => set('imageStyle', v)}
+              kind={draft.kind}
+              hue={draft.hue}
+            />
+            {draft.imageUrl && (
+              <div className="mt-4">
+                <ImageAppearance url={draft.imageUrl} kind={draft.kind} hue={draft.hue} value={draft.imageStyle} onChange={(v) => set('imageStyle', v)} />
+              </div>
+            )}
             <div className="mt-4 grid gap-3 border-t border-black/10 pt-4 sm:grid-cols-2">
               <Field label="Card colour">
                 <div className="flex flex-wrap gap-1.5">
@@ -201,6 +216,7 @@ export function RaffleEditor({ raffle, superAdmin, onClose, onSaved }: RaffleEdi
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Entry price (Raffs)" error={shown.entryPriceRaffs}>
                 <TextInput inputMode="numeric" value={draft.entryPriceRaffs} placeholder="e.g. 50" invalid={!!shown.entryPriceRaffs} onChange={(e) => set('entryPriceRaffs', digits(e.target.value))} />
+                <Equiv raffs={draft.entryPriceRaffs} />
               </Field>
               <Field label="Entries on sale" error={shown.entriesTarget} hint={isOpen && sold ? `At least ${fmt(sold)} (already sold).` : draft.mode === 'sell_out' ? 'The prizes are drawn as soon as they all sell.' : 'Entries close early when they sell out.'}>
                 <TextInput inputMode="numeric" value={draft.entriesTarget} placeholder="e.g. 500" invalid={!!shown.entriesTarget} onChange={(e) => set('entriesTarget', digits(e.target.value))} />

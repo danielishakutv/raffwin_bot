@@ -4,6 +4,7 @@
  */
 import { z } from 'zod'
 import { FALLBACKS, GUARD_MODES } from './guard'
+import { IMAGE_BACKDROPS, IMAGE_FITS, IMAGE_PADDING_MAX, IMAGE_SIZES, IMAGE_ZOOM_MAX } from './image-style'
 import { MAX_PRIZES, ordinal } from './prizes'
 
 export const RAFFLE_KINDS = ['phone', 'laptop', 'tv', 'earbuds', 'powerbank', 'voucher', 'console'] as const
@@ -24,6 +25,18 @@ export const MEDIA_FETCH_MAX_BYTES = 15_000_000
 
 export const mediaFetchBody = z.object({
   url: z.string().trim().max(1000).regex(/^https:\/\/[^\s"'<>]+$/i, 'Use a full address that starts with https://'),
+})
+
+/** How the photo is shown (see image-style.ts); null = the default */
+export const imageStyleSchema = z.object({
+  fit: z.enum(IMAGE_FITS),
+  zoom: z.number().min(1).max(IMAGE_ZOOM_MAX),
+  x: z.number().min(0).max(100),
+  y: z.number().min(0).max(100),
+  padding: z.number().min(0).max(IMAGE_PADDING_MAX),
+  backdrop: z.enum(IMAGE_BACKDROPS),
+  frame: z.boolean(),
+  size: z.enum(IMAGE_SIZES),
 })
 
 const prize = z.object({
@@ -47,6 +60,8 @@ export const raffleBody = z
      * Null shows the drawn illustration for the kind.
      */
     imageUrl: imageUrl.nullable().default(null),
+    /** Crop, position, spacing and look of the photo; null = the default (whole photo, never cut) */
+    imageStyle: imageStyleSchema.nullable().default(null),
     marketPriceNaira: z.number().int().min(0).max(1_000_000_000),
     entryPriceRaffs: z.number().int().min(1).max(1_000_000),
     entriesTarget: z.number().int().min(1).max(1_000_000),

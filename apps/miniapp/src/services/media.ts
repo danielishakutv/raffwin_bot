@@ -5,6 +5,7 @@
  * link are fetched through the API and go through the same shrinking.
  */
 import { MEDIA_MAX_BYTES } from '@raffwin/shared/admin-schemas'
+import { hasTransparency } from '@/components/ui/photoStyle'
 import { env } from './env'
 
 /** Turns a stored imageUrl into something an <img> can load. */
@@ -25,6 +26,8 @@ export interface ShrunkPhoto {
   height: number
   /** Size of what was chosen, before shrinking */
   originalBytes: number
+  /** The original has see-through areas (a cut-out product shot) */
+  transparent: boolean
 }
 
 /**
@@ -42,6 +45,13 @@ export async function shrinkPhoto(file: Blob): Promise<ShrunkPhoto> {
   const srcH = 'naturalHeight' in source ? source.naturalHeight : source.height
   if (!srcW || !srcH) throw new Error('That photo has no size we can read. Try a JPEG or PNG.')
   try {
+    let transparent = false
+    try {
+      transparent = file.type !== 'image/jpeg' && hasTransparency(source, srcW, srcH)
+    } catch (error) {
+      // Only changes the suggested look; the upload itself is unaffected
+      console.warn('[media] could not check the photo for transparency', error)
+    }
     let smallest: { blob: Blob; width: number; height: number } | null = null
     // Sizes to try, largest first; a small source is tried once at its own size
     const sides = [...new Set(SIDES.map((s) => Math.min(s, Math.max(srcW, srcH))))]
@@ -52,7 +62,7 @@ export async function shrinkPhoto(file: Blob): Promise<ShrunkPhoto> {
       for (const quality of QUALITIES) {
         const blob = await encode(source, width, height, quality)
         if (!smallest || blob.size < smallest.blob.size) smallest = { blob, width, height }
-        if (blob.size <= TARGET_BYTES) return { blob, width, height, originalBytes: file.size }
+        if (blob.size <= TARGET_BYTES) return { blob, width, height, originalBytes: file.size, transparent }
       }
     }
     throw new Error(

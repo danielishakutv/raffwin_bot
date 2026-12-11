@@ -2,6 +2,7 @@
 import type { FeatureKey } from './features'
 import type { Fallback, GuardParams, GuardResult, RaffleMode, RaffleOutcome, RafflePlan, RewardKind } from './guard'
 import type { GuardSettingsBody } from './admin-schemas'
+import type { ImageStyle } from './image-style'
 
 export type AdminRole = 'super_admin' | 'raffle_manager' | 'finance' | 'support' | 'viewer'
 
@@ -88,6 +89,7 @@ export interface AdminRaffle {
   kind: string
   hue: number
   imageUrl: string | null
+  imageStyle: ImageStyle | null
   marketPriceNaira: number
   entryPriceRaffs: number
   entriesTarget: number
@@ -367,6 +369,17 @@ export interface AdminAuditRow {
   after: unknown
 }
 
+/** This hour's price of a Raff and the base it moves from (GET /admin/v1/rate, any signed-in admin) */
+export interface AdminRate {
+  /** This hour's quote: what a Raff sells for right now */
+  nairaPerRaff: number
+  /** The base set in Settings > Rate and sales */
+  baseNairaPerRaff: number
+  /** This hour's move from the base, in % (negative = cheaper) */
+  movePct: number
+  expiresAt: string
+}
+
 export interface AdminOverview {
   users: { total: number; signedUp: number; signedUpToday: number; activeLast7Days: number }
   /** All time: Raffs spent on entries (net of refunds) and their Naira value at the current base rate */
@@ -379,7 +392,7 @@ export interface AdminOverview {
   ledgerConsistent: boolean
   pendingApprovals: number
   securityLast24h: Record<'low' | 'medium' | 'high' | 'critical', number>
-  rate: { nairaPerRaff: number; baseNairaPerRaff: number; movePct: number; expiresAt: string }
+  rate: AdminRate
   /** Players with a phone on file (verified through Telegram) and without */
   phones: { withPhone: number; withoutPhone: number }
   /** Bot reach: players who blocked the bot can get no messages */

@@ -11,6 +11,7 @@ import type { AdminGuard } from '@raffwin/shared/admin-types'
 import { adminCall } from '../adminSession'
 import { naira, useAction, useLoad } from '../hooks'
 import { Button, Card, Err, Field, KeyValues, Loading, TextInput } from '../ui'
+import { Equiv } from '../Equiv'
 
 type Form = Record<'margin' | 'delivery' | 'percent' | 'flat' | 'waived' | 'cap' | 'extra' | 'free' | 'share' | 'minReward', string>
 
@@ -74,6 +75,7 @@ export function MoneyGuard({ superAdmin, onDone }: { superAdmin: boolean; onDone
         {FIELDS.map(([k, label, hint]) => (
           <Field key={k} label={label} hint={hint}>
             <TextInput inputMode="decimal" value={form[k]} disabled={!superAdmin} onChange={(e) => setForm({ ...form, [k]: e.target.value.replace(/[^0-9.]/g, '') })} />
+            {label.endsWith('(₦)') && <Equiv naira={form[k]} />}
           </Field>
         ))}
       </div>

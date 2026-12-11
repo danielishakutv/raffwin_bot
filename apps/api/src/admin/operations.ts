@@ -10,6 +10,7 @@ import type {
   AdminAuditRow,
   AdminOverview,
   AdminRaffle,
+  AdminRate,
   AdminReward,
   AdminSecurityEvent,
   AdminSettings,
@@ -43,7 +44,7 @@ import { newDrawSeed } from '../services/draw'
 import { stopDrawReminders } from '../services/draw-reminders'
 import { currentQuote } from '../services/rates'
 import { guardParams, lockPlan, planProblem } from '../services/guard'
-import { getAllSettings, putSetting, type SalesSettings } from '../services/settings'
+import { getAllSettings, getSetting, putSetting, type SalesSettings } from '../services/settings'
 import { appendAudit } from './audit'
 import { recordSecurityEvent } from '../lib/security-events'
 import { userFeatures } from './features-admin'
@@ -84,6 +85,7 @@ async function toAdminRaffles(ctx: AppContext, rows: RaffleRow[]): Promise<Admin
     kind: r.kind,
     hue: r.hue,
     imageUrl: r.imageUrl,
+    imageStyle: r.imageStyle ?? null,
     marketPriceNaira: r.marketPriceNaira,
     entryPriceRaffs: r.entryPriceRaffs,
     entriesTarget: r.entriesTarget,
@@ -226,6 +228,22 @@ export async function setArchived(ctx: AppContext, adminId: string, id: string, 
   return getRaffle(ctx, id)
 }
 
+function rateOf(quote: Awaited<ReturnType<typeof currentQuote>>, baseSettingNaira: number): AdminRate {
+  return {
+    nairaPerRaff: quote.nairaPerRaffKobo / 100,
+    // Quotes from before the naira base have none; the setting is the base they will move from next
+    baseNairaPerRaff: (quote.baseNairaPerRaffKobo ?? baseSettingNaira * 100) / 100,
+    movePct: Math.round(quote.moveMicro / 100) / 100,
+    expiresAt: quote.expiresAt.toISOString(),
+  }
+}
+
+/** This hour's rate and the base, for naira and Raffs shown side by side on every admin form */
+export async function adminRate(ctx: AppContext): Promise<AdminRate> {
+  const quote = await currentQuote(ctx.db, ctx.now())
+  return rateOf(quote, (await getSetting(ctx.db, 'rate.base_naira_per_raff_kobo')) / 100)
+}
+
 export async function getRaffle(ctx: AppContext, id: string): Promise<AdminRaffle> {
   const [row] = await ctx.db.select().from(raffles).where(eq(raffles.id, id))
   if (!row) throw new HttpError('NOT_FOUND', 'No such raffle.')
@@ -280,6 +298,7 @@ export async function copyRaffle(ctx: AppContext, adminId: string | null, source
         kind: src.kind,
         hue: src.hue,
         imageUrl: src.imageUrl,
+        imageStyle: src.imageStyle,
         marketPriceNaira: src.marketPriceNaira,
         entryPriceRaffs: src.entryPriceRaffs,
         entriesTarget: src.entriesTarget,
@@ -806,13 +825,7 @@ export async function overview(ctx: AppContext): Promise<AdminOverview> {
     ledgerConsistent: (u?.outstanding ?? 0) === (ledgerSum?.n ?? 0),
     pendingApprovals: p?.n ?? 0,
     securityLast24h,
-    rate: {
-      nairaPerRaff: quote.nairaPerRaffKobo / 100,
-      // Quotes from before the naira base have none; the setting is the base they will move from next
-      baseNairaPerRaff: (quote.baseNairaPerRaffKobo ?? settingsNow.rate.nairaPerRaff * 100) / 100,
-      movePct: Math.round(quote.moveMicro / 100) / 100,
-      expiresAt: quote.expiresAt.toISOString(),
-    },
+    rate: rateOf(quote, settingsNow.rate.nairaPerRaff),
     phones: { withPhone: u?.withPhone ?? 0, withoutPhone: (u?.total ?? 0) - (u?.withPhone ?? 0) },
     bot: { reachable: u?.reachable ?? 0, blocked: u?.blocked ?? 0, sentLast24h: outbox.sentLast24h, pending: outbox.pending },
     rewardsPending: (await ctx.db.select({ n: sql<number>`count(*)::int` }).from(consolationRewards).where(eq(consolationRewards.status, 'pending')))[0]?.n ?? 0,

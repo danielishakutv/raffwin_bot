@@ -7,6 +7,7 @@ import { DataReset } from './DataReset'
 import { MoneyGuard } from './MoneyGuard'
 import { RateAndSales } from './RateAndSales'
 import { MyDevices, TeamRisk } from './TeamSecurity'
+import { Equiv } from '../Equiv'
 
 export function SettingsTab({ can, superAdmin }: { can: string[]; superAdmin: boolean }) {
   const { data: s, error, reload } = useLoad<AdminSettings>('/settings')
@@ -73,6 +74,7 @@ export function SettingsTab({ can, superAdmin }: { can: string[]; superAdmin: bo
                         disabled={!can.includes('settings.limits.write')}
                         onChange={(e) => setLimits({ ...limits, [k]: e.target.value.replace(/[^0-9]/g, '') })}
                       />
+                      {k === 'daily' && <Equiv raffs={limits[k]} />}
                     </Field>
                   ))}
                 </div>

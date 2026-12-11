@@ -226,7 +226,7 @@ function Show({ raffle, onDone }: { raffle: Raffle; onDone: () => void }) {
 
         <div className="mt-5 flex flex-col items-center text-center">
           <div className="animate-bob will-change-transform">
-            <PrizeVisual kind={raffle.kind} hue={raffle.hue} imageUrl={raffle.imageUrl} className="h-32 w-32 drop-shadow-[0_22px_30px_rgba(0,0,0,0.5)]" rounded="rounded-3xl ring-1 ring-white/20" />
+            <PrizeVisual kind={raffle.kind} hue={raffle.hue} imageUrl={raffle.imageUrl} imageStyle={raffle.imageStyle} className="h-32 w-32 drop-shadow-[0_22px_30px_rgba(0,0,0,0.5)]" rounded="rounded-3xl ring-1 ring-white/20" />
           </div>
           <h2 className="mt-4 font-display text-[24px] font-extrabold leading-tight">{raffle.prizeName}</h2>
           {raffle.outcome === 'consolation' && raffle.guard && (

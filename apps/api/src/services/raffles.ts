@@ -101,6 +101,7 @@ export async function toRaffles(db: Db, rows: RaffleRow[]): Promise<Raffle[]> {
       kind: r.kind,
       hue: r.hue,
       imageUrl: r.imageUrl,
+      imageStyle: r.imageStyle ?? null,
       marketPriceNaira: r.marketPriceNaira,
       entryPriceRaffs: r.entryPriceRaffs,
       deadline: r.deadline.toISOString(),
@@ -175,7 +176,7 @@ async function liveRaffles(db: Db, now: number): Promise<LiveRaffle[]> {
       deadline: raffles.deadline,
       drawnAt: raffles.drawnAt,
       // Everything an admin can edit that players see; entry sales leave it alone
-      version: sql<string>`md5(concat_ws('|', ${raffles.prizeName}, ${raffles.model}, ${raffles.category}, ${raffles.kind}, ${raffles.hue}, coalesce(${raffles.imageUrl}, ''), ${raffles.marketPriceNaira}, ${raffles.entryPriceRaffs}, ${raffles.description}, ${raffles.rules}::text, (select string_agg(p.position || ':' || p.prize_item || ':' || p.prize_type || ':' || p.raffs_value, ',' order by p.position) from raffle_prizes p where p.raffle_id = "raffles"."id")))`,
+      version: sql<string>`md5(concat_ws('|', ${raffles.prizeName}, ${raffles.model}, ${raffles.category}, ${raffles.kind}, ${raffles.hue}, coalesce(${raffles.imageUrl}, ''), coalesce(${raffles.imageStyle}::text, ''), ${raffles.marketPriceNaira}, ${raffles.entryPriceRaffs}, ${raffles.description}, ${raffles.rules}::text, (select string_agg(p.position || ':' || p.prize_item || ':' || p.prize_type || ':' || p.raffs_value, ',' order by p.position) from raffle_prizes p where p.raffle_id = "raffles"."id")))`,
     })
     .from(raffles)
     .where(and(shownToPlayers, or(inArray(raffles.status, ['open', 'drawing']), and(eq(raffles.status, 'drawn'), gt(raffles.drawnAt, cutoff)))))
@@ -239,7 +240,7 @@ export async function liveSnapshot(
  */
 export async function entriesForPlayer(db: Db, userId: string, limit = 200): Promise<Entry[]> {
   const rows = await db
-    .select({ e: entries, r: { prizeName: raffles.prizeName, kind: raffles.kind, hue: raffles.hue, imageUrl: raffles.imageUrl, status: raffles.status } })
+    .select({ e: entries, r: { prizeName: raffles.prizeName, kind: raffles.kind, hue: raffles.hue, imageUrl: raffles.imageUrl, imageStyle: raffles.imageStyle, status: raffles.status } })
     .from(entries)
     .innerJoin(raffles, eq(raffles.id, entries.raffleId))
     .where(and(eq(entries.userId, userId), shownToPlayers))
@@ -247,6 +248,6 @@ export async function entriesForPlayer(db: Db, userId: string, limit = 200): Pro
     .limit(limit)
   return rows.map(({ e, r }) => ({
     ...toEntry(e),
-    raffle: { prizeName: r.prizeName, kind: r.kind, hue: r.hue, imageUrl: r.imageUrl, refunded: r.status === 'cancelled' },
+    raffle: { prizeName: r.prizeName, kind: r.kind, hue: r.hue, imageUrl: r.imageUrl, imageStyle: r.imageStyle ?? null, refunded: r.status === 'cancelled' },
   }))
 }
