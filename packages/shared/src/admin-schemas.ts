@@ -439,3 +439,12 @@ export const deletePlayerBody = reasonBody.extend({
   /** The player's username (or Telegram id when they never chose one), typed again */
   confirm: z.string().trim().max(64),
 })
+
+/** Analytics: the period in days */
+export const analyticsQuery = z.object({
+  days: z.coerce
+    .number()
+    .int()
+    .refine((n): n is 7 | 30 | 90 => n === 7 || n === 30 || n === 90, 'Choose 7, 30 or 90 days')
+    .default(30),
+})

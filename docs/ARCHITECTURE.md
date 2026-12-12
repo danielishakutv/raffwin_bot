@@ -144,6 +144,14 @@ Admins can change their own password. Super admins add, reset and disable admins
   the draw proof. Places past the last ticket that may win go unawarded ("Not won", no prize
   cost in Finance); with nobody eligible the raffle is refunded (`no_eligible_winner`). The
   consolation draw follows the same rule. Players see "Who can win" before entering.
+- **Analytics** (owner, 12 Dec; `player_days`, `player_events`, admin tab, `analytics.read`).
+  A visit starts when a player is seen after 30 quiet minutes (`noteUse()` on sign-in and on
+  each authed request): +1 `player_days.visits` and an `open` event. The Mini App batches
+  screens, raffle views, Enter-sheet opens, WhatsApp taps and invite shares to
+  `POST /v1/events` (never `open`; 1,500 a player a day, the rest dropped). "Active" joins
+  visits, entries, top-ups and streak claims, so activity, retention and money go back to
+  launch; visits, screens and views only from the day this shipped. Lagos days throughout.
+  Both tables are cleared by the Players reset and when a player is deleted for good.
 
 ## 5. Prize delivery (KYC)
 

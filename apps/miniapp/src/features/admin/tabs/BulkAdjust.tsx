@@ -11,7 +11,7 @@ import { adminCall } from '../adminSession'
 import { askConfirm } from '../ask'
 import { digits, fmt, useAction } from '../hooks'
 import { Badge, Button, Card, Err, Field, Segmented, TextArea, TextInput } from '../ui'
-import { Equiv } from '../Equiv'
+import { Equiv, RaffsValue } from '../Equiv'
 
 type Direction = 'credit' | 'debit'
 
@@ -80,8 +80,8 @@ export function BulkAdjust({
             />
             <Field label="Raffs for each player" aside={each > 0 ? `${fmt(total)} Raffs in all` : undefined}>
               <TextInput inputMode="numeric" placeholder="e.g. 100" value={amount} onChange={(e) => setAmount(digits(e.target.value).slice(0, 7))} />
-              <Equiv raffs={amount} label="Each:" />
-              {each > 0 && total !== each && <Equiv raffs={total} label="In all:" />}
+              {total !== each && <Equiv raffs={amount} label="Each:" />}
+              <RaffsValue text={each > 0 ? String(direction === 'debit' ? -total : total) : ''} />
             </Field>
             <Field label="Why?" hint="Recorded in the audit log and shown to the approver. Players never see it.">
               <TextArea rows={3} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />

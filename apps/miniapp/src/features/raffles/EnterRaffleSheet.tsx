@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import { CheckCircle2, Wallet } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { track } from '@/services/track'
 import { useNavigate } from 'react-router-dom'
 import { errorMessage, isApiError } from '@/api/errors'
 import { AnimatedNumber } from '@/components/ui/AnimatedNumber'
@@ -64,6 +65,12 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
   useEffect(() => {
     setAttemptKey(crypto.randomUUID())
   }, [qty])
+
+  // One count each time the Enter sheet opens, for the admin Analytics tab
+  const raffleId = raffle?.id
+  useEffect(() => {
+    if (open && raffleId) track({ kind: 'enter_open', refId: raffleId })
+  }, [open, raffleId])
 
   const ruleStats = useRuleStats(raffle)
   if (!raffle) return null

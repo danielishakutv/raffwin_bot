@@ -6,6 +6,7 @@ import express, { Router, type Request } from 'express'
 import { z } from 'zod'
 import {
   adjustmentBody,
+  analyticsQuery,
   broadcastBody,
   bulkAdjustmentBody,
   decisionBody,
@@ -48,6 +49,7 @@ import { appendAudit, verifyChain } from './audit'
 import * as ops from './operations'
 import * as tags from './tags'
 import * as rules from './entry-rules'
+import { analytics } from './analytics'
 import { can, permissionsOf } from './permissions'
 import { adminOf, auditEveryRequest, exchangeTicket, idleMinutesFor, logout, requireAdmin, requirePermission, resumeSession, type AdminChannel } from './session'
 import { startWebLogin, verifyWebLogin } from './web-login'
@@ -177,6 +179,11 @@ export function adminRoutes(ctx: AppContext): Router {
   })
 
   /* Overview --------------------------------------------------------------- */
+
+  r.get('/analytics', authed, perm('analytics.read'), async (req, res) => {
+    const { days } = analyticsQuery.parse(req.query)
+    res.json(await analytics(ctx, days))
+  })
 
   r.get('/overview', authed, perm('overview.read'), async (_req, res) => {
     res.json(await ops.overview(ctx))

@@ -610,3 +610,120 @@ export interface AdminEntryRule {
   raffles: number
   archivedAt: string | null
 }
+
+/* Analytics (owner, 12 Dec) --------------------------------------------------- */
+
+export const ANALYTICS_PERIODS = [7, 30, 90] as const
+export type AnalyticsPeriod = (typeof ANALYTICS_PERIODS)[number]
+
+/** One Lagos day */
+export interface AnalyticsDay {
+  day: string
+  /** Players who visited, entered, topped up or claimed a streak that day */
+  active: number
+  newPlayers: number
+  visits: number
+  tickets: number
+  entrants: number
+  raffsSpent: number
+  /** Raffs bought (Paystack) or redeemed (vouchers) */
+  topUpRaffs: number
+  paystackNaira: number
+  payers: number
+}
+
+export interface AnalyticsRaffle {
+  id: string
+  prizeName: string
+  status: string
+  openedAt: string | null
+  hoursOpen: number | null
+  /** Players who opened its page (tracked since `tracking.since`) */
+  viewers: number
+  /** Players who opened its Enter sheet */
+  enterOpens: number
+  entrants: number
+  tickets: number
+  target: number
+  raffsRaised: number
+  /** Entrants who came back for more tickets */
+  repeatEntrants: number
+}
+
+export interface AnalyticsSegmentPlayer {
+  id: string
+  username: string | null
+  balance: number
+  spentRaffs: number
+  /** Last Lagos day they were active; null = never */
+  lastActive: string | null
+}
+
+export interface AnalyticsSegment {
+  key: 'new' | 'regulars' | 'at_risk' | 'dormant' | 'idle_balance' | 'never_entered' | 'top_spenders'
+  count: number
+  /** Up to 20, biggest spenders first */
+  players: AnalyticsSegmentPlayer[]
+}
+
+export interface AdminAnalytics {
+  period: { days: AnalyticsPeriod; from: string; to: string }
+  /** First in-app action recorded: screens, views, visits and the visits heatmap start here */
+  tracking: { since: string | null }
+  pulse: {
+    players: number
+    activeToday: number
+    active7: number
+    active30: number
+    /** Average daily active players over the last 7 days, as a share of active30 (DAU/MAU) */
+    stickinessPct: number
+    newInPeriod: number
+    payersInPeriod: number
+    firstTimePayersInPeriod: number
+  }
+  daily: AnalyticsDay[]
+  /** Players who first opened the app in the period, step by step */
+  funnel: { key: string; label: string; players: number }[]
+  /** Weekly sign-up cohorts: share active in each later week (null = that week has not ended) */
+  retention: { week: string; size: number; weeks: (number | null)[] }[]
+  /** [weekday 0 = Monday][hour 0..23], Lagos time, over the period */
+  hours: { entries: number[][]; visits: number[][] }
+  raffles: AnalyticsRaffle[]
+  money: {
+    topUpRaffs: number
+    paystackNaira: number
+    paystackCount: number
+    voucherRaffs: number
+    voucherCount: number
+    avgTopUpRaffs: number
+    spentRaffs: number
+    /** Raffs given free in the period: bonuses, streaks, come-back offers, referral earnings */
+    freeRaffs: number
+    /** All players' balances now */
+    heldRaffs: number
+    /** Held by players not active for 14 days or more */
+    idleHeldRaffs: number
+    idleHolders: number
+  }
+  engagement: {
+    remindersSent: number
+    /** Came back within 24 hours of a reminder */
+    remindersReturned: number
+    comebackOffered: number
+    comebackClaimed: number
+    streakClaims: number
+    streakPlayers: number
+    whatsappClicks: number
+    whatsappPlayers: number
+    invitesShared: number
+    referralJoins: number
+    referralPayers: number
+    /** Now: players who blocked the bot, and who turned reminders off */
+    botBlocked: number
+    remindersOff: number
+  }
+  screens: { screen: string; views: number; players: number }[]
+  segments: AnalyticsSegment[]
+  devices: { platform: string; players: number }[]
+  languages: { code: string; players: number }[]
+}

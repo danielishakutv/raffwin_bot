@@ -48,6 +48,8 @@ export const PERMISSIONS = [
   'tags.manage',
   /** Publish or draw a raffle below its cost; the loss is marketing cost (super admin only) */
   'raffles.promo',
+  /** Analytics: how players behave, money flows and named player segments (super admin, finance, raffle manager) */
+  'analytics.read',
 ] as const
 
 export type Permission = (typeof PERMISSIONS)[number]
@@ -68,8 +70,8 @@ const READ: Permission[] = [
 const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<Permission>> = {
   viewer: new Set(READ),
   support: new Set([...READ, 'users.suspend', 'users.tag']),
-  raffle_manager: new Set([...READ, 'raffles.write', 'raffles.cancel.request', 'users.tag']),
-  finance: new Set([...READ, 'settings.rate.request', 'users.adjust.request', 'approvals.decide', 'finance.read', 'finance.write', 'vouchers.write']),
+  raffle_manager: new Set([...READ, 'raffles.write', 'raffles.cancel.request', 'users.tag', 'analytics.read']),
+  finance: new Set([...READ, 'settings.rate.request', 'users.adjust.request', 'approvals.decide', 'finance.read', 'finance.write', 'vouchers.write', 'analytics.read']),
   super_admin: new Set(PERMISSIONS),
 }
 

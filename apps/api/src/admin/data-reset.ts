@@ -258,6 +258,8 @@ export async function resetData(ctx: AppContext, adminId: string, input: ResetIn
 
     // Players last: everything above pointed at them
     if (P) {
+      deleted.player_events = await rows(tx, sql`delete from player_events`)
+      deleted.player_days = await rows(tx, sql`delete from player_days`)
       deleted.sessions = await rows(tx, sql`delete from sessions`)
       deleted.addresses = await rows(tx, sql`delete from addresses`)
       deleted.delivery_points = await rows(tx, sql`delete from delivery_points`)
@@ -365,6 +367,8 @@ export async function deletePlayer(ctx: AppContext, adminId: string, userId: str
     updated.tickets = 0
     for (const raffleId of open) updated.tickets += await renumber(tx, raffleId)
     deleted.ledger = await rows(tx, sql`delete from ledger where user_id = ${userId}`)
+    deleted.player_events = await rows(tx, sql`delete from player_events where user_id = ${userId}`)
+    deleted.player_days = await rows(tx, sql`delete from player_days where user_id = ${userId}`)
     deleted.sessions = await rows(tx, sql`delete from sessions where user_id = ${userId}`)
     deleted.addresses = await rows(tx, sql`delete from addresses where user_id = ${userId}`)
     deleted.delivery_points = await rows(tx, sql`delete from delivery_points where user_id = ${userId}`)

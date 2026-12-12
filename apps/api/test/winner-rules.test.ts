@@ -92,7 +92,10 @@ describe('winner rules', () => {
     expect(prizes.map((p) => p.winnerTicket)).toEqual([...expected.tickets, null])
     expect(prizes.map((p) => p.winnerUserId)).toEqual([...expected.tickets.map((t) => players[t - 1]!.userId), null])
     const [row] = await db.select().from(raffles).where(eq(raffles.id, r.id))
-    expect(row?.outcome).toMatchObject({ type: 'prizes', passed: expected.passed })
+    // The outcome is stored only when there is something to record: here, tickets passed over.
+    // When the seed happens to reach tickets 2 and 5 first, nobody is passed over.
+    if (expected.passed.length) expect(row?.outcome).toMatchObject({ type: 'prizes', passed: expected.passed })
+    else expect(row?.outcome ?? null).toBeNull()
 
     // Players can follow it: winners, the unawarded place, and the passed-over tickets
     const after = (await players[0]!.get(`/v1/raffles/${r.id}`)).body as Raffle

@@ -7,6 +7,7 @@ import { pageVariants } from '@/components/motion'
 import { LiveDrawShow } from '@/features/raffles/LiveDrawShow'
 import { WelcomeBack } from '@/features/welcome/WelcomeBack'
 import { useAppStore } from '@/store/useAppStore'
+import { trackScreen } from '@/services/track'
 
 const TAB_ROOTS = ['/home', '/raffles', '/wallet', '/profile']
 
@@ -21,6 +22,7 @@ export function AppShell() {
   // Hash navigation keeps the scroll position; every screen should start at the top.
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
+    trackScreen(pathname)
   }, [pathname])
 
   return (

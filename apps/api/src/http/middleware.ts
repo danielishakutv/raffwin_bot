@@ -7,6 +7,7 @@ import { sessions, users, type UserRow } from '../db/schema'
 import { hashIp } from '../lib/crypto'
 import { HttpError } from '../lib/http-error'
 import { recordSecurityEvent } from '../lib/security-events'
+import { noteUse } from '../services/analytics'
 import { ACTIVITY_REFRESH_MS, touchActivity } from '../services/engagement'
 
 declare global {
@@ -89,6 +90,8 @@ async function noteActivity(ctx: AppContext, user: UserRow): Promise<void> {
   } catch (error) {
     ctx.log.error({ err: error, userId: user.id }, 'could not record activity; reminders may come early')
   }
+  // Analytics: a 5-minute stretch of use, or a new visit after 30 quiet minutes (logs its own failures)
+  await noteUse(ctx, user.id, user.lastSeenAt)
 }
 
 function pickMeta(meta: RequestMeta) {

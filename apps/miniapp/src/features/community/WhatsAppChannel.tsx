@@ -20,12 +20,15 @@ import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
 import { openExternal } from '@/services/telegram'
 import { useAppStore } from '@/store/useAppStore'
+import { track } from '@/services/track'
 
 /** Closed (or followed) during this launch of the app; a fresh launch shows the card again */
 let closedThisLaunch = false
 
-function openChannel() {
+/** `source` says which button, for the admin Analytics tab */
+function openChannel(source: 'banner' | 'header' | 'profile' | 'no_draws') {
   haptics.select()
+  track({ kind: 'whatsapp_click', source })
   openExternal(WHATSAPP_CHANNEL_URL)
 }
 
@@ -52,14 +55,14 @@ function Perks({ compact = false }: { compact?: boolean }) {
   )
 }
 
-function JoinButton({ block = true, onJoined }: { block?: boolean; onJoined?: () => void }) {
+function JoinButton({ source, block = true, onJoined }: { source: 'header' | 'profile'; block?: boolean; onJoined?: () => void }) {
   return (
     <BouncyButton
       variant="mint"
       block={block}
       icon={<WhatsAppMark size={18} />}
       onClick={() => {
-        openChannel()
+        openChannel(source)
         onJoined?.()
       }}
     >
@@ -80,7 +83,7 @@ export function CommunitySheet({ open, onClose }: { open: boolean; onClose: () =
           <p className="text-[14px] leading-5 text-mist">Our WhatsApp channel is where we post guides and everything you should not miss.</p>
         </div>
         <Perks />
-        <JoinButton onJoined={onClose} />
+        <JoinButton source="header" onJoined={onClose} />
         <p className="text-center text-[12px] text-haze">Free to follow. Other followers cannot see your phone number.</p>
       </div>
     </Sheet>
@@ -120,7 +123,7 @@ export function ChannelNudge({ className }: { className?: string }) {
       type="button"
       onClick={() => {
         sound.play('click')
-        openChannel()
+        openChannel('no_draws')
       }}
       className={cn('tap inline-flex items-center gap-1.5 text-[13px] font-bold', WHATSAPP_GREEN, className)}
     >
@@ -168,7 +171,7 @@ export function ChannelBanner() {
             size="sm"
             className="shrink-0"
             onClick={() => {
-              openChannel()
+              openChannel('banner')
               close()
             }}
           >
@@ -207,7 +210,7 @@ export function ChannelCard({ className }: { className?: string }) {
         </div>
       </div>
       <Perks compact />
-      <JoinButton />
+      <JoinButton source="profile" />
     </motion.section>
   )
 }

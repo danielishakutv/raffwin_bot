@@ -18,6 +18,7 @@ import { formatDate, formatDateTime, formatInt } from '@/services/format'
 import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
 import { openExternal } from '@/services/telegram'
+import { track } from '@/services/track'
 
 type Tab = 'people' | 'earnings'
 
@@ -85,6 +86,7 @@ export function ReferralsPage() {
     if (!summary) return
     sound.play('click')
     const text = 'Join me on Raffle Win: enter raffles for phones, laptops and more, right inside Telegram.'
+    track({ kind: 'invite_share', source: 'referrals' })
     openExternal(`https://t.me/share/url?url=${encodeURIComponent(summary.link)}&text=${encodeURIComponent(text)}`)
   }
 

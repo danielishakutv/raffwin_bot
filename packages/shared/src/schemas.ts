@@ -7,6 +7,7 @@
  */
 import { z } from 'zod'
 import { USERNAME_RE, validateEmail, validateFullName, validateUsername } from './validation'
+import { CLIENT_EVENT_KINDS } from './analytics'
 
 /** Wraps a form validator (message or null) as a zod refinement. */
 function rule(validate: (value: string) => string | null) {
@@ -108,3 +109,20 @@ export type KycBody = z.infer<typeof kycBody>
 export type TransferBody = z.infer<typeof transferBody>
 export type EnterRaffleBody = z.infer<typeof enterRaffleBody>
 export type ProfilePatchBody = z.infer<typeof profilePatchBody>
+
+/** Analytics: a batch of in-app actions (the server times them) */
+export const eventsBody = z.object({
+  events: z
+    .array(
+      z.object({
+        kind: z.enum(CLIENT_EVENT_KINDS),
+        refId: z.string().uuid().optional(),
+        source: z
+          .string()
+          .max(40)
+          .regex(/^[a-z0-9_:-]+$/)
+          .optional(),
+      }),
+    )
+    .max(25),
+})

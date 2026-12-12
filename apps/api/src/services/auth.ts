@@ -13,6 +13,7 @@ import { newReferralCode, newRefreshToken, sha256Hex } from '../lib/crypto'
 import { HttpError } from '../lib/http-error'
 import { recordSecurityEvent } from '../lib/security-events'
 import { readInitDataUser, verifyTelegramData, type InitDataUser } from '../lib/telegram-auth'
+import { noteUse } from './analytics'
 import { activityFields } from './engagement'
 import { tellReferrerJoined } from './referral-notices'
 import { giveDefaultTags } from './tags'
@@ -63,6 +64,8 @@ export async function loginWithInitData(ctx: AppContext, initData: string, meta:
   await checkReplay(ctx, initData, tgUser.id, verified.authDate, meta)
 
   const start = parseStartParam(verified.fields.get('start_param'))
+  // When they were last here, before this open moves it (analytics: a new visit or the same one)
+  const [before] = await ctx.db.select({ lastSeenAt: users.lastSeenAt }).from(users).where(eq(users.telegramId, tgUser.id))
   const user = await upsertTelegramUser(ctx, tgUser, start?.kind === 'referral' ? start.code : null, meta)
 
   if (user.status !== 'active') {
@@ -80,6 +83,7 @@ export async function loginWithInitData(ctx: AppContext, initData: string, meta:
     throw new HttpError('ACCOUNT_SUSPENDED', 'This account is suspended. Send /paysupport to the bot for help.')
   }
 
+  await noteUse(ctx, user.id, before?.lastSeenAt ?? null)
   return createSession(ctx, user.id, crypto.randomUUID(), meta)
 }
 

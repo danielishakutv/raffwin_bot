@@ -183,6 +183,13 @@
       "when": 1797023344026,
       "tag": "0025_m20_winner_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797030613060,
+      "tag": "0026_m21_analytics",
+      "breakpoints": true
     }
   ]
 }

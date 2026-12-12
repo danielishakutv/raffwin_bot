@@ -1,5 +1,6 @@
 import { Check, CircleDashed, Clock, Fingerprint, ListChecks, ShieldCheck, Ticket, Trophy, Users } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { track } from '@/services/track'
 import { conditionText, type EntryRule, type PlayerStats, CONSOLATION_METHOD, DRAW_METHOD, drawRuleText, FALLBACK_LABEL, imagesOf, imageStyleOf, minEntriesToDraw } from '@raffwin/shared'
 import { BouncyButton } from '@/components/ui/BouncyButton'
 import { Chip } from '@/components/ui/Chip'
@@ -114,6 +115,12 @@ export function RaffleDetailSheet({ raffle, onClose, enterImmediately = false, o
   const entryRules = raffle?.audience?.rules ?? []
   const winRules = raffle?.audience?.winRules ?? []
   const showEnter = open && eligible.ok && (entering || (enterImmediately && live))
+
+  // One view each time a raffle's page opens, for the admin Analytics tab
+  const viewedId = raffle?.id
+  useEffect(() => {
+    if (viewedId) track({ kind: 'raffle_view', refId: viewedId })
+  }, [viewedId])
 
   const closeEnter = () => {
     setEntering(false)

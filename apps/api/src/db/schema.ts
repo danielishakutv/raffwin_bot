@@ -7,10 +7,11 @@
  * may need a feature newer than 14.
  */
 import { sql } from 'drizzle-orm'
-import type { Audience, EntryCondition, ImageStyle, RaffleImage, RaffleOutcome, RafflePlan, SystemTag, TagColor } from '@raffwin/shared'
+import type { Audience, EntryCondition, PlayerEventKind, ImageStyle, RaffleImage, RaffleOutcome, RafflePlan, SystemTag, TagColor } from '@raffwin/shared'
 import {
   type AnyPgColumn,
   bigint,
+  bigserial,
   customType,
   boolean,
   date,
@@ -18,6 +19,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -1203,3 +1205,46 @@ export type AdminUserRow = typeof adminUsers.$inferSelect
 export type AdminDeviceRow = typeof adminDevices.$inferSelect
 export type PlayerTagRow = typeof playerTags.$inferSelect
 export type EntryRuleRow = typeof entryRules.$inferSelect
+
+/**
+ * Analytics (owner, 12 Dec): one row per player per Lagos day they used the app.
+ * visits = separate visits that day (a gap of 30 minutes or more starts a new one);
+ * pings = 5-minute stretches of use (the activity touch in http/middleware.ts);
+ * events = in-app actions sent that day (capped, so a client cannot flood player_events).
+ */
+export const playerDays = pgTable(
+  'player_days',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    day: date('day', { mode: 'string' }).notNull(),
+    visits: integer('visits').notNull().default(1),
+    pings: integer('pings').notNull().default(1),
+    events: integer('events').notNull().default(0),
+    firstAt: timestamp('first_at', { withTimezone: true }).notNull().defaultNow(),
+    lastAt: timestamp('last_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.day] }), index('player_days_day_idx').on(t.day)],
+)
+
+/**
+ * Analytics: what players do in the app. 'open' is written by the server when a visit
+ * starts; the rest come from the app (POST /v1/events). Times are the server's.
+ */
+export const playerEvents = pgTable(
+  'player_events',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    kind: text('kind').$type<PlayerEventKind>().notNull(),
+    /** A raffle, for raffle_view and enter_open */
+    refId: uuid('ref_id'),
+    /** Where it happened: the screen, or which button */
+    source: text('source'),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('player_events_at_idx').on(t.at), index('player_events_kind_ref_idx').on(t.kind, t.refId), index('player_events_user_idx').on(t.userId)],
+)

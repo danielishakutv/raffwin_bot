@@ -9,7 +9,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { BarChart3, ClipboardCheck, Cog, Gift, Lock, Megaphone, Monitor, ScrollText, ShieldAlert, ShieldCheck, TicketCheck, ToggleRight, UserCog, Users, Wallet } from 'lucide-react'
+import { BarChart3, ClipboardCheck, LineChart, Cog, Gift, Lock, Megaphone, Monitor, ScrollText, ShieldAlert, ShieldCheck, TicketCheck, ToggleRight, UserCog, Users, Wallet } from 'lucide-react'
 import { cn } from '@/components/ui/cn'
 import { env } from '@/services/env'
 import { isInsideTelegram } from '@/services/telegram'
@@ -18,6 +18,7 @@ import { adminCall, hasTrustedDevice, signInWithDevice, useAdminSession } from '
 import { desktopAdminUrl } from './browserMode'
 import { RafflesTab } from './raffles/RafflesTab'
 import { AdminsTab } from './tabs/AdminsTab'
+import { AnalyticsTab } from './tabs/AnalyticsTab'
 import { ApprovalsTab } from './tabs/ApprovalsTab'
 import { FeaturesTab } from './tabs/FeaturesTab'
 import { FinanceTab } from './tabs/FinanceTab'
@@ -30,9 +31,10 @@ import { VouchersTab } from './tabs/VouchersTab'
 import { AskDialog, Button, Err } from './ui'
 import { WebSignIn } from './WebSignIn'
 
-type Tab = 'overview' | 'raffles' | 'finance' | 'vouchers' | 'approvals' | 'players' | 'messages' | 'features' | 'settings' | 'security' | 'audit' | 'admins'
+type Tab = 'overview' | 'analytics' | 'raffles' | 'finance' | 'vouchers' | 'approvals' | 'players' | 'messages' | 'features' | 'settings' | 'security' | 'audit' | 'admins'
 const TABS: { id: Tab; label: string; icon: ReactNode; perm?: string }[] = [
   { id: 'overview', label: 'Overview', icon: <BarChart3 size={16} /> },
+  { id: 'analytics', label: 'Analytics', icon: <LineChart size={16} />, perm: 'analytics.read' },
   { id: 'raffles', label: 'Raffles', icon: <Gift size={16} /> },
   { id: 'finance', label: 'Finance', icon: <Wallet size={16} />, perm: 'finance.read' },
   { id: 'vouchers', label: 'Vouchers', icon: <TicketCheck size={16} />, perm: 'vouchers.read' },
@@ -256,6 +258,7 @@ export function AdminScreen() {
 
         <main key={active} className="admin-in min-w-0 flex-1 py-4 pb-20 text-[14px] lg:py-6">
           {active === 'overview' && <OverviewTab />}
+          {active === 'analytics' && <AnalyticsTab />}
           {active === 'raffles' && <RafflesTab can={me.permissions} superAdmin={superAdmin} onScrollTop={scrollTop} />}
           {active === 'finance' && <FinanceTab can={me.permissions} />}
           {active === 'vouchers' && <VouchersTab can={me.permissions} superAdmin={superAdmin} />}

@@ -12,6 +12,7 @@ import { TagsManager } from '../tags/TagsManager'
 import { useTags } from '../tags/useTags'
 import { BulkAdjust } from './BulkAdjust'
 import { MakeAdmin, PlayerBotMessages, PlayerDelivery, PlayerEngagement, PlayerFeatures } from './PlayerCards'
+import { PlayerPickDialog } from '../PlayerPick'
 
 type Filter = '' | 'no_phone' | 'blocked' | 'inactive'
 const FILTERS: { value: Filter; label: string }[] = [
@@ -254,14 +255,17 @@ function PlayerDetail({ id, can, superAdmin, onBack }: { id: string; can: string
     const reason = await askText(`Why ${to}?`, { confirm: to === 'suspend' ? 'Suspend' : 'Reinstate', danger: to === 'suspend' })
     if (reason) void action.run(() => adminCall('POST', `/users/${id}/${to}`, { reason })).then(reload)
   }
-  const assignReferrer = async () => {
-    const referrer = await askText('Referred by which player? Their username (e.g. @ada_obi) or Telegram id.')
-    if (!referrer) return
-    const reason = await askText('Why? (recorded in the audit log)')
+  const [pickingReferrer, setPickingReferrer] = useState(false)
+  const assignReferrer = () => setPickingReferrer(true)
+  const referrerPicked = async (p: AdminUserSummary) => {
+    setPickingReferrer(false)
+    const who = p.username ? `@${p.username}` : `the player with Telegram id ${p.telegramId}`
+    const reason = await askText(`Set ${who} as the referrer. Why? (recorded in the audit log)`)
     if (!reason) return
-    const updated = await action.run(() => adminCall<AdminUserDetail>('POST', `/users/${id}/referrer`, { referrer, reason }))
+    // By Telegram id: unique, and works for players without a username
+    const updated = await action.run(() => adminCall<AdminUserDetail>('POST', `/users/${id}/referrer`, { referrer: String(p.telegramId), reason }))
     if (updated) {
-      setDone(`Now referred by @${updated.user.referredByUsername}. They earn 10% on this player's entries from now on.`)
+      setDone(`Now referred by ${updated.user.referredByUsername ? `@${updated.user.referredByUsername}` : who}. They earn 10% on this player's entries from now on.`)
       reload()
     }
   }
@@ -285,6 +289,15 @@ function PlayerDetail({ id, can, superAdmin, onBack }: { id: string; can: string
         </Button>
       </div>
       <Err message={error ?? action.error} />
+      {pickingReferrer && (
+        <PlayerPickDialog
+          title="Referred by which player?"
+          note="Registered players only. They earn 10% on this player's entries from now on; it cannot be changed later."
+          excludeId={id}
+          onPick={(p) => void referrerPicked(p)}
+          onCancel={() => setPickingReferrer(false)}
+        />
+      )}
       {done && (
         <Notice tone="success" onClose={() => setDone(null)}>
           {done}

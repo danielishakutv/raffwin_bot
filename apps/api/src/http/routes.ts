@@ -8,6 +8,7 @@ import {
   contactPrefsBody,
   cursorQuery,
   enterRaffleBody,
+  eventsBody,
   profilePatchBody,
   kycBody,
   phoneBody,
@@ -24,6 +25,7 @@ import type { Request } from 'express'
 import type { AppContext } from '../context'
 import { HttpError } from '../lib/http-error'
 import * as account from '../services/account'
+import { recordEvents } from '../services/analytics'
 import * as auth from '../services/auth'
 import * as entryService from '../services/entries'
 import { readMedia } from '../services/media'
@@ -179,6 +181,14 @@ export function v1Routes(ctx: AppContext): Router {
 
   router.post('/transfers', authed, async (req, res) => {
     res.status(201).json(await transfers.sendRaffs(ctx, me(req), transferBody.parse(req.body)))
+  })
+
+  /* Analytics ----------------------------------------------------------- */
+
+  // What players do in the app, for the admin Analytics tab (services/analytics.ts)
+  router.post('/events', authed, async (req, res) => {
+    const { events } = eventsBody.parse(req.body)
+    res.json(await recordEvents(ctx, me(req).id, events))
   })
 
   /* Vouchers ------------------------------------------------------------ */
