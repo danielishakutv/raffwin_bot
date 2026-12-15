@@ -65,6 +65,7 @@ import * as guard from './guard'
 import { fetchRemoteImage, storeUpload } from '../services/media'
 import { forgetRaffles } from '../lib/shared-cache'
 import type { Period } from './finance'
+import { checkPasswordReset, completePasswordReset } from './password-reset'
 
 const uuid = z.string().uuid()
 
@@ -128,6 +129,13 @@ export function adminRoutes(ctx: AppContext): Router {
   r.post('/auth/device/browser', async (req, res) => {
     const { admin, token, expiresAt } = await deviceSignInBrowser(ctx, req)
     res.json({ token, expiresAt, idleMinutes: idleMinutesFor(ctx, admin), admin: toMe(admin, 'browser', true) })
+  })
+  // Forgotten password: the one-time link the bot sent to the admin's bound Telegram + initData from that account
+  r.post('/auth/reset/check', async (req, res) => {
+    res.json(await checkPasswordReset(ctx, req))
+  })
+  r.post('/auth/reset', async (req, res) => {
+    res.json(await completePasswordReset(ctx, req))
   })
   // Browser (desktop) sign-in: the same secrets, then a code the bot sends to the admin's bound Telegram
   r.post('/auth/web/start', async (req, res) => {

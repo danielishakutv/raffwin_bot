@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto'
+import pg from 'pg'
 import { pino } from 'pino'
 import supertest from 'supertest'
 import { afterAll, inject } from 'vitest'
@@ -5,6 +7,7 @@ import { createApp } from '../src/app'
 import { loadConfig, type Config } from '../src/config'
 import type { AppContext } from '../src/context'
 import { createDb } from '../src/db/client'
+import { runMigrations } from '../src/db/migrate'
 import { AccessTokens } from '../src/lib/access-token'
 import { signTelegramData } from '../src/lib/telegram-auth'
 
@@ -24,8 +27,25 @@ export class Clock {
   }
 }
 
-export function testApp(overrides: Partial<Record<keyof Config, string>> = {}) {
-  const handle = createDb(inject('testDatabaseUrl'), { searchPath: inject('testSchema'), max: 4 })
+/**
+ * A schema of its own, created and migrated now, for a file whose data must not
+ * reach the others (e.g. the one master password row). Never dropped, like the run's.
+ */
+export async function isolatedSchema(label: string): Promise<string> {
+  const schema = `t_${label}_${Date.now()}_${randomBytes(3).toString('hex')}`
+  const client = new pg.Client({ connectionString: inject('testDatabaseUrl') })
+  await client.connect()
+  try {
+    await client.query(`create schema "${schema}"`)
+  } finally {
+    await client.end()
+  }
+  await runMigrations(inject('testDatabaseUrl'), schema)
+  return schema
+}
+
+export function testApp(overrides: Partial<Record<keyof Config, string>> = {}, opts: { schema?: string } = {}) {
+  const handle = createDb(inject('testDatabaseUrl'), { searchPath: opts.schema ?? inject('testSchema'), max: 4 })
   afterAll(() => handle.close())
   const config = loadConfig({
     NODE_ENV: 'test',

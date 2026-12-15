@@ -727,3 +727,16 @@ export interface AdminAnalytics {
   devices: { platform: string; players: number }[]
   languages: { code: string; players: number }[]
 }
+
+/** A password reset link opened in the Mini App: who it is for (POST /admin/v1/auth/reset/check) */
+export interface AdminResetInfo {
+  name: string
+  /** The admin username for sign-in; shown because it is sometimes forgotten too */
+  username: string | null
+  role: AdminRole
+  /** Super admins may also set a new master password */
+  canResetMaster: boolean
+  /** LIVE or TEST: their passwords differ */
+  live: boolean
+  expiresInMinutes: number
+}

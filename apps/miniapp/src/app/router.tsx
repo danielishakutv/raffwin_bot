@@ -16,6 +16,7 @@ import { ReferralsPage } from '@/features/referrals/ReferralsPage'
 
 // Only admins open it, so players never download the admin code
 const AdminScreen = lazy(() => import('@/features/admin/AdminScreen').then((m) => ({ default: m.AdminScreen })))
+const AdminReset = lazy(() => import('@/features/admin/AdminReset').then((m) => ({ default: m.AdminReset })))
 const adminLoading = <div className="fixed inset-0 z-40 bg-neutral-50" aria-label="Loading the admin" />
 
 /**
@@ -44,6 +45,15 @@ export function AppRoutes() {
         element={
           <Suspense fallback={adminLoading}>
             <AdminScreen />
+          </Suspense>
+        }
+      />
+      {/* Forgotten admin password: opened from the bot's one-time "Reset password" button */}
+      <Route
+        path="/admin-reset"
+        element={
+          <Suspense fallback={adminLoading}>
+            <AdminReset />
           </Suspense>
         }
       />

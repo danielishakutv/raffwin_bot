@@ -448,3 +448,13 @@ export const analyticsQuery = z.object({
     .refine((n): n is 7 | 30 | 90 => n === 7 || n === 30 || n === 90, 'Choose 7, 30 or 90 days')
     .default(30),
 })
+
+/* Password reset through Telegram ---------------------------------------- */
+
+const resetLink = { token: z.string().min(30).max(100), initData: z.string().min(1).max(8192) }
+export const resetCheckBody = z.object(resetLink)
+// Trimmed like every sign-in trims, so the password set here is the one that works there
+const newSecret = z.string().trim().min(12, 'Use at least 12 characters').max(200)
+export const resetCompleteBody = z
+  .object({ ...resetLink, password: newSecret.optional(), master: newSecret.optional() })
+  .refine((b) => b.password !== undefined || b.master !== undefined, { message: 'Set a new password, a new master password, or both', path: ['password'] })

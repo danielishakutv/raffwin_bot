@@ -17,7 +17,7 @@
  * the API refusing it does.
  */
 import { create } from 'zustand'
-import type { AdminLoginResponse, AdminMe, AdminWebLoginChallenge } from '@raffwin/shared/admin-types'
+import type { AdminLoginResponse, AdminMe, AdminResetInfo, AdminWebLoginChallenge } from '@raffwin/shared/admin-types'
 import { isApiErrorCode, type ApiErrorBody } from '@raffwin/shared'
 import { ApiError, errorMessage } from '@/api/errors'
 import { env } from '@/services/env'
@@ -389,6 +389,44 @@ async function parse<T>(res: Response): Promise<T> {
   const err = (body as Partial<ApiErrorBody> | null)?.error
   if (err && isApiErrorCode(err.code)) throw new ApiError(err.code, err.message, { fields: err.fields, requestId: err.requestId })
   throw new ApiError('SERVER_ERROR', `The admin API had a problem (HTTP ${res.status}).`)
+}
+
+/* Forgotten password: the bot's "Reset password" button (?admin_reset=...) */
+
+let pendingReset: string | null = null
+
+/** Takes ?admin_reset= off the address at once and keeps it in memory for the reset page; true if there was one. */
+export function takeResetFromUrl(): boolean {
+  const url = new URL(window.location.href)
+  const token = url.searchParams.get('admin_reset')
+  if (!token) return false
+  url.searchParams.delete('admin_reset')
+  window.history.replaceState(null, '', url.toString())
+  pendingReset = token
+  return true
+}
+
+export const hasPendingReset = () => pendingReset !== null
+
+async function resetPost<T>(path: string, body: Record<string, unknown>): Promise<T> {
+  const initData = getWebApp()?.initData
+  if (!pendingReset) throw new ApiError('AUTH_INVALID', 'Open the "Reset password" button from the bot again.')
+  if (!initData) throw new ApiError('AUTH_INVALID', 'Open the reset button from the bot inside Telegram.')
+  const res = await fetch(`${env.apiUrl}/admin/v1${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token: pendingReset, initData, ...body }),
+  })
+  return parse<T>(res)
+}
+
+export const checkReset = () => resetPost<AdminResetInfo>('/auth/reset/check', {})
+
+/** Sets the new password(s); the link is used up whatever the outcome of a later step. */
+export async function completeReset(body: { password?: string; master?: string }): Promise<{ passwordChanged: boolean; masterChanged: boolean }> {
+  const done = await resetPost<{ passwordChanged: boolean; masterChanged: boolean }>('/auth/reset', body)
+  pendingReset = null
+  return done
 }
 
 /** Takes ?admin_ticket= off the address at once (it must not linger), then exchanges it. */

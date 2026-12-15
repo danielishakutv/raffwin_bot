@@ -791,6 +791,40 @@ export const adminTickets = pgTable(
 )
 
 /**
+ * Password reset through Telegram (owner, 15 Dec): a one-time link the bot
+ * sends to the Telegram account bound to an admin. Opening it in the Mini App
+ * (fresh initData from that same account) lets the admin set a new password,
+ * and a super admin also the master password. 15 minutes, single use.
+ */
+export const adminPasswordResets = pgTable(
+  'admin_password_resets',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    adminId: uuid('admin_id')
+      .notNull()
+      .references(() => adminUsers.id),
+    telegramId: bigint('telegram_id', { mode: 'number' }).notNull(),
+    tokenHash: text('token_hash').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex('admin_password_resets_token_key').on(t.tokenHash), index('admin_password_resets_admin_idx').on(t.adminId, t.createdAt)],
+)
+
+/**
+ * The master password once a super admin has reset it (one row, id 'master');
+ * it replaces ADMIN_MASTER_PASSWORD_HASH from the server's .env, which stays
+ * the starting value until then. argon2id, never the password itself.
+ */
+export const adminMasterSecret = pgTable('admin_master_secret', {
+  id: text('id').primaryKey().default('master'),
+  passwordHash: text('password_hash').notNull(),
+  changedByAdminId: uuid('changed_by_admin_id').references(() => adminUsers.id),
+  changedAt: timestamp('changed_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+/**
  * Tamper-evident log of every admin action: each row's hash covers its own
  * content and the previous row's hash, so editing or removing any row breaks
  * the chain from that point on. Insert-only.

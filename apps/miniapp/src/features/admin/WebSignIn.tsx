@@ -88,6 +88,9 @@ export function WebSignIn({ reason }: { reason: string | null }) {
               Continue
             </Button>
             <p className="text-center text-[12px] leading-snug text-neutral-500">The bot then sends a 6-digit code to your Telegram. Sign in once from the bot in Telegram first if you never have.</p>
+            <p className="text-center text-[12px] leading-snug text-neutral-500">
+              Forgot a password? In the bot on Telegram, start the admin sign-in and press <b className="font-semibold text-neutral-700">Forgot a password?</b> under it.
+            </p>
           </form>
         )}
       </div>

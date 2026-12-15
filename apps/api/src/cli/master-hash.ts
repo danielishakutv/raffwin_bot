@@ -44,6 +44,7 @@ async function main() {
     process.exit(2)
   }
   console.log(`\nADMIN_MASTER_PASSWORD_HASH=${await hash(first)}\n`)
+  console.log('Note: once a super admin has reset the master password through Telegram, that one (table admin_master_secret) is used instead of this .env value.\n')
 }
 
 main().catch((error: unknown) => {

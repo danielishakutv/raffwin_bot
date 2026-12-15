@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { HashRouter, useNavigate } from 'react-router-dom'
-import { resumeStored, unlockFromUrl } from '@/features/admin/adminSession'
+import { resumeStored, takeResetFromUrl, unlockFromUrl } from '@/features/admin/adminSession'
 import { useBrowserAdminRoute } from '@/features/admin/browserMode'
 import { AppRoutes } from './router'
 import { TelegramGate } from './TelegramGate'
@@ -21,6 +21,11 @@ import { useAppStore } from '@/store/useAppStore'
 function AdminTicket() {
   const navigate = useNavigate()
   useEffect(() => {
+    // The bot's one-time "Reset password" button: straight to the reset page
+    if (takeResetFromUrl()) {
+      navigate('/admin-reset', { replace: true })
+      return
+    }
     void unlockFromUrl().then((hadTicket) => {
       if (hadTicket) navigate('/admin', { replace: true })
       else void resumeStored()

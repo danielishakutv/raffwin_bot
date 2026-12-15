@@ -45,6 +45,7 @@ import type { Tx } from '../services/ledger'
 import { appendAudit } from './audit'
 import { registerDevice } from './devices'
 import { hashPassword, openSession, verifyPassword, type AdminLogin } from './session'
+import { masterHashOf } from './password-reset'
 
 export const CODE_MINUTES = 5
 const MAX_CODE_ATTEMPTS = 5
@@ -269,7 +270,7 @@ type StartOutcome =
  * bound Telegram account and the browser gets a challenge id to send it with.
  */
 export async function startWebLogin(ctx: AppContext, req: Request): Promise<AdminWebLoginChallenge> {
-  const masterHash = ctx.config.ADMIN_MASTER_PASSWORD_HASH
+  const masterHash = await masterHashOf(ctx)
   const send = ctx.sendTelegram
   if (!masterHash || !send) {
     throw new HttpError('NOT_READY', 'Browser sign-in is not set up on this server. Sign in from the bot in Telegram.')

@@ -14,6 +14,7 @@ import type { AppContext } from '../context'
 import { adminLoginFlows, adminUsers } from '../db/schema'
 import { recordSecurityEvent } from '../lib/security-events'
 import { auditLogin, issueTicket, TICKET_MINUTES, verifyPassword } from '../admin/session'
+import { masterHashOf, RESET_MINUTES, startPasswordReset } from '../admin/password-reset'
 
 const STEP_MINUTES = 5
 const MAX_FAILED = 5
@@ -27,16 +28,44 @@ const FAILED_REPLY = 'That did not work. Send the admin command again to start o
  */
 export const FIRST_SIGNIN_CLAIM = '*first-signin*'
 
+/** The "Forgot a password?" button under the master password prompt */
+export const ADMIN_RESET_CALLBACK = 'admin_pw_reset'
+const forgotButton = () => new InlineKeyboard().text('Forgot a password?', ADMIN_RESET_CALLBACK)
+
 export function installAdminLogin(bot: Bot, app: AppContext, appUrl: string): void {
   const command = app.config.ADMIN_BOT_COMMAND
-  const masterHash = app.config.ADMIN_MASTER_PASSWORD_HASH
-  // Without a master password configured, the command does not exist at all
-  if (!masterHash) return
 
   bot.command(command, async (ctx) => {
     if (ctx.chat?.type !== 'private' || !ctx.from) return
+    // Without a master password (in .env or set by a reset), the command does nothing at all
+    if (!(await masterHashOf(app))) return
     const started = await startAdminSignIn(app, ctx.from.id, ctx.chat.id, 'command')
-    await ctx.reply(started === 'locked' ? FAILED_REPLY : masterPrompt(app.config))
+    // A locked account may still reset: the reset is the way back in
+    await ctx.reply(started === 'locked' ? FAILED_REPLY : masterPrompt(app.config), { reply_markup: forgotButton() })
+  })
+
+  // Forgotten master or admin password: a one-time link for the admin bound to this Telegram account
+  bot.callbackQuery(ADMIN_RESET_CALLBACK, async (ctx) => {
+    await ctx.answerCallbackQuery()
+    if (ctx.chat?.type !== 'private' || !ctx.from) return
+    const started = await startPasswordReset(app, ctx.from.id)
+    if (started.kind !== 'ok') {
+      await ctx.reply(
+        started.kind === 'not_admin'
+          ? 'This Telegram account is not an admin here, so there is no password to reset.'
+          : started.kind === 'at_risk'
+            ? 'This admin account is marked at risk. Two other admins must clear it before a reset.'
+            : 'Too many reset links in the last hour. Try again later.',
+      )
+      return
+    }
+    const url = new URL(appUrl)
+    url.searchParams.set('admin_reset', started.token)
+    const env = app.config.NODE_ENV === 'production' ? 'LIVE' : 'TEST'
+    await ctx.reply(
+      `${env} password reset for ${started.admin.name}. The button works once, for ${RESET_MINUTES} minutes, and only in this Telegram account. If you did not ask for it, ignore it and tell another super admin.`,
+      { reply_markup: new InlineKeyboard().webApp('Reset password', url.toString()) },
+    )
   })
 
   // Runs before the generic message handler; passes through anything that is not part of a sign-in
@@ -50,7 +79,7 @@ export function installAdminLogin(bot: Bot, app: AppContext, appUrl: string): vo
     const text = ctx.message.text.trim()
 
     if (flow.step === 'master') {
-      if (!(await verifyPassword(masterHash, text))) return fail(app, ctx, flow, 'master_password')
+      if (!(await verifyPassword(await masterHashOf(app), text))) return fail(app, ctx, flow, 'master_password')
       await setStep(app, ctx.from.id, 'master', 'username', null, now)
       await ctx.reply('Admin username?')
       return

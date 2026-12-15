@@ -190,6 +190,13 @@
       "when": 1797030613060,
       "tag": "0026_m21_analytics",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1797372649871,
+      "tag": "0027_m22_admin_password_reset",
+      "breakpoints": true
     }
   ]
 }
