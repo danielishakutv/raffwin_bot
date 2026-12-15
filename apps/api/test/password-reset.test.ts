@@ -105,8 +105,9 @@ describe('password reset through Telegram', () => {
     expect(await verifyPassword(after!.passwordHash, 'brand-new-password-1')).toBe(true)
     // Signed out everywhere, lockout cleared, the link used up
     expect((await http.get('/admin/v1/me').set(session)).status).toBe(401)
+    // A password-only reset leaves a bot sign-in lockout running: no extra guesses at the unchanged master
     const [flow] = await db.select().from(adminLoginFlows).where(eq(adminLoginFlows.telegramId, a.tg))
-    expect(flow).toMatchObject({ failedCount: 0, lockedUntil: null })
+    expect(flow?.lockedUntil).not.toBeNull()
     expect((await http.post('/admin/v1/auth/reset').send({ token, initData: initData({ id: a.tg }), password: 'another-password-22' })).status).toBe(401)
     // The admin and the other super admin were told; the master is unchanged
     expect(told.some((t) => t.chatId === a.tg && t.text.includes('admin password was reset'))).toBe(true)
@@ -120,6 +121,7 @@ describe('password reset through Telegram', () => {
     const bot = harness()
     const boss = await adminAt('super_admin')
     const colleague = await adminAt('finance')
+    await db.insert(adminLoginFlows).values({ telegramId: boss.tg, chatId: boss.tg, step: 'idle', failedCount: 0, lockedUntil: new Date(Date.now() + 3_600_000), expiresAt: new Date() })
     await bot.command(boss.tg, '/staffdesk')
     await bot.press(boss.tg, ADMIN_RESET_CALLBACK)
     const token = bot.resetToken()
@@ -133,6 +135,9 @@ describe('password reset through Telegram', () => {
     // The admin's own password is unchanged, and the other admins are told to ask for the new master
     const [after] = await db.select().from(adminUsers).where(eq(adminUsers.id, boss.id))
     expect(await verifyPassword(after!.passwordHash, 'admin-password-old')).toBe(true)
+    // A new master ends the lockout: guesses at the old one are worthless now
+    const [flow] = await db.select().from(adminLoginFlows).where(eq(adminLoginFlows.telegramId, boss.tg))
+    expect(flow).toMatchObject({ failedCount: 0, lockedUntil: null })
     expect(told.some((t) => t.chatId === colleague.tg && t.text.includes('master password was changed'))).toBe(true)
 
     // The browser sign-in now takes the new master, not the old
@@ -166,5 +171,14 @@ describe('password reset through Telegram', () => {
     await db.update(adminUsers).set({ riskFlaggedAt: new Date() }).where(eq(adminUsers.id, risky.id))
     await bot.press(risky.tg, ADMIN_RESET_CALLBACK)
     expect(String(bot.sent().at(-1)!.payload.text)).toContain('at risk')
+  })
+
+  it('does nothing where admin sign-in is switched off (no master password anywhere)', async () => {
+    const off = testApp({ ADMIN_BOT_COMMAND: 'staffdesk' }, { schema: await isolatedSchema('reset_off') })
+    const tg = telegramId()
+    await off.db.insert(adminUsers).values({ name: 'Off', username: `off_${tg}`, telegramId: tg, role: 'super_admin', passwordHash: await hashPassword('admin-password-old') })
+    const { startPasswordReset } = await import('../src/admin/password-reset')
+    expect(await startPasswordReset(off.ctx, tg)).toEqual({ kind: 'signin_off' })
+    expect(await masterHashOf(off.ctx)).toBeNull()
   })
 })

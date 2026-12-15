@@ -10,13 +10,16 @@
  *      admin password, and a super admin may also set a new master password.
  *
  * A reset ends every session of that admin, revokes their trusted devices
- * (as an admin-made reset does), clears sign-in lockouts, and is written to the
+ * (as an admin-made reset does), and is written to the
  * audit log and as a security event. The bot tells the admin, every other
  * super admin, and on a master change every other admin, so a reset nobody
  * asked for is seen at once. An account two admins marked at risk cannot reset.
  *
  * The master password set here is stored (argon2id) in admin_master_secret and
- * replaces ADMIN_MASTER_PASSWORD_HASH from the server's .env from then on.
+ * replaces ADMIN_MASTER_PASSWORD_HASH from the server's .env from then on. With
+ * no master password at all (admin sign-in switched off), there is no reset.
+ * The bot sign-in lockout (wrong answers in a row) is cleared only by a new
+ * master password, so a password-only reset gives no extra guesses at it.
  */
 import { and, eq, gt, ne, sql } from 'drizzle-orm'
 import type { Request } from 'express'
@@ -45,13 +48,13 @@ export async function masterHashOf(ctx: Pick<AppContext, 'db' | 'config'>): Prom
 
 export type StartResetResult =
   | { kind: 'ok'; token: string; admin: AdminUserRow }
-  | { kind: 'not_admin' | 'at_risk' | 'too_many' }
+  | { kind: 'not_admin' | 'at_risk' | 'too_many' | 'signin_off' }
 
 /** Step 1, from the bot: a one-time link for the admin bound to this Telegram account. */
 export async function startPasswordReset(ctx: AppContext, telegramId: number): Promise<StartResetResult> {
   const now = ctx.now()
   const [admin] = await ctx.db.select().from(adminUsers).where(eq(adminUsers.telegramId, telegramId))
-  const refuse = async (kind: 'not_admin' | 'at_risk' | 'too_many'): Promise<StartResetResult> => {
+  const refuse = async (kind: 'not_admin' | 'at_risk' | 'too_many' | 'signin_off'): Promise<StartResetResult> => {
     await recordSecurityEvent(ctx.db, ctx.log, {
       severity: kind === 'not_admin' ? 'medium' : 'high',
       category: 'admin',
@@ -63,6 +66,8 @@ export async function startPasswordReset(ctx: AppContext, telegramId: number): P
     })
     return { kind }
   }
+  // Admin sign-in switched off on this server (no master password at all): a reset must not switch it on
+  if (!(await masterHashOf(ctx))) return refuse('signin_off')
   if (!admin || admin.status !== 'active') return refuse('not_admin')
   if (admin.riskFlaggedAt) return refuse('at_risk')
   const [recent] = await ctx.db
@@ -139,6 +144,7 @@ export async function completePasswordReset(ctx: AppContext, req: Request): Prom
   const now = new Date(ctx.now())
   const passwordHash = body.password ? await hashPassword(body.password) : null
   const masterHash = body.master ? await hashPassword(body.master) : null
+  if (!(await masterHashOf(ctx))) throw new HttpError('NOT_READY', 'Admin sign-in is switched off on this server.')
 
   const result = await ctx.db.transaction(async (tx) => {
     const { admin, resetId, telegramId } = await checkLink(ctx, tx, req, body.token, body.initData, true)
@@ -166,11 +172,14 @@ export async function completePasswordReset(ctx: AppContext, req: Request): Prom
         .values({ id: 'master', passwordHash: masterHash, changedByAdminId: admin.id, changedAt: now })
         .onConflictDoUpdate({ target: adminMasterSecret.id, set: { passwordHash: masterHash, changedByAdminId: admin.id, changedAt: now } })
     }
-    // Locked out of the bot sign-in by wrong answers: the reset is the way back in
-    await tx
-      .update(adminLoginFlows)
-      .set({ step: 'idle', username: null, failedCount: 0, lockedUntil: null, updatedAt: sql`now()` })
-      .where(eq(adminLoginFlows.telegramId, telegramId))
+    // A lockout from wrong answers in the bot sign-in ends only with a new master password: after a
+    // password-only reset, clearing it would hand out more guesses at the master, which did not change
+    if (masterHash) {
+      await tx
+        .update(adminLoginFlows)
+        .set({ step: 'idle', username: null, failedCount: 0, lockedUntil: null, updatedAt: sql`now()` })
+        .where(eq(adminLoginFlows.telegramId, telegramId))
+    }
     await tx.update(adminSessions).set({ revokedAt: now }).where(and(eq(adminSessions.adminId, admin.id), sql`${adminSessions.revokedAt} is null`))
     const devicesRevoked = await revokeAllDevices(tx, admin.id, 'password_reset', now)
     await appendAudit(tx, {

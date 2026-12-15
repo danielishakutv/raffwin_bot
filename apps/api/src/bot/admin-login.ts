@@ -55,7 +55,9 @@ export function installAdminLogin(bot: Bot, app: AppContext, appUrl: string): vo
           ? 'This Telegram account is not an admin here, so there is no password to reset.'
           : started.kind === 'at_risk'
             ? 'This admin account is marked at risk. Two other admins must clear it before a reset.'
-            : 'Too many reset links in the last hour. Try again later.',
+            : started.kind === 'signin_off'
+              ? 'Admin sign-in is switched off on this server.'
+              : 'Too many reset links in the last hour. Try again later.',
       )
       return
     }

@@ -68,7 +68,8 @@ Mini App page needs that link and fresh `initData` from the same account; there 
 a new admin password, and a super admin may also set a new master password. That master is
 stored (argon2id) in `admin_master_secret` and replaces `ADMIN_MASTER_PASSWORD_HASH` from then on
 (`masterHashOf()`, used by the bot, the browser sign-in and the Admin card). A reset signs out
-every session and trusted device of that admin, clears sign-in lockouts, is audited and recorded
+every session and trusted device of that admin (a bot sign-in lockout is cleared only by a new
+master), is refused where no master password exists at all, is audited and recorded
 as a security event, and the bot tells the admin, the other super admins, and on a master change
 every other admin. This makes the bound Telegram account alone enough to set new passwords: the
 owner chose that, since the account is already trusted. Email and SMS resets need a sending
