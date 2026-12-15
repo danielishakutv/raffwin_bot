@@ -21,11 +21,6 @@ import { useAppStore } from '@/store/useAppStore'
 function AdminTicket() {
   const navigate = useNavigate()
   useEffect(() => {
-    // The bot's one-time "Reset password" button: straight to the reset page
-    if (takeResetFromUrl()) {
-      navigate('/admin-reset', { replace: true })
-      return
-    }
     void unlockFromUrl().then((hadTicket) => {
       if (hadTicket) navigate('/admin', { replace: true })
       else void resumeStored()
@@ -33,6 +28,9 @@ function AdminTicket() {
   }, [navigate])
   return null
 }
+
+// Forgotten admin password: opened from the bot's one-time "Reset password" button
+const AdminReset = lazy(() => import('@/features/admin/AdminReset').then((m) => ({ default: m.AdminReset })))
 
 // Desktop admin (#/admin in a normal browser): its own sign-in, no player boot, no gate
 const BrowserAdmin = lazy(() => import('@/features/admin/BrowserAdmin').then((m) => ({ default: m.BrowserAdmin })))
@@ -57,6 +55,9 @@ function RateLifecycle() {
 export function App() {
   const [gated] = useState(() => !isInsideTelegram() && !env.allowBrowser)
   const browserAdmin = useBrowserAdminRoute()
+  // Decided before any routing: Telegram opens the app with #tgWebAppData=..., which the router sends
+  // to / and on to Home in the same instant, so navigating to a reset route from an effect was undone
+  const [resetting, setResetting] = useState(() => takeResetFromUrl())
   const boot = useAppStore((s) => s.boot)
 
   useEffect(() => {
@@ -76,6 +77,13 @@ export function App() {
     )
   }
   if (gated) return <TelegramGate />
+  if (resetting) {
+    return (
+      <Suspense fallback={<div className="fixed inset-0 z-40 bg-neutral-50" aria-label="Loading" />}>
+        <AdminReset onClose={() => setResetting(false)} />
+      </Suspense>
+    )
+  }
 
   return (
     <HashRouter>

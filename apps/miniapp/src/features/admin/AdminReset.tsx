@@ -5,7 +5,6 @@
  * signed out, so they sign in again through the bot with the new password(s).
  */
 import { useEffect, useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
 import { KeyRound } from 'lucide-react'
 import type { AdminResetInfo } from '@raffwin/shared/admin-types'
 import { ApiError, errorMessage } from '@/api/errors'
@@ -15,8 +14,8 @@ import { Badge, Button, Card, Err, Field, Notice, PasswordInput, Segmented } fro
 type What = 'password' | 'master' | 'both'
 const MIN = 12
 
-export function AdminReset() {
-  const navigate = useNavigate()
+/** Shown instead of the app (see App.tsx); onClose goes on into the app */
+export function AdminReset({ onClose }: { onClose: () => void }) {
   const [info, setInfo] = useState<AdminResetInfo | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [what, setWhat] = useState<What>('password')
@@ -85,7 +84,7 @@ export function AdminReset() {
         {loadError ? (
           <Card>
             <Err message={loadError} />
-            <Button className="mt-3 w-full" onClick={() => navigate('/', { replace: true })}>
+            <Button className="mt-3 w-full" onClick={() => onClose()}>
               Back to the app
             </Button>
           </Card>
@@ -111,7 +110,7 @@ export function AdminReset() {
               )}
               {done.masterChanged && <li>• The other admins were told the master password changed. Give them the new one yourself, privately.</li>}
             </ul>
-            <Button variant="solid" className="mt-4 w-full" onClick={() => navigate('/', { replace: true })}>
+            <Button variant="solid" className="mt-4 w-full" onClick={() => onClose()}>
               Back to the app
             </Button>
           </Card>
