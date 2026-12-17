@@ -32,6 +32,11 @@ export const env = {
    * Empty means the in-browser mock API (the GitHub Pages demo).
    */
   apiUrl: (import.meta.env.VITE_API_URL ?? '').trim().replace(/\/+$/, ''),
+  /**
+   * Where the desktop admin lives, e.g. https://super.example.com/ (live build only).
+   * Empty: the admin opens at #/admin on whatever host serves the app.
+   */
+  adminUrl: (import.meta.env.VITE_ADMIN_URL ?? '').trim(),
 } as const
 
 export const botLink = `https://t.me/${env.botUsername}`
