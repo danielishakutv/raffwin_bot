@@ -31,7 +31,10 @@ import { hashClientIp, sha256Hex } from '../src/lib/crypto'
 import { LOCK_KEYS } from '../src/lib/locks'
 import { CODE_LIMITS } from '../src/services/web-auth/limits'
 import { identifierKey } from '../src/services/web-auth/login-lock'
-import { webMember } from './fixtures'
+import { raffleBody } from '@raffwin/shared/admin-schemas'
+import { updateRaffle } from '../src/admin/operations'
+import { invalidateIntegrations } from '../src/services/integrations'
+import { createRaffle, credit, webMember } from './fixtures'
 import { initData, nigerianPhone, telegramId, TEST_POOL_SIZE } from './helpers'
 import { enableCodeProviders, webAuthApp } from './web-auth-helpers'
 
@@ -296,5 +299,73 @@ describe('locks anyone can reach answer 429 at once instead of queueing', () => 
     expectPrompt(held, [401])
     await expect.poll(rows, { timeout: 10_000 }).toBe(before + FLOOD)
     expect((await verifyChain(db)).ok).toBe(true)
+  })
+})
+
+describe('row locks whose holder must finish on its own connection', () => {
+  it('a code resend reads the provider settings before it locks the challenge, so code checks on that challenge never wait behind it', { timeout: 60_000 }, async () => {
+    const started = await resetStart(nigerianPhone())
+    expect(started.status, JSON.stringify(started.body)).toBe(200)
+    const challengeId = started.body.challengeId as string
+    clock.advance(61)
+    try {
+      // The provider settings are slow to read (cold cache, the table busy): the resend waits on them
+      invalidateIntegrations(ctx)
+      const release = await holdLock('lock table integrations in access exclusive mode', [])
+      let resend: Promise<Answer>
+      let during: { answers: Answer[]; health: Answer }
+      try {
+        resend = answer(http.post('/v1/auth/code/resend').set('X-Forwarded-For', clientIp()).send({ challengeId }))
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        // Wrong codes on the same challenge, as an attacker or an impatient player would send
+        during = await flood(() => http.post('/v1/auth/reset/verify').set('X-Forwarded-For', clientIp()).send({ challengeId, code: '000000', password: 'a-new-long-password-1' }))
+      } finally {
+        await release()
+      }
+      // Code checks answered while the resend was still waiting (before: they queued on the
+      // challenge row behind it, parked the pool, and /health went silent)
+      expectPrompt(during, [400, 429])
+      expect([200, 400, 429]).toContain((await resend).status)
+    } finally {
+      clock.advance(-61)
+    }
+  })
+
+  it('editing an open raffle reads it through its own transaction, so players entering it at the same moment never freeze the pool', { timeout: 60_000 }, async () => {
+    const boss = await adminAccount()
+    const raffle = await createRaffle(db, { entryPriceRaffs: 5, entriesTarget: 1_000 })
+    const players = await Promise.all(Array.from({ length: FLOOD }, () => webMember(app)))
+    await Promise.all(players.map((p) => credit(db, p.userId, 50)))
+    const body = raffleBody.parse({
+      prizeName: raffle.prizeName,
+      model: raffle.model,
+      category: raffle.category,
+      kind: raffle.kind,
+      marketPriceNaira: raffle.marketPriceNaira,
+      entryPriceRaffs: raffle.entryPriceRaffs,
+      entriesTarget: raffle.entriesTarget,
+      deadline: new Date(ctx.now() + 2 * 86_400_000).toISOString(),
+      prizes: [
+        { position: 1, prizeItem: 'Tecno Spark 20', prizeType: 'physical', costNaira: 10_000 },
+        { position: 2, prizeItem: '5,000 Raffs credit', prizeType: 'raffs_credit', raffsValue: 5000 },
+        { position: 3, prizeItem: '1,000 Raffs credit', prizeType: 'raffs_credit', raffsValue: 1000 },
+      ],
+    })
+    // The raffle row is busy: the edit waits for it, then every player's entry queues behind the edit
+    const release = await holdLock('select id from raffles where id = $1 for update', [raffle.id])
+    const edit = updateRaffle(ctx, boss.row.id, raffle.id, body, true).then(
+      () => 'saved',
+      (error: unknown) => `failed: ${error instanceof Error ? error.message : String(error)}`,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const entering = Array.from({ length: FLOOD }, (_, i) => answer(players[i]!.post('/v1/entries', { raffleId: raffle.id, qty: 1, idempotencyKey: randomUUID() })))
+    // Long enough for the entries to be parked on the raffle row, each on a pooled connection
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    await release()
+    const health = await answer(http.get('/health'))
+    const answers = await Promise.all(entering)
+    // Before: the edit got the row, asked the full pool for a second connection, and everything stopped
+    expect(await edit).toBe('saved')
+    expectPrompt({ answers, health }, [201])
   })
 })

@@ -401,7 +401,9 @@ export async function updateRaffle(
     } else if (row.status !== 'draft') {
       throw new HttpError('INVALID_INPUT', `This raffle is ${row.status}; it can no longer be changed.`)
     }
-    const before = await getRaffle(ctx, id)
+    // Read through tx: player entries wait on this raffle's row while holding pooled connections, so
+    // a holder that needed a second connection (getRaffle uses ctx.db) could freeze the pool (lib/locks.ts)
+    const before = (await toAdminRaffles({ ...ctx, db: tx as unknown as AppContext['db'] }, [row]))[0] as AdminRaffle
     // Players who already entered were promised these places: an open raffle can gain prizes, never lose them
     if (row.status === 'open' && row.entriesCount > 0 && body.prizes.length < before.prizes.length) {
       throw new HttpError('INVALID_INPUT', `${row.entriesCount} entries are already sold with ${before.prizes.length} prizes on offer; prizes can be added or edited, not removed.`, {

@@ -218,10 +218,17 @@ async function challengeForResend(tx: Tx, challengeId: string): Promise<Challeng
  */
 export async function resendChallenge(ctx: AppContext, challengeId: string, meta: RequestMeta): Promise<StartedChallenge> {
   const code = newOneTimeCode()
+  // Whether the channel's provider works is read BEFORE the row is locked: it may read the
+  // integrations through another pooled connection, and code checks (checkCode) wait on this
+  // row while holding theirs, so a holder that needed a second connection could freeze the
+  // pool (lib/locks.ts). A challenge's channel never changes, so reading it unlocked is exact.
+  const [pre] = await ctx.db.select({ channel: authChallenges.channel }).from(authChallenges).where(eq(authChallenges.id, challengeId)).limit(1)
+  if (!pre) throw codeInvalid()
+  const live = await providerReady(ctx, pre.channel)
   const outcome = await ctx.db.transaction(async (tx) => {
-    // NOWAIT: a second resend of the same challenge meanwhile is answered 429 instead of queueing. The route
-    // needs no sign-in, and the holder reads the provider settings through another pooled connection
-    // (providerReady), so a queue as long as the pool would stall it and every other request (lib/locks.ts)
+    // NOWAIT: a second resend of the same challenge meanwhile is answered 429 instead of queueing (the
+    // route needs no sign-in). From here to commit everything runs on tx only, so the code checks that
+    // wait on this row are behind a holder that always finishes.
     const current = await challengeForResend(tx, challengeId)
     const nowMs = ctx.now()
     if (!current || current.usedAt || current.attempts >= CODE_MAX_ATTEMPTS || current.expiresAt.getTime() <= nowMs || current.purpose === 'admin_email') {
@@ -237,7 +244,6 @@ export async function resendChallenge(ctx: AppContext, challengeId: string, meta
       const refusal: CodeRefusal = { message: 'No more codes can be sent for this request. Start again in a few minutes.', reason: 'resend_max', alert: false }
       return { kind: 'refused' as const, refusal, channel: current.channel }
     }
-    const live = await providerReady(ctx, current.channel)
     if (!live && isProduction(ctx)) return { kind: 'not_ready' as const, channel: current.channel }
     // Every SMS challenge, decoys included, answers the day caps the same way as at the start
     const day = current.channel === 'sms' ? await smsDayDecision(tx, current.destinationKnown, nowMs) : ({ kind: 'room' } as const)
@@ -253,13 +259,13 @@ export async function resendChallenge(ctx: AppContext, challengeId: string, meta
       .where(eq(authChallenges.id, current.id))
       .returning()
     if (!row) throw new Error('challenge update returned no row')
-    return { kind: 'resent' as const, row, live, held: day.kind === 'hold' ? day.refusal : null }
+    return { kind: 'resent' as const, row, held: day.kind === 'hold' ? day.refusal : null }
   })
   if (outcome.kind === 'invalid') throw codeInvalid()
   if (outcome.kind === 'not_ready') throw notReady(outcome.channel)
   if (outcome.kind === 'refused') throw await refuse(ctx, outcome.refusal, meta, outcome.channel)
 
-  const { row, live } = outcome
+  const { row } = outcome
   if (outcome.held) await noteRefusal(ctx, outcome.held, meta, row.channel)
   const held = outcome.held !== null
   const verifiable = row.codeHash !== null
