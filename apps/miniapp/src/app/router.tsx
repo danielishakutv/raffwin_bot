@@ -89,7 +89,8 @@ const PUBLIC_PATH = /^\/raffles(\/|$)/
 /** The signed-out frame for the public raffle pages: the same centred column, no tab bar */
 function PublicLayout() {
   return (
-    <main className="safe-top mx-auto min-h-dvh w-full max-w-[520px] px-4 pb-8 pt-4">
+    // 16 px below the notch in one rule (the safe-top utility next to pt-4 would win and leave 0 px)
+    <main className="mx-auto min-h-dvh w-full max-w-[520px] px-4 pb-8 pt-[calc(var(--safe-top)+1rem)]">
       <Suspense fallback={routeLoading}>
         <Outlet />
       </Suspense>
