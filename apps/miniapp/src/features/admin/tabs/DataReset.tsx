@@ -21,7 +21,7 @@ const PARTS: { part: ResetPart; title: string; clears: (c: Counts) => string; de
     title: 'Players',
     clears: (c) => `${fmt(c.players)} players`,
     detail:
-      'Every player account and everything that is theirs: KYC, tickets, Raffs and their history, purchases, transfers, streaks, referrals and their bot messages. Raffles stay: drawn ones keep their winning tickets with no winner named, the rest start again from ticket 1.',
+      'Every player account and everything that is theirs: KYC, tickets, Raffs and their history, purchases, transfers, streaks, referrals and the messages sent to them. Raffles stay: drawn ones keep their winning tickets with no winner named, the rest start again from ticket 1.',
   },
   {
     part: 'raffles',
@@ -46,8 +46,8 @@ const PARTS: { part: ResetPart; title: string; clears: (c: Counts) => string; de
   {
     part: 'messages',
     title: 'Messages',
-    clears: (c) => `${fmt(c.broadcasts)} broadcasts, ${fmt(c.notifications)} bot messages`,
-    detail: 'The history of broadcasts and messages the bot sent or still has to send.',
+    clears: (c) => `${fmt(c.broadcasts)} broadcasts, ${fmt(c.notifications)} messages`,
+    detail: 'The history of announcements and of the messages sent or still to send, on every channel.',
   },
 ]
 

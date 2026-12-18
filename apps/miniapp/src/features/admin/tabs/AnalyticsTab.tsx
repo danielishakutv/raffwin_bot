@@ -568,7 +568,7 @@ export function AnalyticsReport({ a }: { a: AdminAnalytics }) {
               ['WhatsApp channel taps', `${fmt(e.whatsappClicks)} by ${fmt(e.whatsappPlayers)} player${e.whatsappPlayers === 1 ? '' : 's'}`],
               ['Invite link shared', fmt(e.invitesShared)],
               ['Friends who joined by invite', `${fmt(e.referralJoins)} · ${fmt(e.referralPayers)} of them paid`],
-              ['Blocked the bot (now)', fmt(e.botBlocked)],
+              ['Blocked the Telegram bot (now)', fmt(e.botBlocked)],
               ['Turned reminders off (now)', fmt(e.remindersOff)],
             ]}
           />
@@ -585,7 +585,7 @@ export function AnalyticsReport({ a }: { a: AdminAnalytics }) {
             <HBars rows={a.screens.map((s) => ({ label: SCREEN_NAMES[s.screen] ?? s.screen, value: s.views, text: <>{fmt(s.views)} <span className="font-normal text-neutral-500">({fmt(s.players)})</span></> }))} />
           )}
         </Card>
-        <Card title="Devices" subtitle="Where players open Telegram, all players.">
+        <Card title="Devices" subtitle="Where players opened the old Telegram app, all players.">
           {a.devices.length === 0 ? <Empty title="No players yet" /> : <HBars rows={a.devices.map((d) => ({ label: PLATFORMS[d.platform] ?? d.platform, value: d.players }))} />}
         </Card>
         <Card title="Telegram language" subtitle="Top 8, all players. Tells you which languages to write in.">

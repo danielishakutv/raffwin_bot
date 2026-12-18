@@ -18,7 +18,7 @@ export function FeaturesTab({ can }: { can: string[] }) {
   const [msg, setMsg] = useState<string | null>(null)
   const groups: { audience: AdminFeature['audience']; title: string; sub: string }[] = [
     { audience: 'player', title: 'Player features', sub: 'Things players see and use in the app.' },
-    { audience: 'automation', title: 'Automations', sub: 'Things the bot and the server do on their own.' },
+    { audience: 'automation', title: 'Automations', sub: 'Things the server does on its own.' },
   ]
   return (
     <>
@@ -112,7 +112,7 @@ function FeatureCard({ f, canManage, onChanged, onDone }: { f: AdminFeature; can
       return
     }
     setProblems({})
-    void put(parsed.data, turningOn.tell ? `"${f.name}" is on for everyone. The bot is messaging every player now (see Messages).` : `"${f.name}" is on for everyone.`)
+    void put(parsed.data, turningOn.tell ? `"${f.name}" is on for everyone. Every player is being told now (see Messages).` : `"${f.name}" is on for everyone.`)
   }
 
   return (
@@ -132,7 +132,7 @@ function FeatureCard({ f, canManage, onChanged, onDone }: { f: AdminFeature; can
         <div className="admin-in mb-3 grid gap-3 rounded-lg border-2 border-black p-3">
           <p className="text-[13.5px] font-bold">Turn on "{f.name}" for everyone</p>
           <Check checked={turningOn.tell} onChange={(tell) => setTurningOn({ ...turningOn, tell })}>
-            Tell players through the bot (one message to every player who can receive it)
+            Tell players (one message to every player who can receive it, in the app and on Telegram for old users)
           </Check>
           {turningOn.tell && (
             <Field label="Message" aside={`${turningOn.message.length}/3000`} error={problems.message} hint={f.announce ? 'The suggested text; edit it if you like.' : undefined}>
@@ -205,8 +205,8 @@ function Overrides({ f, canManage, onChanged }: { f: AdminFeature; canManage: bo
     setProblems({})
     const r = await action.run(() => adminCall<AdminFeatureOverride>('POST', `/features/${f.key}/overrides`, parsed.data))
     if (r) {
-      const who = r.username ? `@${r.username}` : `Telegram ${r.telegramId}`
-      setDone(`"${f.name}" is ${r.enabled ? 'on' : 'off'} for ${who}${notify ? '; the bot is telling them' : ''}.`)
+      const who = r.username ? `@${r.username}` : r.telegramId !== null ? `Telegram ${r.telegramId}` : 'that player'
+      setDone(`"${f.name}" is ${r.enabled ? 'on' : 'off'} for ${who}${notify ? '; they are being told' : ''}.`)
       setForm(blankOverride)
       reload()
       onChanged()
@@ -214,7 +214,7 @@ function Overrides({ f, canManage, onChanged }: { f: AdminFeature; canManage: bo
   }
 
   const clear = async (o: AdminFeatureOverride) => {
-    const who = o.username ? `@${o.username}` : `Telegram ${o.telegramId}`
+    const who = o.username ? `@${o.username}` : o.telegramId !== null ? `Telegram ${o.telegramId}` : 'this player'
     const reason = await askText(`Remove ${who}'s override? They follow the switch for everyone (${f.enabled ? 'on' : 'off'}) again. Why?`, { confirm: 'Remove' })
     if (reason === null) return
     const parsed = reasonBody.safeParse({ reason })
@@ -243,7 +243,7 @@ function Overrides({ f, canManage, onChanged }: { f: AdminFeature; canManage: bo
       )}
       {canManage && (
         <div className="grid gap-3 rounded-lg bg-neutral-50 p-3 sm:grid-cols-2">
-          <Field label="Player" hint="Username (with or without @) or Telegram id" error={problems.user}>
+          <Field label="Player" hint="Username (with or without @), phone, email or Telegram id" error={problems.user}>
             <TextInput autoCapitalize="off" spellCheck={false} placeholder="@ada_obi" value={form.user} onChange={(e) => setForm({ ...form, user: e.target.value })} />
           </Field>
           <Field group label="For this player">
@@ -262,7 +262,7 @@ function Overrides({ f, canManage, onChanged }: { f: AdminFeature; canManage: bo
           {form.enabled === 'on' && (
             <div className="grid gap-2 sm:col-span-2">
               <Check checked={form.notify} onChange={(notify) => setForm({ ...form, notify, message: notify && !form.message ? (f.announce ?? '') : form.message })}>
-                Tell this player through the bot
+                Tell this player
               </Check>
               {form.notify && (
                 <Field label="Message" error={problems.message} hint={`Empty sends: ${f.announce ?? `"${f.name}" is now on for you.`}`}>
@@ -287,7 +287,7 @@ function Overrides({ f, canManage, onChanged }: { f: AdminFeature; canManage: bo
           {data.map((o) => (
             <li key={o.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-[12.5px]">
               <Badge tone={o.enabled ? 'solid' : 'outline'}>{o.enabled ? 'on' : 'off'}</Badge>
-              <span className="font-semibold">{o.username ? `@${o.username}` : `Telegram ${o.telegramId}`}</span>
+              <span className="font-semibold">{o.username ? `@${o.username}` : o.telegramId !== null ? `Telegram ${o.telegramId}` : 'a player with no username'}</span>
               <span className="min-w-0 flex-1 text-neutral-600 [overflow-wrap:anywhere]">{o.note}</span>
               <span className="text-neutral-500">
                 {when(o.createdAt)}

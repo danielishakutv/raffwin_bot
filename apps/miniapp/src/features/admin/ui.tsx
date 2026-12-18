@@ -230,7 +230,7 @@ export function Field({
       </span>
       {children}
       {error ? (
-        <span className="admin-in text-[12px] font-semibold text-black">⚠ {error}</span>
+        <span className="admin-in text-[12px] font-semibold text-black">! {error}</span>
       ) : hint ? (
         <span className="text-[11.5px] leading-snug text-neutral-500">{hint}</span>
       ) : null}
@@ -405,7 +405,7 @@ export function Bar({ value, className }: { value: number; className?: string })
   )
 }
 
-/* Ask dialog (window.prompt is unreliable inside Telegram's webview) ----------- */
+/* Ask dialog (in place of window.prompt and window.confirm) ------------------- */
 
 export function AskDialog() {
   const { label, options, resolve } = useAsk()

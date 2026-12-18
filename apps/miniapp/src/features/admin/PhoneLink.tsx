@@ -1,6 +1,7 @@
 /**
  * A player's phone as admins need it: large enough to read, a verified tick
- * when it came from Telegram's signed contact share, tap to call, and copy.
+ * when the player proved it with a code (or, on Telegram-era accounts, shared
+ * it from their own Telegram account), tap to call, and copy.
  */
 import { useState } from 'react'
 import { BadgeCheck, Check as CheckIcon, Copy, Phone } from 'lucide-react'
@@ -36,11 +37,11 @@ export function PhoneLink({ phone, verified, size = 'md', className }: { phone: 
         {phone}
       </a>
       {verified ? (
-        <span className="inline-flex items-center text-black" title="Verified: shared through Telegram from the player's own account" aria-label="Verified">
+        <span className="inline-flex items-center text-black" title="Verified: the player proved this number is theirs" aria-label="Verified">
           <BadgeCheck size={size === 'lg' ? 17 : 14} />
         </span>
       ) : (
-        <span className="text-[10.5px] font-bold uppercase tracking-wide text-neutral-500" title="Typed in, not verified through Telegram">
+        <span className="text-[10.5px] font-bold uppercase tracking-wide text-neutral-500" title="Typed in, never proved with a code">
           unverified
         </span>
       )}

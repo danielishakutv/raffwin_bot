@@ -1,59 +1,38 @@
 /**
- * Desktop admin: outside Telegram, the #/admin route opens the admin with its
- * own sign-in (master password, username, password, then a code from the bot)
- * instead of the Telegram gate. Every other route outside Telegram keeps the gate.
+ * Where the admin opens (docs/WEB-APP-SPEC.md 8.5.1). The admin is always a
+ * normal browser page now; there is no Telegram mode to tell apart.
+ *   - On the admin's own host (VITE_ADMIN_URL), every page is the admin.
+ *   - On the player host, /admin forwards to the admin host when the build
+ *     names one, and renders the admin in place only in builds without it.
  *
- * When the build names an admin host (VITE_ADMIN_URL, e.g. super.<domain>), the
- * admin lives there: every page of that host is the admin, and #/admin on the
- * player host forwards to it.
- *
- * Kept tiny on purpose: App.tsx imports it eagerly, the admin itself loads lazily.
+ * The decision itself lives in app/adminRoute.ts (App imports it eagerly);
+ * these are the admin's older names for the same answers, kept so nothing
+ * that imports them breaks. Kept tiny on purpose.
  */
 import { useSyncExternalStore } from 'react'
-import { env } from '@/services/env'
-import { isInsideTelegram } from '@/services/telegram'
+import { adminHostUrl, isAdminHost, isAdminPath } from '@/app/adminRoute'
 
-const isAdminHash = (hash: string) => hash === '#/admin' || hash.startsWith('#/admin/') || hash.startsWith('#/admin?')
-
-/** The admin host's origin, or '' when the build names none (or names it wrongly). */
-const adminOrigin: string = (() => {
-  if (!env.adminUrl) return ''
-  try {
-    return new URL(env.adminUrl).origin
-  } catch (err) {
-    // A bad build setting must not take the player app down: keep the admin at #/admin
-    console.error(`VITE_ADMIN_URL is not a valid address (${env.adminUrl}); the admin stays at #/admin`, err)
-    return ''
-  }
-})()
-
-/** True on the admin's own host, where every page is the admin. */
-function isAdminHost(): boolean {
-  return adminOrigin !== '' && window.location.origin === adminOrigin
-}
-
-/** True when this page is a plain browser tab on the admin route (or the admin host). */
+/** True when this page is the admin: the admin host, or /admin on the player host. */
 export function isBrowserAdminRoute(): boolean {
-  return !isInsideTelegram() && (isAdminHost() || isAdminHash(window.location.hash))
+  return isAdminHost() || isAdminPath(window.location.pathname)
 }
 
 function subscribe(onChange: () => void): () => void {
-  window.addEventListener('hashchange', onChange)
-  return () => window.removeEventListener('hashchange', onChange)
+  window.addEventListener('popstate', onChange)
+  return () => window.removeEventListener('popstate', onChange)
 }
 
-/** Follows the address bar, so typing #/admin (or leaving it) switches modes without a reload. */
+/** Follows the address bar (back and forward), so leaving /admin switches modes without a reload. */
 export function useBrowserAdminRoute(): boolean {
   return useSyncExternalStore(subscribe, isBrowserAdminRoute, () => false)
 }
 
-/** Where a computer opens the admin, shown on the Telegram locked screen. */
+/** The address where a computer opens the admin. */
 export function desktopAdminUrl(): string {
-  if (adminOrigin) return `${adminOrigin}/`
-  return `${window.location.origin}${window.location.pathname}#/admin`
+  return adminHostUrl() ?? (isAdminHost() ? `${window.location.origin}/` : `${window.location.origin}/admin`)
 }
 
-/** The admin host to forward to when the desktop admin was opened somewhere else, else null. */
+/** The admin host to forward to when the admin was opened somewhere else, else null. */
 export function movedAdminUrl(): string | null {
-  return adminOrigin && !isAdminHost() ? `${adminOrigin}/` : null
+  return adminHostUrl()
 }

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { AdminExpense, AdminFinance, AdminRaffle } from '@raffwin/shared/admin-types'
 import { prizeLabel } from '@raffwin/shared'
 import { adminCall } from '../adminSession'
@@ -6,21 +6,26 @@ import { day, digits, fmt, naira, useAction, useLoad } from '../hooks'
 import { askText } from '../ask'
 import { Badge, Button, Card, Empty, Err, Field, KeyValues, Loading, Segmented, Select, Stat, TabHeading, TextInput } from '../ui'
 import { Equiv } from '../Equiv'
+import { lagosDay } from './books-money'
+import { OutsidePlatform, PaystackFeesLine } from './FinanceOutside'
 
 type PeriodKey = 'all' | 'month' | '30d'
 
-function periodQuery(p: PeriodKey): string {
+function periodFrom(p: PeriodKey): string | undefined {
   const now = new Date()
-  if (p === 'month') return `?from=${new Date(now.getFullYear(), now.getMonth(), 1).toISOString()}`
-  if (p === '30d') return `?from=${new Date(now.getTime() - 30 * 86_400_000).toISOString()}`
-  return ''
+  if (p === 'month') return new Date(now.getFullYear(), now.getMonth(), 1).toISOString()
+  if (p === '30d') return new Date(now.getTime() - 30 * 86_400_000).toISOString()
+  return undefined
 }
+
 
 const CATEGORIES = ['prize_purchase', 'delivery', 'marketing', 'fees', 'operations', 'other']
 
 export function FinanceTab({ can }: { can: string[] }) {
   const [period, setPeriod] = useState<PeriodKey>('all')
-  const q = periodQuery(period)
+  // Worked out once per choice: a start time recomputed on every render would change the path and reload forever
+  const from = useMemo(() => periodFrom(period), [period])
+  const q = from ? `?from=${encodeURIComponent(from)}` : ''
   const { data: f, error, reload } = useLoad<AdminFinance>(`/finance${q}`, 10_000)
   const { data: expenses, reload: reloadExpenses } = useLoad<AdminExpense[]>(`/finance/expenses${q}`, 15_000)
   const { data: raffleList } = useLoad<AdminRaffle[]>('/raffles')
@@ -117,6 +122,13 @@ export function FinanceTab({ can }: { can: string[] }) {
               />
             </Card>
           </div>
+
+          {(can.includes('payments.read') || can.includes('books.read')) && (
+            <div className="grid gap-4 xl:grid-cols-2">
+              {can.includes('payments.read') && <PaystackFeesLine from={from} />}
+              {can.includes('books.read') && <OutsidePlatform from={from ? lagosDay(from) : undefined} />}
+            </div>
+          )}
 
           {f.marketing.length > 0 && (
             <Card title="Marketing cost: promotions" subtitle="Raffles a super admin chose to draw below their cost. The loss is already inside the profit above; this shows it as marketing.">
