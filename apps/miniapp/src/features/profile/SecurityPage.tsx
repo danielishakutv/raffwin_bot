@@ -140,12 +140,14 @@ function PasswordSection({ identifier, onChanged }: { identifier?: string; onCha
         sound.play('error')
         haptics.notify('error')
         const p = readProblem(error, ['current', 'next'])
-        // A wrong current password comes back as a sign-in refusal: it belongs under that field
+        // A wrong current password comes back as INVALID_INPUT with fields.current (readProblem places it);
+        // a LOGIN_FAILED refusal, should the server ever send one, belongs under the same field
         if (p.code === 'LOGIN_FAILED' && p.message) {
           setProblem({ ...p, fields: { ...p.fields, current: p.message }, message: null })
           setCurrent('')
           return
         }
+        if (p.fields.current) setCurrent('')
         setProblem(p)
       }
     })
