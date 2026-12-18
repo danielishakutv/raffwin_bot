@@ -1,21 +1,77 @@
 /**
- * The top-up reconcile pass (owner: payments package, spec 2 and 8.2.7):
- * verify orders that have been pending for over 60 s with Paystack (at most
- * 20 a pass, oldest check first), settle the paid ones through the one settle
- * function, and mark orders abandoned after 24 h without payment.
+ * The top-up reconcile pass (spec 2 and 8.2.7): what makes top-up work with
+ * no webhook at all.
  *
- * services/worker.ts runs reconcileOnce every 60 s under the advisory lock
- * LOCK_KEYS.paymentReconcile, so only one process works it at a time; tests
- * call it directly. Return how many orders each outcome had: the worker logs
- * the pass when any count is above zero. A thrown error is logged by the
- * worker and the next pass runs as usual.
+ *   1. verify, through settle, up to 20 orders that have been pending for over
+ *      60 s and were not checked in the last 30 s: orders past their 24 hours
+ *      first (they get one last check), then the oldest check first
+ *   2. mark abandoned every order pending for 24 h whose last check came after
+ *      its 24th hour and got an answer from Paystack (so no order is abandoned
+ *      unchecked, or while Paystack is down). Without Paystack set up nothing
+ *      can be checked, and 24 hours is enough on its own.
  *
- * A no-op until the payments package fills it in.
+ * No money logic lives here: settle() decides everything. services/worker.ts
+ * runs reconcileOnce every 60 s under the advisory lock
+ * LOCK_KEYS.paymentReconcile; tests call it directly.
  */
+import { and, asc, eq, isNull, lt, or, sql } from 'drizzle-orm'
 import type { AppContext } from '../../context'
+import { paymentOrders } from '../../db/schema'
+import { settle } from './settle'
+import { paystackFor } from './terms'
 
 export type ReconcileCounts = Record<string, number>
 
-export async function reconcileOnce(_ctx: AppContext): Promise<ReconcileCounts> {
-  return {}
+export const RECONCILE_BATCH = 20
+/** An order this young is left to the player's own poll */
+export const RECONCILE_MIN_AGE_MS = 60_000
+/** Not re-checked sooner than this (the status poll may have just done it) */
+export const RECONCILE_RECHECK_MS = 30_000
+export const ABANDON_AFTER_MS = 24 * 3_600_000
+
+export async function reconcileOnce(ctx: AppContext): Promise<ReconcileCounts> {
+  const counts: ReconcileCounts = {}
+  const add = (k: string) => {
+    counts[k] = (counts[k] ?? 0) + 1
+  }
+  const now = ctx.now()
+  const overdue = new Date(now - ABANDON_AFTER_MS)
+  const configured = (await paystackFor(ctx)) !== null
+
+  if (configured) {
+    const due = await ctx.db
+      .select({ reference: paymentOrders.reference })
+      .from(paymentOrders)
+      .where(
+        and(
+          eq(paymentOrders.status, 'pending'),
+          lt(paymentOrders.createdAt, new Date(now - RECONCILE_MIN_AGE_MS)),
+          or(isNull(paymentOrders.lastCheckedAt), lt(paymentOrders.lastCheckedAt, new Date(now - RECONCILE_RECHECK_MS))),
+        ),
+      )
+      .orderBy(sql`(${paymentOrders.createdAt} < ${overdue.toISOString()}::timestamptz) desc`, sql`${paymentOrders.lastCheckedAt} asc nulls first`, asc(paymentOrders.createdAt))
+      .limit(RECONCILE_BATCH)
+    for (const order of due) {
+      const outcome = await settle(ctx, order.reference, 'reconcile')
+      add(outcome)
+      // Paystack was switched off mid-pass: the rest wait for the next one
+      if (outcome === 'not_configured') break
+    }
+  }
+
+  const abandoned = await ctx.db
+    .update(paymentOrders)
+    .set({ status: 'abandoned', updatedAt: new Date(now) })
+    .where(
+      and(
+        eq(paymentOrders.status, 'pending'),
+        lt(paymentOrders.createdAt, overdue),
+        configured
+          ? sql`${paymentOrders.lastCheckedAt} >= ${paymentOrders.createdAt} + interval '24 hours' and coalesce(${paymentOrders.lastVerifyStatus}, '') not in ('error:unreachable', 'error:rate_limited')`
+          : undefined,
+      ),
+    )
+    .returning({ id: paymentOrders.id })
+  if (abandoned.length) counts.abandoned = abandoned.length
+  return counts
 }
