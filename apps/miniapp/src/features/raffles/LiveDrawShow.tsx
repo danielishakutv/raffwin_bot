@@ -279,7 +279,7 @@ function Show({ raffle, onDone }: { raffle: Raffle; onDone: () => void }) {
               <PartyPopper size={28} />
               <div>
                 <p className="font-display text-xl font-extrabold leading-tight">You won!</p>
-                <p className="text-[13px] font-semibold opacity-80">{mine.map((w) => w.prizeItem).join(' and ')}. The bot has messaged you with what happens next.</p>
+                <p className="text-[13px] font-semibold opacity-80">{mine.map((w) => w.prizeItem).join(' and ')}. Your inbox says what happens next, and we call you to arrange the prize.</p>
               </div>
             </div>
           )}

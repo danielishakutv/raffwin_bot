@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion'
-import { CheckCircle2, Wallet } from 'lucide-react'
+import { CheckCircle2, Plus, Ticket } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { track } from '@/services/track'
 import { useNavigate } from 'react-router-dom'
@@ -13,13 +13,14 @@ import { Sheet } from '@/components/ui/Sheet'
 import { toast } from '@/components/ui/toastStore'
 import type { Raffle } from '@/data/types'
 import { PhoneSheet } from '@/features/phone/PhoneShare'
+import { usePhoneRequirementMet } from '@/features/profile/contactRule'
+import { useTopupEnabled } from '@/features/wallet/topupState'
 import { burst } from '@/services/confetti'
 import { formatInt } from '@/services/format'
 import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
 import { useAppStore } from '@/store/useAppStore'
-import { unmetText } from '@raffwin/shared'
-import { useRuleStats } from './eligibility'
+import { playerUnmetText, useRuleStats } from './eligibility'
 
 type Step = 'pick' | 'confirm' | 'processing' | 'success' | 'error'
 
@@ -35,7 +36,10 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
   const balance = useAppStore((s) => s.balance)
   const enterRaffle = useAppStore((s) => s.enterRaffle)
   const refreshRaffles = useAppStore((s) => s.refreshRaffles)
-  const needsPhone = useAppStore((s) => s.features.require_phone_for_entry && !s.profile?.phone)
+  // The switch is on and neither a verified phone (nor, while phone codes are off, a verified email) is on the account
+  const phoneMet = usePhoneRequirementMet()
+  const needsPhone = useAppStore((s) => s.features.require_phone_for_entry) && !phoneMet
+  const canBuy = useTopupEnabled()
   const [phoneOpen, setPhoneOpen] = useState(false)
   const canRedeem = useAppStore((s) => s.features.vouchers)
   const myEntries = useAppStore((s) => s.entries)
@@ -77,7 +81,7 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
 
   // Winner rules: anyone allowed in may enter, but a ticket only wins if its owner meets these at the draw
   const winRules = raffle.audience?.winRules ?? []
-  const winGap = ruleStats && winRules.length ? unmetText(winRules, ruleStats, 'To be able to win, before the draw') : ''
+  const winGap = ruleStats && winRules.length ? playerUnmetText(winRules, ruleStats, 'To be able to win, before the draw') : ''
 
   // Fixed price in Raffs
   const unit = raffle.entryPriceRaffs
@@ -176,10 +180,37 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
               {insufficient ? (
                 <div className="flex flex-col gap-2 rounded-card border border-sun/40 bg-sun/10 p-4">
                   <p className="text-[14px] font-bold">You need {formatInt(shortBy)} more Raffs for this entry</p>
-                  {canRedeem ? (
+                  {canBuy ? (
+                    <>
+                      <p className="text-[13px] text-mist">Add Raffs with Paystack and come back; this raffle will still be here.</p>
+                      <BouncyButton
+                        variant="sun"
+                        icon={<Plus size={18} />}
+                        onClick={() => {
+                          onClose()
+                          // The top-up preselects an amount that covers the shortfall, and "Back to the raffle" returns here
+                          navigate(`/wallet/topup?need=${shortBy}&return=${encodeURIComponent(`/raffles/${raffle.id}`)}`)
+                        }}
+                      >
+                        Add Raffs
+                      </BouncyButton>
+                      {canRedeem && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose()
+                            navigate('/wallet')
+                          }}
+                          className="tap text-[13px] font-semibold text-mist underline underline-offset-4"
+                        >
+                          Have a voucher code? Redeem it in your wallet
+                        </button>
+                      )}
+                    </>
+                  ) : canRedeem ? (
                     <>
                       <p className="text-[13px] text-mist">Have a voucher code? Redeem it in your wallet and come back; this raffle will still be here.</p>
-                      <BouncyButton variant="sun" icon={<Wallet size={18} />} onClick={() => { onClose(); navigate('/wallet') }}>
+                      <BouncyButton variant="sun" icon={<Ticket size={18} />} onClick={() => { onClose(); navigate('/wallet') }}>
                         Redeem a code
                       </BouncyButton>
                     </>
@@ -207,7 +238,7 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
                 <p className="mt-1 text-[12px] text-white/70">Entries are final once confirmed. The draw happens at the deadline.</p>
               </div>
               {needsPhone && (
-                <p className="text-[13px] text-mist">Before your first entry we need your phone number, so we can reach you if you win. It takes one tap.</p>
+                <p className="text-[13px] text-mist">Before your first entry we need a way to reach you if you win: your phone number, confirmed with a code.</p>
               )}
               <div className="flex gap-3">
                 <BouncyButton variant="secondary" size="lg" sfx="click" onClick={() => setStep('pick')}>
@@ -237,7 +268,7 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
               </motion.div>
               <h3 className="text-[24px] font-bold">You are in the draw</h3>
               <p className="max-w-[30ch] text-[14px] text-mist">
-                {result.qty === 1 ? `Ticket #${result.ticketFrom}` : `Tickets #${result.ticketFrom} to #${result.ticketTo}`} for the {raffle.prizeName}. We will tell you on Telegram the moment the draw happens.
+                {result.qty === 1 ? `Ticket #${result.ticketFrom}` : `Tickets #${result.ticketFrom} to #${result.ticketTo}`} for the {raffle.prizeName}. Your inbox tells you the moment the draw happens.
               </p>
               <div className="grid w-full grid-cols-2 gap-3">
                 <div className="rounded-card bg-white/5 p-4">
@@ -280,16 +311,18 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
           afterPhone.current = null
         }}
         reason="Entering a raffle needs your phone number, so we can reach you if you win."
-        onSaved={() => {
+        onSaved={(saved) => {
           setPhoneOpen(false)
           const key = afterPhone.current
           afterPhone.current = null
+          // While phone codes are off the sheet takes an email instead (spec 8.1.14): say which was saved
+          const what = saved.phoneVerified ? 'Phone number saved.' : 'Email saved.'
           // Only the confirmation the player gave, unchanged since (same key), is placed
           if (key && key === attemptKey && step === 'confirm') {
-            toast.success('Phone number saved. Placing your entry.')
+            toast.success(`${what} Placing your entry.`)
             void confirm(key)
           } else {
-            toast.success('Phone number saved.')
+            toast.success(what)
           }
         }}
       />

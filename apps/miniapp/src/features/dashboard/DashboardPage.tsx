@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion'
-import { ChevronRight, Flame, Phone, Sparkles, Ticket, Trophy, Volume2, VolumeX, Wallet } from 'lucide-react'
+import { ChevronRight, Flame, Phone, Plus, Sparkles, Ticket, Trophy, Volume2, VolumeX, Wallet } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { staggerContainer, popIn } from '@/components/motion'
@@ -19,6 +19,9 @@ import { PhoneSheet } from '@/features/phone/PhoneShare'
 import { NoDrawsToday } from '@/features/raffles/NoDrawsToday'
 import { StreakCard } from '@/features/streak/StreakCard'
 import { ChannelBanner, CommunityHeaderButton } from '@/features/community/WhatsAppChannel'
+import { InboxBell } from '@/features/inbox/InboxBell'
+import { usePhoneRequirementMet } from '@/features/profile/contactRule'
+import { useTopupEnabled } from '@/features/wallet/topupState'
 import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
 import { useAppStore, useMyWins } from '@/store/useAppStore'
@@ -30,7 +33,7 @@ function greeting(hour: number): string {
   return 'Good evening'
 }
 
-/** Home: balance, simple analytics, next draw, and the fund CTA. */
+/** Home: balance with Add Raffs (while buying is available), the inbox bell, simple analytics and the next draw. */
 export function DashboardPage() {
   const navigate = useNavigate()
   const profile = useAppStore((s) => s.profile)
@@ -43,6 +46,8 @@ export function DashboardPage() {
   const setMuted = useAppStore((s) => s.setMuted)
   const now = useNow(30000)
   const [phoneOpen, setPhoneOpen] = useState(false)
+  const canBuy = useTopupEnabled()
+  const reachable = usePhoneRequirementMet()
 
   const stats = useMemo(() => {
     const totalEntries = entries.reduce((sum, e) => sum + e.qty, 0)
@@ -92,6 +97,7 @@ export function DashboardPage() {
           <p className="text-[13px] text-mist">{greeting(hour)}</p>
           <h1 className="truncate text-[20px] font-bold">@{profile.username}</h1>
         </div>
+        <InboxBell />
         <CommunityHeaderButton />
         <button
           type="button"
@@ -127,9 +133,15 @@ export function DashboardPage() {
         </div>
         <RateChip tone="brand" className="relative mt-3" />
         <div className="relative mt-5 flex flex-col gap-2 min-[380px]:flex-row">
-          <BouncyButton variant="sun" size="md" icon={<Wallet size={18} />} onClick={() => navigate('/wallet')} className="flex-1">
-            My wallet
-          </BouncyButton>
+          {canBuy ? (
+            <BouncyButton variant="sun" size="md" icon={<Plus size={18} />} onClick={() => navigate('/wallet/topup')} className="flex-1">
+              Add Raffs
+            </BouncyButton>
+          ) : (
+            <BouncyButton variant="sun" size="md" icon={<Wallet size={18} />} onClick={() => navigate('/wallet')} className="flex-1">
+              My wallet
+            </BouncyButton>
+          )}
           <BouncyButton
             variant="outline"
             size="md"
@@ -143,8 +155,8 @@ export function DashboardPage() {
         </div>
       </motion.section>
 
-      {/* Players who skipped the phone step (or joined before it existed) */}
-      {!profile.phone && <PhoneCard onAdd={() => setPhoneOpen(true)} />}
+      {/* Players who skipped the phone step (or joined before it existed); not while an email does the job (spec 8.1.14) */}
+      {!reachable && <PhoneCard onAdd={() => setPhoneOpen(true)} />}
 
       {/* Only while the daily_streak feature is on for this player */}
       <StreakCard />

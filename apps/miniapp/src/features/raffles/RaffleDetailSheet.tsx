@@ -1,7 +1,7 @@
 import { Check, CircleDashed, Clock, Fingerprint, ListChecks, ShieldCheck, Ticket, Trophy, Users } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { track } from '@/services/track'
-import { conditionText, type EntryRule, type PlayerStats, CONSOLATION_METHOD, DRAW_METHOD, drawRuleText, FALLBACK_LABEL, imagesOf, imageStyleOf, minEntriesToDraw } from '@raffwin/shared'
+import { type EntryRule, type PlayerStats, CONSOLATION_METHOD, DRAW_METHOD, drawRuleText, FALLBACK_LABEL, imagesOf, imageStyleOf, minEntriesToDraw } from '@raffwin/shared'
 import { BouncyButton } from '@/components/ui/BouncyButton'
 import { Chip } from '@/components/ui/Chip'
 import { cn } from '@/components/ui/cn'
@@ -21,7 +21,7 @@ import { useAppStore } from '@/store/useAppStore'
 import { DrawReveal } from './DrawReveal'
 import { EnterRaffleSheet } from './EnterRaffleSheet'
 import { MarketValue } from '@/components/ui/MarketValue'
-import { audienceLabel, ruleViews, useEligibility, useRuleStats } from './eligibility'
+import { audienceLabel, playerConditionText, ruleViews, useEligibility, useRuleStats } from './eligibility'
 
 interface RaffleDetailSheetProps {
   raffle: Raffle | null
@@ -86,7 +86,7 @@ function RuleChecklist({ title, icon, rules, stats, note }: { title: string; ico
               {v.conditions.map(({ condition, met }) => (
                 <li key={condition.kind} className="flex items-start gap-2 text-[13px] leading-5">
                   {met ? <Check size={15} className="mt-0.5 shrink-0 text-mint" aria-label="Met" /> : <CircleDashed size={15} className="mt-0.5 shrink-0 text-haze" aria-label="Not yet" />}
-                  <span className={met ? 'text-cloud' : 'text-mist'}>{conditionText(condition, stats ?? undefined)}</span>
+                  <span className={met ? 'text-cloud' : 'text-mist'}>{playerConditionText(condition, stats ?? undefined)}</span>
                 </li>
               ))}
             </ul>

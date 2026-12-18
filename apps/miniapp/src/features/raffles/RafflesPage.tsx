@@ -3,7 +3,6 @@ import { Hand } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { Chip } from '@/components/ui/Chip'
-import { useBackButton } from '@/hooks/useBackButton'
 import { useNow } from '@/hooks/useNow'
 import { isEnterable, sortRafflesForDeck } from '@/data/raffleStatus'
 import type { Raffle } from '@/data/types'
@@ -40,8 +39,6 @@ export function RafflesPage() {
     setEnterNow(false)
     navigate('/raffles', { replace: true })
   }, [navigate])
-
-  useBackButton(!!openRaffle, close)
 
   const onIndexChange = (next: number) => {
     setIndex(next)

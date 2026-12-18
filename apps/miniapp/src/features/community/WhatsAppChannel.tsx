@@ -5,7 +5,6 @@
  *   - Home: a small card each time the app opens (closing or following hides it until next time)
  *   - Profile: a Community card near the top
  *   - "No draws today": a link for news of the next raffle
- *   - the bot: /community, and a button under /start and /help
  * All behind the whatsapp_channel feature switch.
  */
 import { AnimatePresence, motion } from 'framer-motion'
@@ -18,7 +17,7 @@ import { Sheet } from '@/components/ui/Sheet'
 import { cn } from '@/components/ui/cn'
 import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
-import { openExternal } from '@/services/telegram'
+import { openExternal } from '@/services/platform'
 import { useAppStore } from '@/store/useAppStore'
 import { track } from '@/services/track'
 
