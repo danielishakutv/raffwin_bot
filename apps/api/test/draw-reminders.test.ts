@@ -41,7 +41,7 @@ async function buy(m: Member, raffle: RaffleRow, qty: number) {
   const res = await m.post('/v1/entries', { raffleId: raffle.id, qty, idempotencyKey: randomUUID() })
   expect(res.status, JSON.stringify(res.body)).toBe(201)
 }
-const soonFor = (raffleId: string) => db.select().from(notifications).where(and(eq(notifications.kind, 'raffle_soon'), like(notifications.dedupeKey, `soon:${raffleId}:%`)))
+const soonFor = (raffleId: string) => db.select().from(notifications).where(and(eq(notifications.kind, 'raffle_soon'), eq(notifications.channel, 'telegram'), like(notifications.dedupeKey, `soon:${raffleId}:%`)))
 const lastChance = (raffleId: string) => db.select().from(broadcasts).where(and(eq(broadcasts.kind, 'raffle_soon'), eq(broadcasts.refId, raffleId)))
 
 let ada: Member, bayo: Member, chidi: Member, quiet: Member, muted: Member
@@ -83,7 +83,7 @@ describe('draw reminders', () => {
     const reached = await db
       .select({ userId: notifications.userId })
       .from(notifications)
-      .where(and(eq(notifications.broadcastId, bc!.id), inArray(notifications.userId, [ada.userId, bayo.userId, chidi.userId, quiet.userId, muted.userId])))
+      .where(and(eq(notifications.broadcastId, bc!.id), eq(notifications.channel, 'telegram'), inArray(notifications.userId, [ada.userId, bayo.userId, chidi.userId, quiet.userId, muted.userId])))
     // Not the entrants (they have their own), not who switched reminders off
     expect(reached.map((r) => r.userId)).toEqual([chidi.userId])
 

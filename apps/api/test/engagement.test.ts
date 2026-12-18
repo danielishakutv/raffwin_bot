@@ -10,12 +10,13 @@
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { and, eq, gte, inArray, sql } from 'drizzle-orm'
-import type { Transformer } from 'grammy'
+import { Bot, type Transformer } from 'grammy'
 import type { UserFromGetMe } from 'grammy/types'
 import { pino } from 'pino'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { FEATURE_KEYS, type FeatureKey } from '@raffwin/shared'
-import { createBot } from '../src/bot/bot'
+import { createBot, MOVE_HEADLINE } from '../src/bot/bot'
+import { installPhoneSharing } from '../src/bot/engagement-bot'
 import { comebackOffers, ledger, notifications, securityEvents, users, type UserRow } from '../src/db/schema'
 import {
   chooseReminderKey,
@@ -68,8 +69,13 @@ async function reload(id: string): Promise<UserRow> {
   return row
 }
 
+/** The bot's outbox for a player: the inbox copy enqueue also writes (spec 3.3) is left out */
 async function outbox(userId: string) {
-  return db.select().from(notifications).where(eq(notifications.userId, userId)).orderBy(notifications.notBefore)
+  return db
+    .select()
+    .from(notifications)
+    .where(and(eq(notifications.userId, userId), eq(notifications.channel, 'telegram')))
+    .orderBy(notifications.notBefore)
 }
 
 /** Moves the clock forward to the next hour:minute on a Lagos clock. */
@@ -515,8 +521,12 @@ const BOT_USER: UserFromGetMe = {
   supports_join_request_queries: false,
 }
 
-/** A bot wired to the test database whose Telegram API calls are recorded, never sent. */
-function harness() {
+/**
+ * A bot wired to the test database whose Telegram API calls are recorded, never sent.
+ * 'phone' is a bare bot with only the phone-sharing handlers, which the moved bot
+ * no longer registers (spec 3.6) but which are kept for a later use.
+ */
+function harness(kind: 'moved' | 'phone' = 'moved') {
   const calls: Call[] = []
   let nextId = 1000
   const transformer: Transformer = async (_prev, method, payload) => {
@@ -527,14 +537,21 @@ function harness() {
         : true
     return { ok: true, result } as never
   }
-  const bot = createBot({
-    token: BOT_TOKEN,
-    appUrl: APP_URL,
-    envLabel: 'test',
-    log: pino({ level: 'silent' }),
-    app: ctx,
-    testing: { botInfo: BOT_USER, transformer },
-  })
+  let bot: Bot
+  if (kind === 'phone') {
+    bot = new Bot(BOT_TOKEN, { botInfo: BOT_USER })
+    bot.api.config.use(transformer)
+    installPhoneSharing(bot, ctx, APP_URL)
+  } else {
+    bot = createBot({
+      token: BOT_TOKEN,
+      appUrl: APP_URL,
+      envLabel: 'test',
+      log: pino({ level: 'silent' }),
+      app: ctx,
+      testing: { botInfo: BOT_USER, transformer },
+    })
+  }
   let updateId = 1
   let messageId = 1
   const chat = (id: number) => ({ id, type: 'private' as const, first_name: 'Ada' })
@@ -583,8 +600,19 @@ function harness() {
 }
 
 describe('bot: phone, reminders button, blocked flag', () => {
-  it('/phone and /start phone ask with the share-contact keyboard and say why', async () => {
+  it('the moved bot answers /phone and a shared contact with the move notice and saves nothing (spec 3.6)', async () => {
     const h = harness()
+    const p = await player()
+    await h.text(p.telegramId, '/phone')
+    expect(String(h.lastReply().payload.text)).toContain(MOVE_HEADLINE)
+    await h.contact(p.telegramId, { user_id: p.telegramId, phone_number: nigerianPhone().slice(1) })
+    expect(String(h.lastReply().payload.text)).toContain(MOVE_HEADLINE)
+    expect((await reload(p.id)).phone).toBeNull()
+    expect(h.calls.some((c) => JSON.stringify(c.payload).includes('request_contact'))).toBe(false)
+  })
+
+  it('kept phone handlers: /phone asks with the share-contact keyboard and says why', async () => {
+    const h = harness('phone')
     const p = await player()
     await h.text(p.telegramId, '/phone')
     const ask = h.lastReply()
@@ -595,21 +623,13 @@ describe('bot: phone, reminders button, blocked flag', () => {
       resize_keyboard: true,
     })
 
-    await h.text(p.telegramId, '/start phone')
-    expect(h.replies()).toHaveLength(2)
-    expect(h.lastReply().payload.reply_markup).toMatchObject({ keyboard: [[{ request_contact: true }]] })
-
     // No account yet: open the app first
     await h.text(telegramId(), '/phone')
     expect(String(h.lastReply().payload.text)).toContain('Open Raffle Win once first')
-
-    // /help lists it
-    await h.text(p.telegramId, '/help')
-    expect(String(h.lastReply().payload.text)).toContain('/phone')
   })
 
-  it('saves the player’s own Nigerian number, removes the keyboard and offers the app', async () => {
-    const h = harness()
+  it('kept phone handlers: saves the player’s own Nigerian number, removes the keyboard and offers the app', async () => {
+    const h = harness('phone')
     const p = await player()
     const phone = nigerianPhone()
     await h.contact(p.telegramId, { user_id: p.telegramId, phone_number: phone.slice(1) })
@@ -622,8 +642,8 @@ describe('bot: phone, reminders button, blocked flag', () => {
     expect(open!.payload.reply_markup).toEqual({ inline_keyboard: [[{ text: 'Open Raffle Win', web_app: { url: APP_URL } }]] })
   })
 
-  it('refuses someone else’s contact (recorded as fraud), a foreign number, a number in use, and no account', async () => {
-    const h = harness()
+  it('kept phone handlers: refuses someone else’s contact (recorded as fraud), a foreign number, a number in use, and no account', async () => {
+    const h = harness('phone')
     const p = await player()
     const since = new Date(Date.now() - 1000)
     await h.contact(p.telegramId, { user_id: p.telegramId + 1, phone_number: nigerianPhone() })
@@ -687,7 +707,8 @@ describe('bot: phone, reminders button, blocked flag', () => {
     await db.update(users).set({ botBlockedAt: sql`now()` }).where(eq(users.id, p.id))
     await h.text(p.telegramId, '/start')
     expect((await reload(p.id)).botBlockedAt).toBeNull()
-    expect(String(h.lastReply().payload.text)).toContain('Welcome to Raffle Win')
+    // The moved bot's /start is the move notice (spec 3.6)
+    expect(String(h.lastReply().payload.text)).toContain(MOVE_HEADLINE)
   })
 
   it('allowing the bot to write (opened the Mini App without Start, so the first message got a 403) clears the mark, silently', async () => {

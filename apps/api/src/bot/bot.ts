@@ -1,156 +1,130 @@
 /**
- * The Telegram bot, served by the API as a webhook (no separate process).
- * It is the only door into Raffle Win: the Mini App opens from its menu
- * button and from the buttons below; referral links open the app directly
- * (https://t.me/<bot>?startapp=ref_<code>, which needs the bot's Main Mini
- * App set in BotFather).
+ * The old Telegram bot (spec 3.6). Raffle Win now lives on the web; the bot
+ * stays only as a bridge for the people who joined on Telegram. Served by the
+ * API as a webhook, and only when a bot token is configured.
+ *
+ * Every command and every message gets the move notice, "Raffle Win now lives
+ * on the web", with one URL button:
+ *   a Telegram account with no password yet   its own one-time account link
+ *                                             (claim#t=..., minted for this reply)
+ *   an account that has a password            the sign-in page
+ *   someone with no account                   the sign-up page, carrying the
+ *                                             referral code of /start ref_<code>
+ *
+ * Still registered, because they keep state right or answer buttons already
+ * in chats: the reminders on/off button, blocking and unblocking the bot, and
+ * the admin "Forgot a password?" button. Retired (no longer registered):
+ * /phone and shared contacts, and the hidden admin sign-in command with its
+ * chat flow.
  */
-import { Bot, InlineKeyboard, type Transformer } from 'grammy'
+import { Bot, InlineKeyboard, type Context, type Transformer } from 'grammy'
 import type { UserFromGetMe } from 'grammy/types'
 import type { Logger } from 'pino'
 import { eq } from 'drizzle-orm'
-import { parseStartParam, WHATSAPP_CHANNEL_URL } from '@raffwin/shared'
+import { parseStartParam } from '@raffwin/shared'
 import type { AppContext } from '../context'
-import { referralHints, users } from '../db/schema'
-import { escapeHtml } from '../lib/html'
-import { isFeatureOn } from '../services/features'
-import { installAdminLogin } from './admin-login'
-import { askForPhone, botStarted, installEngagement, isPhoneStart } from './engagement-bot'
+import { users } from '../db/schema'
+import { mintClaimLink } from '../services/messaging/claim-links'
+import { installAdminResetButton } from './admin-login'
+import { botStarted, installEngagement } from './engagement-bot'
 
 export interface BotOptions {
   token: string
   appUrl: string
   envLabel: string
   log: Logger
-  /** When given, the hidden admin sign-in command is installed (needs the database) */
+  /** The database and config: needed for the per-player link and the chat-state handlers */
   app?: AppContext
   /** Tests only: skip getMe and intercept every Bot API call */
   testing?: { botInfo: UserFromGetMe; transformer: Transformer }
 }
 
+export const MOVE_HEADLINE = 'Raffle Win now lives on the web'
+
+export interface MoveNotice {
+  text: string
+  button: { label: string; url: string }
+}
+
+/** A page on the web app */
+function page(appUrl: string, path: string): string {
+  return new URL(path, appUrl).toString()
+}
+
 /**
- * `/start ref_<code>` (from a https://t.me/<bot>?start=ref_<code> invite) for
- * someone with no account yet: keep the code so their first open of the app is
- * bound to that referrer. First invite wins; an existing account is never re-bound.
+ * What this Telegram user is told, and where the button goes. Mints a fresh
+ * account link for an unclaimed account on every call (voiding its earlier
+ * bot links), so the newest reply is the one that works.
  */
-async function rememberInvite(app: AppContext, telegramId: number, payload: string): Promise<void> {
-  const start = parseStartParam(payload.trim())
-  if (start?.kind !== 'referral') return
-  try {
-    const [existing] = await app.db.select({ id: users.id }).from(users).where(eq(users.telegramId, telegramId))
-    if (existing) return
-    await app.db.insert(referralHints).values({ telegramId, code: start.code }).onConflictDoNothing({ target: referralHints.telegramId })
-  } catch (error) {
-    // The welcome still goes out; the referral is the only thing lost, and the log says so
-    app.log.error({ err: error, telegramId }, 'could not remember a referral invite')
+export async function moveNotice(app: AppContext | undefined, appUrl: string, telegramId: number, startPayload = ''): Promise<MoveNotice> {
+  const head = `<b>${MOVE_HEADLINE}</b>`
+  const start = parseStartParam(startPayload.trim())
+  const [account] = app
+    ? await app.db.select({ id: users.id, status: users.status, passwordHash: users.passwordHash }).from(users).where(eq(users.telegramId, telegramId))
+    : []
+
+  if (!account) {
+    const ref = start?.kind === 'referral' ? start.code : null
+    return {
+      text: [head, '', 'Create your Raffle Win account on the web with your phone number or email. Enter raffles for phones, laptops, TVs and more, and watch every draw live.'].join('\n'),
+      // The referral code travels in the link (spec 1.7): /r/<code> stores it and opens sign-up
+      button: { label: 'Create my account', url: ref ? page(appUrl, `/r/${encodeURIComponent(ref)}`) : page(appUrl, '/signup') },
+    }
+  }
+  if (account.passwordHash === null && account.status === 'active' && app) {
+    const link = await mintClaimLink(app, app.db, { userId: account.id, source: 'bot', appUrl })
+    if (link) {
+      return {
+        text: [
+          head,
+          '',
+          'Your Raffle Win account, with your balance, entries and history, is waiting there. Tap the button to set a password for it. Then sign in on the web with your phone number or email.',
+          '',
+          '<i>The button is yours alone: it works once, for 14 days. Do not share it.</i>',
+        ].join('\n'),
+        button: { label: 'Set up my account', url: link.url },
+      }
+    }
+  }
+  return {
+    text: [head, '', 'Sign in on the web with your phone number or email and your password. Your balance, entries and history are all there.'].join('\n'),
+    button: { label: 'Sign in', url: page(appUrl, '/signin') },
   }
 }
 
 export function createBot(opts: BotOptions): Bot {
   const bot = new Bot(opts.token, opts.testing ? { botInfo: opts.testing.botInfo } : {})
   if (opts.testing) bot.api.config.use(opts.testing.transformer)
-  const openButton = () => new InlineKeyboard().webApp('Open Raffle Win', opts.appUrl)
-  // The WhatsApp channel (feature whatsapp_channel): guides and important updates
-  const channelOn = async () => (opts.app ? isFeatureOn(opts.app.db, 'whatsapp_channel', null) : true)
-  const withChannel = async () => {
-    const keyboard = openButton()
-    if (await channelOn()) keyboard.row().url('Join our WhatsApp channel', WHATSAPP_CHANNEL_URL)
-    return keyboard
-  }
   const envNote = opts.envLabel === 'production' ? '' : `\n\n<i>Test environment: no real money.</i>`
 
+  const reply = async (ctx: Context, payload = '') => {
+    if (!ctx.from || ctx.chat?.type !== 'private') return
+    const notice = await moveNotice(opts.app, opts.appUrl, ctx.from.id, payload)
+    await ctx.reply(notice.text + envNote, { parse_mode: 'HTML', reply_markup: new InlineKeyboard().url(notice.button.label, notice.button.url) })
+  }
+
   bot.command('start', async (ctx) => {
-    if (opts.app && ctx.from) {
-      await rememberInvite(opts.app, ctx.from.id, ctx.match)
-      // Pressing Start again after blocking the bot makes the player reachable again
-      await botStarted(opts.app, ctx.from.id)
-      // https://t.me/<bot>?start=phone: the app sends players here when it cannot ask for the number itself
-      if (isPhoneStart(ctx.match)) return askForPhone(ctx, opts.app, opts.appUrl)
-    }
-    const name = ctx.from?.first_name ? escapeHtml(ctx.from.first_name) : 'there'
-    await ctx.reply(
-      [
-        `<b>Welcome to Raffle Win, ${name}!</b>`,
-        '',
-        'Enter raffles for phones, laptops, TVs and more, and watch the draw happen live. Each raffle shows its prizes and how many winners it has.',
-        '',
-        'Tap the button below to open the app. There is nothing to sign up for.',
-        '',
-        'For guides, new raffles, winners and important notices, follow our WhatsApp channel too.',
-        envNote,
-      ].join('\n'),
-      { parse_mode: 'HTML', reply_markup: await withChannel() },
-    )
-  })
-
-  bot.command('help', async (ctx) => {
-    await ctx.reply(
-      [
-        '<b>Raffle Win</b>',
-        '',
-        '/start - open the app',
-        '/rules - how draws work',
-        '/phone - share your phone number',
-        '/community - our WhatsApp channel: guides and updates',
-        '/paysupport - help with a payment',
-        '/help - this message',
-        envNote,
-      ].join('\n'),
-      { parse_mode: 'HTML', reply_markup: await withChannel() },
-    )
-  })
-
-  bot.command('community', async (ctx) => {
-    if (!(await channelOn())) {
-      await ctx.reply('Open Raffle Win for the latest raffles and news.', { reply_markup: openButton() })
-      return
-    }
-    await ctx.reply(
-      [
-        '<b>Raffle Win community on WhatsApp</b>',
-        '',
-        'Follow our channel for:',
-        '• Guides: how to enter, top up, and collect a prize',
-        '• New raffles and draw times',
-        '• Winners and prize deliveries',
-        '• Important notices and changes',
-        '',
-        'It is free, and other followers cannot see your phone number.',
-      ].join('\n'),
-      { parse_mode: 'HTML', reply_markup: new InlineKeyboard().url('Join our WhatsApp channel', WHATSAPP_CHANNEL_URL).row().webApp('Open Raffle Win', opts.appUrl) },
-    )
-  })
-
-  bot.command('rules', async (ctx) => {
-    await ctx.reply(
-      [
-        '<b>Rules in short</b>',
-        '',
-        '1. You must be 18+ and resident in Nigeria. One account per person.',
-        '2. Each raffle has a fixed entry price in Raffs and a deadline. Entries close at the deadline.',
-        '3. One draw per raffle. A raffle has one prize or several (1st, 2nd, 3rd and so on); one ticket wins one prize.',
-        '4. Winners give their name, phone and nearest motor park on the KYC page. Prizes are delivered to that motor park, never to a home address.',
-        envNote,
-      ].join('\n'),
-      { parse_mode: 'HTML', reply_markup: openButton() },
-    )
-  })
-
-  // Required for bots that take Telegram Stars (Bot Developer Terms 6.2.1)
-  bot.command('paysupport', async (ctx) => {
-    await ctx.reply(
-      'For help with a payment, reply here with what happened and when. A member of the Raffle Win team will answer in this chat.',
-      { reply_markup: openButton() },
-    )
+    // Pressing Start again after blocking the bot makes the player reachable again
+    if (opts.app && ctx.from) await botStarted(opts.app, ctx.from.id)
+    await reply(ctx, ctx.match)
   })
 
   if (opts.app) {
-    installAdminLogin(bot, opts.app, opts.appUrl)
-    installEngagement(bot, opts.app, opts.appUrl)
+    installAdminResetButton(bot, opts.app, opts.appUrl)
+    installEngagement(bot, opts.app)
   }
 
+  // Every other command (/help, /phone, /rules, the old admin command, ...) and every message
   bot.on('message', async (ctx) => {
-    await ctx.reply('Open Raffle Win to enter raffles, or send /help for the commands.', { reply_markup: openButton() })
+    // Service messages (write_access_allowed is handled before this) are not someone writing to the bot
+    if (ctx.message.write_access_allowed || ctx.message.pinned_message) return
+    await reply(ctx)
+  })
+
+  // A button from an old message the bot no longer knows (the old admin sign-in, ...)
+  bot.on('callback_query:data', async (ctx) => {
+    await ctx.answerCallbackQuery({ text: `${MOVE_HEADLINE}.` })
+    await reply(ctx)
   })
 
   bot.catch((err) => {
@@ -160,23 +134,20 @@ export function createBot(opts: BotOptions): Bot {
   return bot
 }
 
-/** One-time setup per environment: commands, the menu button and the webhook. */
-export async function configureBot(
-  bot: Bot,
-  opts: { appUrl: string; webhookUrl: string; secret: string },
-): Promise<void> {
+/**
+ * One-time setup per environment for the moved bot: two commands, the menu
+ * button back to the command list (there is no Mini App to open any more), and
+ * the webhook without the update types nothing handles.
+ */
+export async function configureBot(bot: Bot, opts: { webhookUrl: string; secret: string }): Promise<void> {
   await bot.api.setMyCommands([
-    { command: 'start', description: 'Open Raffle Win' },
-    { command: 'rules', description: 'How the draws work' },
-    { command: 'phone', description: 'Share your phone number' },
-    { command: 'community', description: 'WhatsApp channel: guides and updates' },
-    { command: 'paysupport', description: 'Help with a payment' },
-    { command: 'help', description: 'Commands' },
+    { command: 'start', description: 'Where Raffle Win lives now' },
+    { command: 'help', description: 'Where Raffle Win lives now' },
   ])
-  await bot.api.setChatMenuButton({ menu_button: { type: 'web_app', text: 'Open', web_app: { url: opts.appUrl } } })
+  await bot.api.setChatMenuButton({ menu_button: { type: 'commands' } })
   await bot.api.setWebhook(opts.webhookUrl, {
     secret_token: opts.secret,
-    allowed_updates: ['message', 'callback_query', 'pre_checkout_query', 'my_chat_member'],
+    allowed_updates: ['message', 'callback_query', 'my_chat_member'],
     drop_pending_updates: false,
   })
 }

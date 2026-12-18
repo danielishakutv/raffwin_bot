@@ -25,7 +25,7 @@ import { escapeHtml } from '../lib/html'
 import { engagementSettings, inQuietHours } from './engagement'
 import { featureSql } from './features'
 import type { Tx } from './ledger'
-import { createBroadcast, openAppButton } from './notify'
+import { createBroadcast, enqueue, openAppButton } from './notify'
 
 /** Minutes before the deadline, furthest first */
 export const REMINDER_STAGES = [60, 30, 5] as const
@@ -96,13 +96,13 @@ export async function remindOne(ctx: AppContext, raffleId: string): Promise<{ st
     const need = plan ? Math.max(plan.threshold, minEntriesToDraw(prizes?.n ?? 1)) : minEntriesToDraw(prizes?.n ?? 1)
     const button = openAppButton(ctx, 'Open Raffle Win', `raffles/${raffleId}`)
 
-    // Entrants: their own message, with their tickets
+    // Entrants: their own message, with their tickets, on every channel that reaches them (spec 3.3)
     const holders = await tx
-      .select({ id: users.id, telegramId: users.telegramId, tickets: sql<number>`sum(${entries.qty})::int` })
+      .select({ id: users.id, tickets: sql<number>`sum(${entries.qty})::int` })
       .from(entries)
       .innerJoin(users, eq(users.id, entries.userId))
-      .where(and(eq(entries.raffleId, raffleId), eq(users.status, 'active'), sql`${users.botBlockedAt} is null`, sql`${featureSql('draw_reminders')} = true`))
-      .groupBy(users.id, users.telegramId)
+      .where(and(eq(entries.raffleId, raffleId), eq(users.status, 'active'), sql`${featureSql('draw_reminders')} = true`))
+      .groupBy(users.id)
     if (holders.length) {
       const below =
         plan && plan.fallback !== 'refund'
@@ -112,20 +112,18 @@ export async function remindOne(ctx: AppContext, raffleId: string): Promise<{ st
         raffle.entriesCount < need
           ? `\n\nIt has ${raffle.entriesCount} of the ${need} entries it needs to be drawn. If it is still short at the deadline, ${below}. Invite a friend to enter.`
           : ''
-      await tx
-        .insert(notifications)
-        .values(
-          holders.map((h) => ({
-            userId: h.id,
-            telegramId: h.telegramId,
-            kind: 'raffle_soon' as const,
-            text: `<b>${escapeHtml(raffle.prizeName)}: the draw is in ${when}</b>\n\nYou hold ${h.tickets} ${h.tickets === 1 ? 'ticket' : 'tickets'}. Open Raffle Win at ${at} (Lagos time) to watch the draw live.${short}`,
-            buttons: button ? [[button]] : null,
-            templateKey: `soon_${stage}`,
-            dedupeKey: `${dedupePrefix(raffleId)}${stage}:${raffle.deadline.getTime()}`,
-          })),
-        )
-        .onConflictDoNothing()
+      for (const h of holders) {
+        await enqueue(tx, {
+          userId: h.id,
+          kind: 'raffle_soon',
+          title: `${raffle.prizeName}: the draw is in ${when}`,
+          text: `<b>${escapeHtml(raffle.prizeName)}: the draw is in ${when}</b>\n\nYou hold ${h.tickets} ${h.tickets === 1 ? 'ticket' : 'tickets'}. Open Raffle Win at ${at} (Lagos time) to watch the draw live.${short}`,
+          buttons: button ? [[button]] : null,
+          link: `/raffles/${raffleId}`,
+          templateKey: `soon_${stage}`,
+          dedupeKey: `${dedupePrefix(raffleId)}${stage}:${raffle.deadline.getTime()}`,
+        })
+      }
     }
 
     // Everyone else: last chance, unless it is sold out or the middle of the night

@@ -383,7 +383,7 @@ describe('Send Raffs', () => {
     const [row] = await db.select().from(raffsTransfers).where(eq(raffsTransfers.id, res.body.id))
     expect(row).toMatchObject({ fromUserId: from.userId, toUserId: to.userId, raffs: 30, note: 'For your entry <3', outLedgerId: out?.id, inLedgerId: inn?.id })
 
-    const [note] = await db.select().from(notifications).where(and(eq(notifications.userId, to.userId), eq(notifications.kind, 'transfer')))
+    const [note] = await db.select().from(notifications).where(and(eq(notifications.userId, to.userId), eq(notifications.channel, 'telegram'), eq(notifications.kind, 'transfer')))
     expect(note).toMatchObject({ status: 'pending', dedupeKey: `transfer:${res.body.id}`, telegramId: to.telegramId })
     expect(note?.text).toContain(`@${from.username} sent you 30 Raffs`)
     expect(note?.text).toContain('For your entry &lt;3')
@@ -442,7 +442,7 @@ describe('Send Raffs', () => {
     expect(new Set(results.map((r) => r.body.id)).size).toBe(1)
     expect(await balanceOf(from.userId)).toBe(80)
     expect(await balanceOf(to.userId)).toBe(20)
-    const sent = await db.select().from(notifications).where(and(eq(notifications.userId, to.userId), eq(notifications.kind, 'transfer')))
+    const sent = await db.select().from(notifications).where(and(eq(notifications.userId, to.userId), eq(notifications.channel, 'telegram'), eq(notifications.kind, 'transfer')))
     expect(sent).toHaveLength(1)
   })
 
@@ -480,7 +480,7 @@ describe('Send Raffs', () => {
     expect(await balanceOf(from.userId)).toBe(0)
     expect(await balanceOf(to.userId)).toBe(20)
     expect(await db.select().from(raffsTransfers).where(eq(raffsTransfers.fromUserId, from.userId))).toHaveLength(1)
-    const sent = await db.select().from(notifications).where(and(eq(notifications.userId, to.userId), eq(notifications.kind, 'transfer')))
+    const sent = await db.select().from(notifications).where(and(eq(notifications.userId, to.userId), eq(notifications.channel, 'telegram'), eq(notifications.kind, 'transfer')))
     expect(sent).toHaveLength(1)
   })
 

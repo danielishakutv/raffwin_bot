@@ -2,11 +2,6 @@
  * The bot's side of engagement:
  *
  *   reminders:off / reminders:on   the button under every reminder and offer
- *   /phone, /start phone           asks for the player's number with Telegram's
- *                                  "share contact" button (the app links here
- *                                  when it cannot ask for the number itself)
- *   a shared contact               saved as the player's verified phone, only
- *                                  when it is their own Telegram account
  *   my_chat_member                 blocking the bot marks the player unreachable
  *                                  (the outbox stops queueing for them); starting
  *                                  it again clears that
@@ -16,6 +11,11 @@
  *                                  message them: reachable again, silently
  *
  * Needs the database, so it is installed only when the bot has an AppContext.
+ *
+ * Retired with the web app (spec 3.6), no longer registered: /phone and the
+ * shared-contact handler (phones are verified by a code on the web now).
+ * askForPhone and installPhoneSharing are kept, unregistered, so the flow can
+ * be read and restored.
  */
 import { InlineKeyboard, Keyboard, type Bot, type Context } from 'grammy'
 import type { InlineKeyboardButton, InlineKeyboardMarkup } from 'grammy/types'
@@ -124,9 +124,7 @@ function flippedKeyboard(markup: InlineKeyboardMarkup | undefined, nowOn: boolea
   return { inline_keyboard: rows }
 }
 
-export function installEngagement(bot: Bot, app: AppContext, appUrl: string): void {
-  const openButton = () => new InlineKeyboard().webApp('Open Raffle Win', appUrl)
-
+export function installEngagement(bot: Bot, app: AppContext): void {
   bot.callbackQuery([REMINDERS_OFF, REMINDERS_ON], async (ctx) => {
     const on = ctx.callbackQuery.data === REMINDERS_ON
     const user = await accountOf(app, ctx.from.id)
@@ -147,6 +145,30 @@ export function installEngagement(bot: Bot, app: AppContext, appUrl: string): vo
       app.log.warn({ err: error, telegramId: ctx.from.id }, 'could not update the reminders button')
     }
   })
+
+  // Service message: the player allowed the bot to write to them (Mini App, login widget, ...). No reply.
+  bot.on('message:write_access_allowed', async (ctx) => {
+    if (ctx.chat.type !== 'private') return
+    try {
+      await setBotBlocked(app, ctx.chat.id, false)
+    } catch (error) {
+      app.log.error({ err: error, telegramId: ctx.chat.id }, 'could not clear bot_blocked_at on write_access_allowed')
+    }
+  })
+
+  bot.on('my_chat_member', async (ctx) => {
+    const update = ctx.myChatMember
+    if (update.chat.type !== 'private') return
+    const status = update.new_chat_member.status
+    // kicked = the player blocked the bot; member = unblocked (or started it)
+    if (status === 'kicked') await setBotBlocked(app, update.chat.id, true)
+    else if (status === 'member') await setBotBlocked(app, update.chat.id, false)
+  })
+}
+
+/** /phone and a shared contact saved as the verified phone. Retired (spec 3.6): not registered by the bot. */
+export function installPhoneSharing(bot: Bot, app: AppContext, appUrl: string): void {
+  const openButton = () => new InlineKeyboard().webApp('Open Raffle Win', appUrl)
 
   bot.command('phone', (ctx) => askForPhone(ctx, app, appUrl))
 
@@ -215,24 +237,5 @@ export function installEngagement(bot: Bot, app: AppContext, appUrl: string): vo
       { parse_mode: 'HTML', reply_markup: done },
     )
     await ctx.reply('Back to the raffles whenever you are ready.', { reply_markup: openButton() })
-  })
-
-  // Service message: the player allowed the bot to write to them (Mini App, login widget, ...). No reply.
-  bot.on('message:write_access_allowed', async (ctx) => {
-    if (ctx.chat.type !== 'private') return
-    try {
-      await setBotBlocked(app, ctx.chat.id, false)
-    } catch (error) {
-      app.log.error({ err: error, telegramId: ctx.chat.id }, 'could not clear bot_blocked_at on write_access_allowed')
-    }
-  })
-
-  bot.on('my_chat_member', async (ctx) => {
-    const update = ctx.myChatMember
-    if (update.chat.type !== 'private') return
-    const status = update.new_chat_member.status
-    // kicked = the player blocked the bot; member = unblocked (or started it)
-    if (status === 'kicked') await setBotBlocked(app, update.chat.id, true)
-    else if (status === 'member') await setBotBlocked(app, update.chat.id, false)
   })
 }

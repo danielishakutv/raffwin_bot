@@ -77,8 +77,7 @@ describe('migration 0028 in the database', () => {
     const key = `same:${randomUUID()}`
     expect(await enqueue(db, { userId: m.userId, kind: 'system', text: 'x', dedupeKey: key })).toBe('queued')
     expect(await enqueue(db, { userId: m.userId, kind: 'system', text: 'x', dedupeKey: key })).toBe('duplicate')
-    // The same key on another channel is another message
-    await db.insert(notifications).values({ userId: m.userId, telegramId: null, channel: 'inapp', kind: 'system', text: 'x', dedupeKey: key, status: 'sent' })
+    // The same key on another channel is another message: enqueue writes the inbox copy under it too (spec 3.3)
     const rows = await db.select().from(notifications).where(eq(notifications.dedupeKey, key))
     expect(rows.map((r) => r.channel).sort()).toEqual(['inapp', 'telegram'])
     // A Telegram row must name the chat

@@ -80,9 +80,11 @@ describe('password reset through Telegram', () => {
     // Locked out of the bot sign-in by wrong answers
     await db.insert(adminLoginFlows).values({ telegramId: a.tg, chatId: a.tg, step: 'idle', failedCount: 3, lockedUntil: new Date(Date.now() + 3_600_000), expiresAt: new Date() })
 
+    // The bot sign-in command is retired with the web app (spec 3.6): it gets the move notice and no prompt,
+    // but a "Forgot a password?" button already in a chat still works (spec 4.1)
     await bot.command(a.tg, '/staffdesk')
     const prompt = bot.sent().at(-1)!.payload
-    expect(JSON.stringify(prompt.reply_markup)).toContain(ADMIN_RESET_CALLBACK)
+    expect(JSON.stringify(prompt.reply_markup)).not.toContain(ADMIN_RESET_CALLBACK)
     await bot.press(a.tg, ADMIN_RESET_CALLBACK)
     const token = bot.resetToken()
     expect(token).toBeTruthy()

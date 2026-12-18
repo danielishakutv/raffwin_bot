@@ -32,6 +32,12 @@ export const FIRST_SIGNIN_CLAIM = '*first-signin*'
 export const ADMIN_RESET_CALLBACK = 'admin_pw_reset'
 const forgotButton = () => new InlineKeyboard().text('Forgot a password?', ADMIN_RESET_CALLBACK)
 
+/**
+ * The whole bot sign-in: the hidden command, the master/username/password
+ * chat flow and the reset button. Retired with the web app (spec 3.6): the
+ * bot no longer registers it (bot/bot.ts installs only the reset button
+ * below). Kept, not deleted, so the flow can be read and restored.
+ */
 export function installAdminLogin(bot: Bot, app: AppContext, appUrl: string): void {
   const command = app.config.ADMIN_BOT_COMMAND
 
@@ -44,6 +50,17 @@ export function installAdminLogin(bot: Bot, app: AppContext, appUrl: string): vo
     await ctx.reply(started === 'locked' ? FAILED_REPLY : masterPrompt(app.config), { reply_markup: forgotButton() })
   })
 
+  installAdminResetButton(bot, app, appUrl)
+  installAdminChatFlow(bot, app, appUrl)
+}
+
+/**
+ * "Forgot a password?" under an admin sign-in prompt already in a chat: a
+ * one-time reset link for the admin bound to this Telegram account. Still
+ * installed while a bot token exists (spec 4.1: the Telegram-only admin paths
+ * keep working), though nothing shows the button any more.
+ */
+export function installAdminResetButton(bot: Bot, app: AppContext, appUrl: string): void {
   // Forgotten master or admin password: a one-time link for the admin bound to this Telegram account
   bot.callbackQuery(ADMIN_RESET_CALLBACK, async (ctx) => {
     await ctx.answerCallbackQuery()
@@ -70,6 +87,10 @@ export function installAdminLogin(bot: Bot, app: AppContext, appUrl: string): vo
     )
   })
 
+}
+
+/** The master password, username and password typed into the chat after the command (retired with it) */
+function installAdminChatFlow(bot: Bot, app: AppContext, appUrl: string): void {
   // Runs before the generic message handler; passes through anything that is not part of a sign-in
   bot.on('message:text', async (ctx, next) => {
     if (ctx.chat.type !== 'private' || ctx.message.text.startsWith('/')) return next()

@@ -19,7 +19,7 @@
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm'
 import type { AppContext } from '../context'
 import type { Db } from '../db/client'
-import { comebackOffers, notifications, users, type NotificationButton } from '../db/schema'
+import { comebackOffers, notifications, users, type NotificationButton, type UserRow } from '../db/schema'
 import { firstName } from '../lib/html'
 import { comebackText, REMINDER_TEXTS, REMINDERS_OFF, renderReminder, TURN_OFF_LABEL } from './engagement-messages'
 import { featureSql, isFeatureOn } from './features'
@@ -197,10 +197,32 @@ export async function runEngagementOnce(ctx: AppContext): Promise<EngagementCoun
   return counts
 }
 
-/** Who may get a bot nudge at all: active, reachable, not opted out, with an account. */
-/** Reminders and offers go by the bot today, so only players with a Telegram account are reached */
-function reachable() {
-  return and(eq(users.status, 'active'), isNull(users.botBlockedAt), isNull(users.remindersOptOutAt), isNotNull(users.signedUpAt), isNotNull(users.telegramId))
+/**
+ * Who may get a nudge at all (spec 8.3.2): active, not opted out, with an
+ * account, and reachable on a channel that carries it: the bot (a Telegram
+ * account with no password yet, that has not blocked it), or a verified email
+ * with contact_email on when the kind is in messaging.email_kinds. Reminders
+ * never go to the inbox or by SMS, so a player with neither is skipped.
+ */
+function reachable(emailTakes: boolean) {
+  const byBot = sql`(${users.telegramId} is not null and ${users.botBlockedAt} is null and ${users.passwordHash} is null)`
+  const byEmail = emailTakes ? sql`(${users.email} is not null and ${users.contactEmail})` : sql`false`
+  return and(eq(users.status, 'active'), isNull(users.remindersOptOutAt), isNotNull(users.signedUpAt), sql`(${byBot} or ${byEmail})`)
+}
+
+/** The same rule on a row read under its lock */
+function reachableRow(
+  u: Pick<UserRow, 'status' | 'remindersOptOutAt' | 'telegramId' | 'botBlockedAt' | 'passwordHash' | 'email' | 'contactEmail'>,
+  emailTakes: boolean,
+): boolean {
+  if (u.status !== 'active' || u.remindersOptOutAt) return false
+  const byBot = u.telegramId !== null && !u.botBlockedAt && u.passwordHash === null
+  return byBot || (emailTakes && u.email !== null && u.contactEmail)
+}
+
+/** Whether messaging.email_kinds lets this nudge go by email */
+async function emailTakes(db: Pick<Db, 'select'>, kind: 'reminder' | 'comeback'): Promise<boolean> {
+  return (await getSetting(db, 'messaging.email_kinds')).includes(kind)
 }
 
 async function makeComebackOffers(ctx: AppContext, s: EngagementSettings, counts: EngagementCounts): Promise<Set<string>> {
@@ -210,13 +232,14 @@ async function makeComebackOffers(ctx: AppContext, s: EngagementSettings, counts
   const nowMs = ctx.now()
   const cutoff = new Date(nowMs - s.comebackAfterHours * HOUR_MS)
   const cooldownFrom = new Date(nowMs - s.comebackCooldownDays * DAY_MS)
+  const byEmail = await emailTakes(ctx.db, 'comeback')
 
   const due = await ctx.db
     .select({ id: users.id })
     .from(users)
     .where(
       and(
-        reachable(),
+        reachable(byEmail),
         lte(users.lastSeenAt, cutoff),
         sql`${featureSql('comeback_offer')} = true`,
         // One offer per spell away, and none within the cooldown of the last one
@@ -233,7 +256,7 @@ async function makeComebackOffers(ctx: AppContext, s: EngagementSettings, counts
       const made = await ctx.db.transaction(async (tx) => {
         const [u] = await tx.select().from(users).where(eq(users.id, id)).for('update')
         // Opened the app, opted out or blocked the bot since the list was read
-        if (!u || u.telegramId === null || !u.lastSeenAt || u.lastSeenAt > cutoff || u.status !== 'active' || u.botBlockedAt || u.remindersOptOutAt) {
+        if (!u || !u.lastSeenAt || u.lastSeenAt > cutoff || !reachableRow(u, byEmail)) {
           return false
         }
         const sendAt = inQuietHours(nowMs, s.quietStartHour, s.quietEndHour) ? afterQuietHours(nowMs, s) : nowMs
@@ -302,11 +325,10 @@ async function queueDueReminders(
         dueAt: sql<string>`${users.nextReminderAt}::text`,
       })
       .from(users)
-      .where(and(reachable(), lte(users.nextReminderAt, now), sql`${featureSql('reminders')} = true`))
+      .where(and(reachable(await emailTakes(ctx.db, 'reminder')), lte(users.nextReminderAt, now), sql`${featureSql('reminders')} = true`))
       .orderBy(asc(users.nextReminderAt))
       .limit(TICK_LIMIT)
-    // reachable() already leaves out players without Telegram; this narrows the type
-  ).filter((u): u is typeof u & { telegramId: number } => u.telegramId !== null && !skip.has(u.id))
+  ).filter((u) => !skip.has(u.id))
   if (due.length === 0) return
 
   // Only if the schedule is still the one read here: an app open in between resets it, and wins

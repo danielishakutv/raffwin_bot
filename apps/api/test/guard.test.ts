@@ -270,7 +270,7 @@ describe('below the threshold at the deadline', () => {
     expect(seen.winners[0]?.prizeItem).toMatch(/^₦[\d,]+ airtime$/)
 
     // Each winner was told
-    const won = await db.select().from(notifications).where(and(eq(notifications.kind, 'raffle_won'), sql`${notifications.dedupeKey} like ${`won:${raffle.id}:c%`}`))
+    const won = await db.select().from(notifications).where(and(eq(notifications.kind, 'raffle_won'), eq(notifications.channel, 'telegram'), sql`${notifications.dedupeKey} like ${`won:${raffle.id}:c%`}`))
     expect(won).toHaveLength(rewards.length)
 
     // Finance counts the rewards as the prize cost
@@ -288,7 +288,8 @@ describe('below the threshold at the deadline', () => {
     expect(sent.body).toMatchObject({ status: 'sent', network: 'MTN', sentReference: 'VTU-12345' })
     expect((await http.post(`/admin/v1/rewards/${rewards[0]!.id}/sent`).set(boss).send({ network: 'MTN', reference: 'again' })).status).toBe(400)
     const told = await db.select().from(notifications).where(eq(notifications.dedupeKey, `reward_sent:${rewards[0]!.id}`))
-    expect(told).toHaveLength(1)
+    // Once per channel that reaches the player (spec 3.3): one Telegram message among them
+    expect(told.filter((n) => n.channel === 'telegram')).toHaveLength(1)
   })
 
   it('pays Raffs straight into wallets when the plan says Raffs', async () => {

@@ -38,7 +38,7 @@ describe('bulk balance adjustment', () => {
     expect(res.body.result).toMatchObject({ players: 3, raffsEach: 250, raffsTotal: 750, playersTold: 3 })
     expect(res.body.summary).toMatch(/^Credit 250 Raffs each to 3 players \(750 Raffs in all\): @/)
     expect(await balances(ids)).toEqual(Object.fromEntries(ids.map((id) => [id, 250])))
-    const msgs = await db.select().from(notifications).where(and(inArray(notifications.userId, ids), eq(notifications.kind, 'credit')))
+    const msgs = await db.select().from(notifications).where(and(inArray(notifications.userId, ids), eq(notifications.channel, 'telegram'), eq(notifications.kind, 'credit')))
     expect(msgs).toHaveLength(3)
     const [audit] = await db.select().from(auditLog).where(and(eq(auditLog.action, 'direct.balance_adjustment_bulk'), eq(auditLog.targetId, res.body.id)))
     expect(audit).toBeDefined()
