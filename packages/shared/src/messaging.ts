@@ -7,7 +7,7 @@
 import { z } from 'zod'
 import type { NotificationKind } from './admin-types'
 import type { Page } from './types'
-import { normalizeEmail } from './validation'
+import { emailProblem } from './validation'
 
 export * from './sms'
 
@@ -259,7 +259,10 @@ const emailField = z
   .string()
   .trim()
   .max(254)
-  .refine((v) => normalizeEmail(v) !== null, 'That email does not look right')
+  .superRefine((v, ctx) => {
+    const message = emailProblem(v)
+    if (message) ctx.addIssue({ code: 'custom', message })
+  })
   .transform((v) => v.toLowerCase())
 
 export const paystackConfig = z.object({

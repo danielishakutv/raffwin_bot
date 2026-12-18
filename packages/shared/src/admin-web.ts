@@ -12,7 +12,7 @@ import { reasonBody } from './admin-schemas'
 import type { AdminMe, AdminRole } from './admin-types'
 import type { Page } from './types'
 import { PAYMENT_FLAG_REASONS, TOPUP_METHODS, TOPUP_ORDER_STATUSES, type PaymentFlagReason, type TopupMethod, type TopupOrderStatus } from './topup-math'
-import { normalizeEmail } from './validation'
+import { emailProblem } from './validation'
 
 /* ============================================================================
  * Sign-in: the second step (spec 4.1, 8.4.1, 8.4.3)
@@ -84,7 +84,10 @@ const adminEmail = z
   .string()
   .trim()
   .max(254)
-  .refine((v) => normalizeEmail(v) !== null, 'That email does not look right')
+  .superRefine((v, ctx) => {
+    const message = emailProblem(v)
+    if (message) ctx.addIssue({ code: 'custom', message })
+  })
   .transform((v) => v.toLowerCase())
 
 /** POST /me/email/start: a code goes to the NEW address */

@@ -10,6 +10,12 @@
  *                                  /auth/signup/verify
  *   POST /v1/account/password/first  the same, for a session from /auth/telegram
  *
+ * One account per person: on both paths a code goes to the contact given,
+ * whether or not it is on another account, so the start never says which it
+ * is (spec 8.1.6). A contact on another account is refused only at verify,
+ * after the code proved control of it (409 CONTACT_IN_USE, spec 8.1.9), and
+ * nothing changes on either account.
+ *
  * Balance, entries and referrals stay on the row. A link is void once the
  * account has a password (409 "This account is already set up. Sign in.").
  */
