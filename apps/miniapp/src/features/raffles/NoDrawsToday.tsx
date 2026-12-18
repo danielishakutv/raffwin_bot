@@ -34,7 +34,7 @@ export function NoDrawsToday({ className }: { className?: string }) {
       <h3 className="text-[19px] font-bold">No draws today</h3>
       <p className="max-w-[30ch] text-[14px] text-mist">{quipForToday()}</p>
       <p className="mt-1 max-w-[32ch] text-[12.5px] text-haze">
-        {alerts ? 'We will message you on Telegram the moment the next raffle opens.' : 'Check back later today for the next raffle.'}
+        {alerts ? 'Your inbox tells you the moment the next raffle opens.' : 'Check back later today for the next raffle.'}
       </p>
       <ChannelNudge className="mt-2" />
     </section>

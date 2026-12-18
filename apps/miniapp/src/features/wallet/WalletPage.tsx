@@ -1,7 +1,7 @@
 import { motion } from 'framer-motion'
-import { ArrowUpRight, ChevronRight, Send } from 'lucide-react'
+import { ArrowUpRight, ChevronRight, Plus, Send } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { staggerContainer, popIn } from '@/components/motion'
 import { BalanceAmount, BalanceToggle } from '@/components/ui/Balance'
 import { BouncyButton } from '@/components/ui/BouncyButton'
@@ -14,14 +14,18 @@ import { sound } from '@/services/sound'
 import { useAppStore } from '@/store/useAppStore'
 import { TRANSACTION_ICONS, transactionKind } from '@/features/profile/transactionMeta'
 import { SendRaffsSheet } from '@/features/transfer/SendRaffsSheet'
+import { InboxBell } from '@/features/inbox/InboxBell'
 import { RedeemCode } from './RedeemCode'
+import { useTopupEnabled } from './topupState'
 
 /**
- * My Raffs: the balance, a voucher code to redeem, Send Raffs, and recent
- * activity, with this hour's rate (information only). Raffs are not sold in
- * the app (19 Oct): no packages or payment links here, by design.
+ * My Raffs: the balance, "Add Raffs" (buying with Paystack, docs/WEB-APP-SPEC.md
+ * 5.3, shown only while buying is available), a voucher code to redeem, Send
+ * Raffs, and recent activity, with this hour's rate.
  */
 export function WalletPage() {
+  const navigate = useNavigate()
+  const canBuy = useTopupEnabled()
   const balance = useAppStore((s) => s.balance)
   const transactions = useAppStore((s) => s.transactions)
   // Send Raffs and Redeem codes are switchable features: they can appear or vanish while the app is open
@@ -39,9 +43,12 @@ export function WalletPage() {
 
   return (
     <motion.div variants={staggerContainer} initial="hidden" animate="show" className="flex flex-col gap-4">
-      <motion.header variants={popIn}>
-        <h1 className="text-[24px] font-bold">Wallet</h1>
-        <p className="text-[13px] text-mist">Your Raffs and everything that moved them.</p>
+      <motion.header variants={popIn} className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <h1 className="text-[24px] font-bold">Wallet</h1>
+          <p className="text-[13px] text-mist">Your Raffs and everything that moved them.</p>
+        </div>
+        <InboxBell />
       </motion.header>
 
       <motion.section variants={popIn} className="surface flex flex-col gap-4 rounded-card p-4">
@@ -61,6 +68,11 @@ export function WalletPage() {
           </Link>
         </div>
         <RateChip className="self-start" />
+        {canBuy && (
+          <BouncyButton size="lg" block pulse={balance === 0} icon={<Plus size={20} />} onClick={() => navigate('/wallet/topup')}>
+            Add Raffs
+          </BouncyButton>
+        )}
         {canSend && (
           <BouncyButton variant="secondary" block icon={<Send size={18} />} onClick={() => setSendOpen(true)}>
             Send Raffs to a friend

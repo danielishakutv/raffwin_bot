@@ -8,7 +8,6 @@ import { EmptyState } from '@/components/ui/EmptyState'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { PrizeVisual } from '@/components/ui/PrizeVisual'
 import { medalClass, prizeLabel } from '@/data/prizes'
-import { useBackButton } from '@/hooks/useBackButton'
 import { formatDateTime } from '@/services/format'
 import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
@@ -18,7 +17,6 @@ export function WinsPage() {
   const navigate = useNavigate()
   const wins = useMyWins()
   const profile = useAppStore((s) => s.profile)
-  useBackButton(true, () => navigate('/profile'))
 
   const needsDetails = profile && !profile.kycComplete
 

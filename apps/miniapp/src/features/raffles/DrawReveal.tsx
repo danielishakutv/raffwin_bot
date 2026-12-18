@@ -1,6 +1,6 @@
 /**
  * The prize places of a raffle whose deadline has passed. The server draws;
- * this never does (except the demo build, which has no server).
+ * this screen only shows the result.
  *
  *   drawing  the deadline passed and the result is a few seconds away; or,
  *            under the minimum entries, the raffle is about to be refunded
@@ -9,9 +9,7 @@
  */
 import { motion } from 'framer-motion'
 import { Clapperboard, PartyPopper, Trophy, Undo2 } from 'lucide-react'
-import { useEffect, useRef } from 'react'
 import { minEntriesToDraw } from '@raffwin/shared'
-import { usingRealApi } from '@/api'
 import { BouncyButton } from '@/components/ui/BouncyButton'
 import { cn } from '@/components/ui/cn'
 import { Spinner } from '@/components/ui/Spinner'
@@ -23,24 +21,12 @@ import { useDrawShow } from './drawShow'
 
 export function DrawReveal({ raffle }: { raffle: Raffle }) {
   const me = useAppStore((s) => s.profile?.username ?? null)
-  const drawRaffle = useAppStore((s) => s.drawRaffle)
   const play = useDrawShow((s) => s.play)
   const total = raffle.winners.length
   const need = minEntriesToDraw(total)
   const tooFew = raffle.entriesCount < need
   const places = [...raffle.winners].sort((a, b) => a.position - b.position)
   const mine = places.filter((w) => !!me && w.username === me)
-
-  // Demo build only: no server to draw, so the app plays its part once
-  const asked = useRef(false)
-  useEffect(() => {
-    if (usingRealApi || raffle.drawnAt || asked.current) return
-    asked.current = true
-    drawRaffle(raffle.id).then(
-      () => play(raffle.id),
-      (error: unknown) => console.warn('[draw] demo draw failed', error),
-    )
-  }, [raffle.id, raffle.drawnAt, drawRaffle, play])
 
   if (!raffle.drawnAt) {
     return tooFew ? (
@@ -71,7 +57,7 @@ export function DrawReveal({ raffle }: { raffle: Raffle }) {
           <PartyPopper size={26} />
           <div>
             <p className="font-display text-lg font-extrabold leading-tight">You won!</p>
-            <p className="text-[13px] font-semibold opacity-80">{mine.map((w) => w.prizeItem).join(' and ')}. Check the bot for what happens next.</p>
+            <p className="text-[13px] font-semibold opacity-80">{mine.map((w) => w.prizeItem).join(' and ')}. Your inbox says what happens next.</p>
           </div>
         </div>
       )}

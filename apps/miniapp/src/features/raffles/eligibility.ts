@@ -2,11 +2,45 @@
  * Whether this player may enter a raffle: the tags on their profile, then the raffle's entry rules
  * measured against their numbers. The server checks again on entry; this only spares a pointless tap.
  */
-import { canEnter, ineligibleText, meetsCondition, meetsRule, unmetText, type EntryCondition, type EntryRule, type Eligibility, type PlayerStats } from '@raffwin/shared'
+import {
+  canEnter,
+  conditionText,
+  ineligibleText,
+  meetsCondition,
+  meetsRule,
+  unmetText,
+  type EntryCondition,
+  type EntryRule,
+  type Eligibility,
+  type PlayerStats,
+} from '@raffwin/shared'
 import type { Raffle } from '@/data/types'
 import { useAppStore } from '@/store/useAppStore'
 
 const OPEN: Eligibility = { ok: true }
+
+/*
+ * The shared wording of the "verified phone" condition still tells players to
+ * share their number from Telegram (packages/shared/src/entry-rules.ts, owned
+ * by the foundation package; a change is requested there). Until it changes,
+ * the player screens say what works on the web. Once the shared text is
+ * fixed this finds nothing and changes nothing.
+ */
+const OLD_PHONE_NEED = 'Share your phone number from Telegram'
+const WEB_PHONE_NEED = 'Add and verify your phone number in Profile'
+function webWording(text: string): string {
+  return text.split(OLD_PHONE_NEED).join(WEB_PHONE_NEED)
+}
+
+/** conditionText, in the web app's words */
+export function playerConditionText(c: EntryCondition, s?: PlayerStats): string {
+  return webWording(conditionText(c, s))
+}
+
+/** unmetText, in the web app's words */
+export function playerUnmetText(rules: EntryRule[], s: PlayerStats, lead?: string): string {
+  return webWording(unmetText(rules, s, lead))
+}
 
 /**
  * The player's numbers as the server will measure them for this raffle: the live balance from the
@@ -30,7 +64,7 @@ export function useEligibility(raffle: Raffle | null): { ok: boolean; text: stri
   if (!e.ok) return { ok: false, text: ineligibleText(e, raffle?.audience) }
   const rules = raffle?.audience?.rules ?? []
   if (!rules.length || !stats) return { ok: true, text: '' }
-  const unmet = unmetText(rules, stats)
+  const unmet = playerUnmetText(rules, stats)
   return unmet ? { ok: false, text: unmet } : { ok: true, text: '' }
 }
 

@@ -9,7 +9,6 @@ import { EmptyState } from '@/components/ui/EmptyState'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { PrizeVisual } from '@/components/ui/PrizeVisual'
 import { RaffsCoin } from '@/components/ui/RaffsCoin'
-import { useBackButton } from '@/hooks/useBackButton'
 import { useNow } from '@/hooks/useNow'
 import { getRaffleStatus, STATUS_LABEL } from '@/data/raffleStatus'
 import { formatDateTime, formatInt } from '@/services/format'
@@ -23,7 +22,6 @@ export function EntriesPage() {
   const entries = useAppStore((s) => s.entries)
   const raffles = useAppStore((s) => s.raffles)
   const now = useNow(1000)
-  useBackButton(true, () => navigate('/profile'))
 
   const tone = { open: 'mint', closing_soon: 'magenta', drawing: 'sun', drawn: 'neutral' } as const
 

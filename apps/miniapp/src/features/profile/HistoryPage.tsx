@@ -1,12 +1,10 @@
 import { motion } from 'framer-motion'
 import { ArrowUpRight, Receipt } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import { staggerContainer, popIn } from '@/components/motion'
 import { cn } from '@/components/ui/cn'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { PageHeader } from '@/components/ui/PageHeader'
-import { useBackButton } from '@/hooks/useBackButton'
 import type { Transaction } from '@/data/types'
 import { formatDateTime, formatInt, formatNaira } from '@/services/format'
 import { sound } from '@/services/sound'
@@ -16,10 +14,8 @@ import { TRANSACTION_ICONS, transactionKind } from './transactionMeta'
 type Filter = 'all' | 'in' | 'out'
 
 export function HistoryPage() {
-  const navigate = useNavigate()
   const transactions = useAppStore((s) => s.transactions)
   const [filter, setFilter] = useState<Filter>('all')
-  useBackButton(true, () => navigate('/profile'))
 
   const list = useMemo(
     () => transactions.filter((t) => (filter === 'all' ? true : filter === 'in' ? t.raffs > 0 : t.raffs < 0 || t.status === 'failed')),

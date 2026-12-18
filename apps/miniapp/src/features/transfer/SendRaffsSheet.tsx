@@ -14,6 +14,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { toast } from '@/components/ui/toastStore'
 import type { TransferLimits, TransferRecipient } from '@/data/types'
 import { PhoneSheet } from '@/features/phone/PhoneShare'
+import { usePhoneRequirementMet } from '@/features/profile/contactRule'
 import { burst } from '@/services/confetti'
 import { formatInt } from '@/services/format'
 import { haptics } from '@/services/haptics'
@@ -42,7 +43,8 @@ const normalize = (raw: string) => raw.trim().replace(/^@/, '').toLowerCase()
  */
 export function SendRaffsSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   const balance = useAppStore((s) => s.balance)
-  const hasPhone = useAppStore((s) => !!s.profile?.phone)
+  // A verified phone, or a verified email while phone codes are off (spec 8.1.14); the server checks the same
+  const hasPhone = usePhoneRequirementMet()
   const myUsername = useAppStore((s) => s.profile?.username ?? '')
   const sendRaffs = useAppStore((s) => s.sendRaffs)
 
@@ -303,7 +305,7 @@ export function SendRaffsSheet({ open, onClose }: { open: boolean; onClose: () =
               <p className="text-[13px] text-mist">
                 Your balance after: <span className="nums font-bold text-cloud">{formatInt(balance - amount)}</span> {raffsWord(balance - amount)}
               </p>
-              {!hasPhone && <p className="text-[13px] text-mist">Sending Raffs needs your phone number on the account. It takes one tap.</p>}
+              {!hasPhone && <p className="text-[13px] text-mist">Sending Raffs needs your phone number on the account, confirmed with a code. You add it once.</p>}
               <div className="flex gap-3">
                 <BouncyButton variant="secondary" size="lg" sfx="click" onClick={() => setStep('amount')}>
                   Back
@@ -331,7 +333,7 @@ export function SendRaffsSheet({ open, onClose }: { open: boolean; onClose: () =
               </motion.div>
               <h3 className="text-[24px] font-bold">Sent to {sent.to.displayName}</h3>
               <p className="max-w-[32ch] text-[14px] text-mist">
-                @{sent.to.username} now has your {formatInt(sent.raffs)} {raffsWord(sent.raffs)}. The bot lets them know in Telegram.
+                @{sent.to.username} now has your {formatInt(sent.raffs)} {raffsWord(sent.raffs)}. Their inbox tells them.
               </p>
               <div className="w-full rounded-card bg-white/5 p-4">
                 <p className="flex items-center justify-center gap-1 text-[12px] font-semibold text-mist">
@@ -370,9 +372,9 @@ export function SendRaffsSheet({ open, onClose }: { open: boolean; onClose: () =
         open={open && phoneOpen}
         onClose={() => setPhoneOpen(false)}
         reason="Sending Raffs needs your phone number on the account. It is never shown to the player you send to."
-        onSaved={() => {
+        onSaved={(saved) => {
           setPhoneOpen(false)
-          toast.success('Phone number saved. Sending now.')
+          toast.success(`${saved.phoneVerified ? 'Phone number saved.' : 'Email saved.'} Sending now.`)
           void send()
         }}
       />

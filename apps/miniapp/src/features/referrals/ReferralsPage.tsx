@@ -1,7 +1,7 @@
 import { motion } from 'framer-motion'
-import { Copy, Gift, Send, Users } from 'lucide-react'
+import { Copy, Gift, MessageCircle, Send, Users } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { referralLink } from '@raffwin/shared'
 import * as api from '@/api'
 import { errorMessage } from '@/api/errors'
 import { staggerContainer, popIn } from '@/components/motion'
@@ -13,11 +13,10 @@ import { RaffsCoin } from '@/components/ui/RaffsCoin'
 import { Spinner } from '@/components/ui/Spinner'
 import { toast } from '@/components/ui/toastStore'
 import type { Page, ReferralEarning, ReferralSummary, ReferredPerson } from '@/data/types'
-import { useBackButton } from '@/hooks/useBackButton'
 import { formatDate, formatDateTime, formatInt } from '@/services/format'
 import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
-import { openExternal } from '@/services/telegram'
+import { copy as copyText, openExternal, share as shareSheet } from '@/services/platform'
 import { track } from '@/services/track'
 
 type Tab = 'people' | 'earnings'
@@ -52,13 +51,28 @@ function usePaged<T>(load: (cursor?: string) => Promise<Page<T>>) {
   return { items, cursor, state, error, more: () => cursor && void fetchPage(cursor), retry: () => void fetchPage() }
 }
 
+/** What a friend reads above the link, in a chat */
+const INVITE_TEXT = 'Join me on Raffle Win: enter raffles for phones, laptops and more with Raffs. Sign up with my link:'
+
+/**
+ * The invite link on the web (docs/WEB-APP-SPEC.md 1.7): https://<this app>/r/<code>.
+ * The server's link is used when it is already a web link; an older server
+ * still answers with the bot's address, so the link is then built here from
+ * the code, on the address this app is served from (where /r/ is a route).
+ */
+function webLink(summary: ReferralSummary): string {
+  if (/\/r\/[A-Za-z0-9]+\/?$/.test(summary.link) && summary.link.startsWith('https://')) return summary.link
+  return referralLink(window.location.origin, summary.code)
+}
+
+/** True where the browser has a share sheet (phones; most desktop browsers do not) */
+const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
+
 /**
  * Referral tracker: your link, totals, the people you brought in and a
  * statement of every 10% you earned. Earnings are Raffs only.
  */
 export function ReferralsPage() {
-  const navigate = useNavigate()
-  useBackButton(true, () => navigate('/profile'))
   const [summary, setSummary] = useState<ReferralSummary | null>(null)
   const [summaryError, setSummaryError] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>('people')
@@ -69,25 +83,35 @@ export function ReferralsPage() {
     api.getReferralSummary().then(setSummary, (err: unknown) => setSummaryError(errorMessage(err)))
   }, [])
 
+  const link = summary ? webLink(summary) : ''
+
   const copy = async () => {
     if (!summary) return
-    try {
-      await navigator.clipboard.writeText(summary.link)
-      toast.success('Link copied')
+    if (await copyText(link)) {
+      toast.success('Link copied. Paste it in a chat.')
       haptics.notify('success')
-    } catch (err) {
-      // Some Telegram webviews block the clipboard; say so and show the link to copy by hand
-      console.warn('[referrals] clipboard blocked', err)
+    } else {
+      // Clipboard blocked (some in-app browsers): the link is selectable on screen
       toast.error('Copying is blocked here. Press and hold the link to copy it.')
     }
   }
 
-  const share = () => {
+  /** The phone's share sheet; where there is none, the link is copied instead (and said) */
+  const share = async () => {
     if (!summary) return
     sound.play('click')
-    const text = 'Join me on Raffle Win: enter raffles for phones, laptops and more, right inside Telegram.'
     track({ kind: 'invite_share', source: 'referrals' })
-    openExternal(`https://t.me/share/url?url=${encodeURIComponent(summary.link)}&text=${encodeURIComponent(text)}`)
+    const outcome = await shareSheet({ title: 'Raffle Win', text: INVITE_TEXT, url: link })
+    if (outcome === 'copied') toast.success('Invite copied. Paste it in a chat.')
+    else if (outcome === 'failed') toast.error('Could not share or copy here. Press and hold the link to copy it.')
+  }
+
+  /** Desktop browsers have no share sheet: WhatsApp Web is the usual way to send it */
+  const whatsapp = () => {
+    if (!summary) return
+    sound.play('click')
+    track({ kind: 'invite_share', source: 'referrals_whatsapp' })
+    openExternal(`https://wa.me/?text=${encodeURIComponent(`${INVITE_TEXT} ${link}`)}`)
   }
 
   return (
@@ -104,15 +128,22 @@ export function ReferralsPage() {
         ) : (
           <>
             <p className="text-[12px] font-semibold text-mist">My invite link</p>
-            <p className="mt-1 select-all break-all rounded-xl bg-white/5 px-3 py-2 font-mono text-[13px]">{summary.link}</p>
+            <p className="mt-1 select-all break-all rounded-xl bg-white/5 px-3 py-2 font-mono text-[13px]">{link}</p>
             <div className="mt-3 grid grid-cols-2 gap-2">
               <BouncyButton variant="secondary" icon={<Copy size={16} />} onClick={() => void copy()}>
-                Copy
+                Copy link
               </BouncyButton>
-              <BouncyButton icon={<Send size={16} />} onClick={share}>
-                Share
-              </BouncyButton>
+              {canShare ? (
+                <BouncyButton icon={<Send size={16} />} onClick={() => void share()}>
+                  Share
+                </BouncyButton>
+              ) : (
+                <BouncyButton icon={<MessageCircle size={16} />} onClick={whatsapp}>
+                  WhatsApp
+                </BouncyButton>
+              )}
             </div>
+            <p className="mt-2 text-[12.5px] text-haze">A friend who signs up through this link is yours for good. Their entries earn you 10%, in Raffs.</p>
             <div className="mt-4 grid grid-cols-2 gap-2">
               <Stat label="People referred" value={formatInt(summary.peopleReferred)} />
               <Stat label="Entered this month" value={formatInt(summary.activeThisMonth)} />
