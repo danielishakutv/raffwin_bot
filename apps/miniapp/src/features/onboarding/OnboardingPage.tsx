@@ -10,8 +10,8 @@ import { cn } from '@/components/ui/cn'
 import { LogoMark } from '@/components/ui/Logo'
 import { RaffsCoin } from '@/components/ui/RaffsCoin'
 import { toast } from '@/components/ui/toastStore'
-import { PhoneShareBody, PhoneSharePrimary } from '@/features/phone/PhoneShare'
-import { usePhoneShare, type PhoneShare } from '@/features/phone/usePhoneShare'
+import { usePublicConfig } from '@/features/auth/form'
+import { ContactFlow } from '@/features/phone/ContactFlow'
 import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
 import { useAppStore } from '@/store/useAppStore'
@@ -24,10 +24,11 @@ const slideVariants = {
 }
 
 /**
- * One-time welcome: hero, how it works, rules with an agree gate, then the
- * phone number (the closest thing to a sign-up: the account already exists).
- * The phone comes last, once the player knows what Raffle Win is and why a
- * number matters. Swipe or tap.
+ * One-time welcome after sign-up: hero, how it works, rules with an agree
+ * gate, then (for an account made with an email) the phone number, typed and
+ * checked with a code. The phone comes last, once the player knows what
+ * Raffle Win is and why a number matters; it can be left for later, and
+ * entering a raffle asks for it then. Swipe or tap.
  */
 export function OnboardingPage() {
   const navigate = useNavigate()
@@ -37,11 +38,14 @@ export function OnboardingPage() {
   const [agreed, setAgreed] = useState(false)
   const [saving, setSaving] = useState(false)
   // Decided once: saving the number mid-flow must not make the step vanish under the player
-  const [askPhone] = useState(() => !profile?.phone)
-  const phone = usePhoneShare()
+  const [needsPhone] = useState(() => !profile?.phoneVerified)
+  // While phone codes cannot be sent, an email account is not asked (its email does the job, spec 8.1.14)
+  const config = usePublicConfig()
+  const [phoneSaved, setPhoneSaved] = useState(false)
   const dir = useRef(1)
   const rulesStep = 2
   const phoneStep = 3
+  const askPhone = needsPhone && (config?.signup.phone !== false || step === phoneStep)
   const last = askPhone ? phoneStep : rulesStep
 
   const go = (delta: number) => {
@@ -101,7 +105,7 @@ export function OnboardingPage() {
             initial="enter"
             animate="center"
             exit="exit"
-            drag="x"
+            drag={step === phoneStep ? false : 'x'}
             dragConstraints={{ left: 0, right: 0 }}
             dragElastic={0.25}
             onDragEnd={(_, info) => {
@@ -113,14 +117,14 @@ export function OnboardingPage() {
             {step === 0 && <WelcomeSlide name={profile?.fullName.split(' ')[0] ?? 'there'} />}
             {step === 1 && <HowItWorksSlide />}
             {step === rulesStep && <RulesSlide agreed={agreed} onAgree={setAgreed} />}
-            {step === phoneStep && <PhoneSlide share={phone} />}
+            {step === phoneStep && <PhoneSlide onSaved={() => setPhoneSaved(true)} onDone={home} />}
           </motion.div>
         </AnimatePresence>
       </div>
 
       <div className="flex flex-col gap-2 pb-6 pt-4 safe-bottom">
         <div className="flex items-center gap-3">
-          {step > 0 && phone.status !== 'saved' && (
+          {step > 0 && step !== phoneStep && (
             <BouncyButton variant="secondary" size="lg" sfx="click" onClick={() => go(-1)}>
               Back
             </BouncyButton>
@@ -133,11 +137,9 @@ export function OnboardingPage() {
             <BouncyButton size="lg" block pulse={agreed} disabled={!agreed} loading={saving} onClick={() => void agree()}>
               Agree and continue
             </BouncyButton>
-          ) : (
-            <PhoneSharePrimary share={phone} savedLabel="Start playing" onSavedClick={home} />
-          )}
+          ) : null}
         </div>
-        {step === phoneStep && phone.status !== 'saved' && <LaterLink onLater={home} />}
+        {step === phoneStep && !phoneSaved && <LaterLink onLater={home} />}
       </div>
     </div>
   )
@@ -240,7 +242,7 @@ const steps = [
     icon: Coins,
     tone: 'bg-sunny text-ink',
     title: 'Raffs are your entries',
-    body: 'Raffs are the in-app currency. Redeem a voucher code in your wallet, win them as prizes, or earn them by inviting friends.',
+    body: 'Raffs are the in-app currency. Add them in your wallet, redeem a voucher code, win them as prizes, or earn them by inviting friends.',
   },
   {
     icon: Ticket,
@@ -281,17 +283,14 @@ function HowItWorksSlide() {
   )
 }
 
-function PhoneSlide({ share }: { share: PhoneShare }) {
+/** The add-a-phone flow inline: number and password, then the code; "Start playing" once it is saved */
+function PhoneSlide({ onSaved, onDone }: { onSaved: () => void; onDone: () => void }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pb-2">
-      {share.status !== 'saved' && (
-        <>
-          <h1 className="text-[30px] font-bold leading-tight">Add your phone number</h1>
-          <p className="mt-2 text-[15px] text-mist">So we can reach you the day you win.</p>
-        </>
-      )}
+      <h1 className="text-[30px] font-bold leading-tight">Add your phone number</h1>
+      <p className="mt-2 text-[15px] text-mist">So we can reach you the day you win.</p>
       <div className="mt-5">
-        <PhoneShareBody share={share} />
+        <ContactFlow kind="phone" allowSwitch={false} onSaved={onSaved} savedLabel="Start playing" onSavedClick={onDone} />
       </div>
     </div>
   )

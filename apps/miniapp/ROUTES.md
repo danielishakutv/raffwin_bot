@@ -15,15 +15,15 @@ change, ask W1.
 | Path | File | Export | Owner | Guard | Loaded |
 |---|---|---|---|---|---|
 | `/` | `src/app/router.tsx` (Home) | | W1a | splash while boot decides; signed out: LandingPage; signed in: `/set-password`, `/onboarding` or `/home` | first paint |
-| `/` (signed out) | `src/features/landing/LandingPage.tsx` | `LandingPage` | W1b (PLACEHOLDER) | none | first paint |
-| `/signin` | `src/features/auth/SignInPage.tsx` | `SignInPage` | W1b (PLACEHOLDER) | signed in: goes to `?next=` or `/` | first paint |
-| `/signup` | `src/features/auth/SignUpPage.tsx` | `SignUpPage` | W1b (PLACEHOLDER) | signed in: goes to `?next=` or `/` | first paint |
-| `/verify` | `src/features/auth/VerifyPage.tsx` | `VerifyPage` | W1b (PLACEHOLDER) | none | lazy |
-| `/reset` | `src/features/auth/ResetPage.tsx` | `ResetPage` | W1b (PLACEHOLDER) | none | lazy |
-| `/claim` | `src/features/auth/ClaimPage.tsx` | `ClaimPage` | W1b (PLACEHOLDER) | none | lazy |
-| `/set-password` | `src/features/auth/SetPasswordPage.tsx` | `SetPasswordPage` | W1b (PLACEHOLDER) | signed in | lazy |
+| `/` (signed out) | `src/features/landing/LandingPage.tsx` | `LandingPage` | W1b | none | first paint |
+| `/signin` | `src/features/auth/SignInPage.tsx` | `SignInPage` | W1b | signed in: goes to `?next=` or `/` | first paint |
+| `/signup` | `src/features/auth/SignUpPage.tsx` | `SignUpPage` | W1b | signed in: goes to `?next=` or `/` | first paint |
+| `/verify` | `src/features/auth/VerifyPage.tsx` | `VerifyPage` | W1b | none | lazy |
+| `/reset` | `src/features/auth/ResetPage.tsx` | `ResetPage` | W1b | none | lazy |
+| `/claim` | `src/features/auth/ClaimPage.tsx` | `ClaimPage` | W1b | none | lazy |
+| `/set-password` | `src/features/auth/SetPasswordPage.tsx` | `SetPasswordPage` | W1b | signed in | lazy |
 | `/r/:code` | `src/app/router.tsx` (ReferralLink) | | W1a | stores the code (30 days), then `/signup`; signed in: `/` | |
-| `/raffles`, `/raffles/:id` (signed out) | `src/features/landing/PublicRafflesPage.tsx` | `PublicRafflesPage` | W1b (PLACEHOLDER) | none (public, read-only) | lazy |
+| `/raffles`, `/raffles/:id` (signed out) | `src/features/landing/PublicRafflesPage.tsx` | `PublicRafflesPage` | W1b | none (public, read-only) | lazy |
 | `/onboarding` | `src/features/onboarding/OnboardingPage.tsx` | `OnboardingPage` | W1b | signed in | lazy |
 | `/home` | `src/features/dashboard/DashboardPage.tsx` | `DashboardPage` | W2 | signed in, password set, onboarded | lazy, in AppShell |
 | `/raffles`, `/raffles/:id` (signed in) | `src/features/raffles/RafflesPage.tsx` | `RafflesPage` | W2 | same | lazy, in AppShell |
@@ -47,6 +47,32 @@ the guards send it there before any other signed-in screen).
 
 Signed-out visitors who open a signed-in route go to `/signin?next=<path>`.
 After a sign-out the player pressed, they go to `/` instead.
+
+## Sign-in pieces other screens may use (W1b)
+
+- **Add or change a phone or email**: `src/features/phone/PhoneShare.tsx`
+  exports `PhoneSheet` (props `open`, `onClose`, `onSaved(profile)`,
+  `reason`, `continueLabel`; same as before) and `ContactSheet` (the same plus
+  `kind: 'phone' | 'email'`, for Profile > Security). Inside is
+  `ContactFlow` (`src/features/phone/ContactFlow.tsx`): the number or address
+  plus the current password (`/account/contact/start`), then the code
+  (`/account/contact/verify`), then `store.setProfile`. While phone codes
+  are off (`GET /v1/public/config` `signup.phone` false) `PhoneSheet` offers
+  the email instead, which satisfies PHONE_REQUIRED then (spec 8.1.14). On
+  PHONE_REQUIRED open `PhoneSheet` in place and retry from `onSaved`.
+- **The code screen**: `CodeStep` (`src/features/auth/CodeStep.tsx`) takes a
+  `Challenge` and an `onSubmit(code)`; six boxes, paste, submits by itself,
+  resend countdown, expiry, and the test-build `devCode` banner.
+- **Form helpers**: `src/features/auth/ui.tsx` (`AuthFrame`, `FormNotice`,
+  `PasswordField` with show/hide and strength, `ContactInput`,
+  `ContactKindPicker`), `form.ts` (`useBusy` against double presses,
+  `usePublicConfig`, `useFinishSignIn`) and `problems.ts` (`readProblem`:
+  field errors under fields, the rest in one sentence).
+- **Photos without zod**: `imageSrc` now lives in `src/services/mediaUrl.ts`
+  (re-exported from `services/media.ts`), so `PrizeVisual` no longer pulls
+  zod in; the landing page shows raffle photos in the first paint.
+- **Dev proxy**: `RAFFWIN_DEV_API=http://127.0.0.1:<port> pnpm dev` points the
+  `/api` proxy at an API on another port when 3100 is taken.
 
 ## Rules for the screens
 
@@ -111,15 +137,17 @@ New code must not use them.
   `openExternal` forwards to `platform.ts`. Users today: `features/admin/*`
   (W3), `features/kyc/KycPage.tsx`, `features/profile/ProfilePage.tsx`,
   `features/referrals/ReferralsPage.tsx`, `features/community/WhatsAppChannel.tsx`
-  (W2), `features/phone/usePhoneShare.ts` (W1b).
+  (W2). KYC should use `PhoneSheet` instead of `requestContact`.
 - `usingRealApi` from `@/api` (always true): `KycPage`, `ProfilePage`,
-  `DrawReveal` (W2), `usePhoneShare` (W1b).
+  `DrawReveal` (W2).
 - `useBackButton` (a no-op): `KycPage`, `EntriesPage`, `HistoryPage`,
   `WinsPage`, `RafflesPage`, `ReferralsPage` (W2).
 - Store and API demo actions that now refuse with NOT_READY: `resetDemo`,
   `setDemoFeature`, `submitVerification`, `setVerificationStatus`,
-  `drawRaffle`. `expireRateNow` only fetches the rate again. `savePhone` and
-  `startAdminSignIn` still call their old routes (the Telegram contact share
-  and the bot admin sign-in) and have no place in the web app. Profile's
+  `drawRaffle`. `expireRateNow` only fetches the rate again. `startAdminSignIn` still
+  calls its old route (the bot admin sign-in) and has no place in the web
+  app. The store's `savePhone` is gone (W1b): phones are added with
+  `PhoneSheet`. Profile's
   DemoControls (`features/profile/sections.tsx`) and AdminEntry use them (W2).
-- `botLink` from `src/services/env.ts`: `features/phone/usePhoneShare.ts` (W1b).
+- `botLink` from `src/services/env.ts` is gone (its last user, the Telegram
+  phone share, retired as `features/phone/usePhoneShare.ts.retired`).

@@ -179,10 +179,11 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 5173,
       host: true,
-      // Development talks to a local API (pnpm dev:api, port 3100) on the same origin, as the live hosts do
+      // Development talks to a local API (pnpm dev:api, port 3100) on the same origin, as the live hosts do.
+      // RAFFWIN_DEV_API points it elsewhere when 3100 is taken (dev server only; nothing reaches the bundle).
       proxy: {
         '/api': {
-          target: 'http://127.0.0.1:3100',
+          target: process.env.RAFFWIN_DEV_API || 'http://127.0.0.1:3100',
           changeOrigin: false,
           rewrite: (path) => path.replace(/^\/api/, ''),
         },

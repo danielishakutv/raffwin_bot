@@ -11,7 +11,7 @@ export const RULES_SECTIONS: { title: string; items: string[] }[] = [
   {
     title: 'Entries',
     items: [
-      'Raffles are entered with Raffs. You get Raffs from voucher codes, prizes, referrals and bonuses.',
+      'Raffles are entered with Raffs. You get Raffs by adding them in your wallet, from voucher codes, prizes, referrals and bonuses.',
       'Each entry is one ticket in the draw. You may buy several entries for the same raffle.',
       'Entries are final once confirmed and cannot be moved to another raffle. A raffle that does not reach the entries it needs to be drawn is cancelled and every entry is refunded in full.',
     ],
@@ -29,7 +29,7 @@ export const RULES_SECTIONS: { title: string; items: string[] }[] = [
     items: [
       'There is one draw per raffle. Each raffle lists its prizes; one winner is selected at random from all valid entries for each prize.',
       'With several prizes, places run 1st, 2nd, 3rd and so on, each receiving the prize listed for it. One ticket wins one prize.',
-      'Results are published in the app and winners are notified on Telegram.',
+      'Results are published in the app, and winners are told in the app and by text message or email.',
     ],
   },
   {

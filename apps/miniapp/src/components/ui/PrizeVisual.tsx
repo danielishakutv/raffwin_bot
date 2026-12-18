@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { imageStyleOf, type ImageStyle } from '@raffwin/shared'
 import type { PrizeKind } from '@/data/types'
-import { imageSrc } from '@/services/media'
+import { imageSrc } from '@/services/mediaUrl'
 import { cn } from './cn'
 import { PrizeArt } from './PrizeArt'
 import { BACKDROP_CLASS, containBox, type Size } from './photoStyle'
