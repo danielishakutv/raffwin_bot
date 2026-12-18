@@ -5,7 +5,8 @@
 import { randomUUID } from 'node:crypto'
 import { and, asc, desc, eq, gt, gte, ilike, inArray, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm'
 import type { RaffleBody, LimitsBody } from '@raffwin/shared/admin-schemas'
-import { audienceOf, evaluateGuard, imagesOf, type GuardParams } from '@raffwin/shared'
+import { CLAIM_LINK_DAYS, audienceOf, evaluateGuard, imagesOf, type GuardParams } from '@raffwin/shared'
+import { PLAYER_FILTERS, type ClaimLinkResult } from '@raffwin/shared/admin-web'
 import type {
   AdminAuditRow,
   AdminOverview,
@@ -18,8 +19,10 @@ import type {
   AdminUserSummary,
 } from '@raffwin/shared/admin-types'
 import type { Page } from '@raffwin/shared'
-import type { AppContext } from '../context'
+import type { AppContext, RequestMeta } from '../context'
+import type { Db } from '../db/client'
 import {
+  accountClaimTokens,
   adminUsers,
   approvals,
   auditLog,
@@ -40,6 +43,7 @@ import {
   type RaffleRow,
   type UserRow,
 } from '../db/schema'
+import { newLinkToken, sha256Hex } from '../lib/crypto'
 import { HttpError } from '../lib/http-error'
 import { newDrawSeed } from '../services/draw'
 import { stopDrawReminders } from '../services/draw-reminders'
@@ -52,6 +56,8 @@ import { appendAudit } from './audit'
 import { recordSecurityEvent } from '../lib/security-events'
 import { userFeatures } from './features-admin'
 import { announceRaffleOpened, cancelBroadcastsFor, outboxTotals, toAdminNotification } from './messages'
+import { toCsv } from './books'
+import { identify, lookupSql } from './tags'
 
 /* Raffles -------------------------------------------------------------------- */
 
@@ -576,7 +582,7 @@ function toSummary(u: UserRow, referredByUsername: string | null, tagIds: string
   }
 }
 
-export const USER_FILTERS = ['no_phone', 'with_phone', 'blocked', 'inactive'] as const
+export const USER_FILTERS = ['no_phone', 'with_phone', 'blocked', 'inactive', ...PLAYER_FILTERS] as const
 export type UserFilter = (typeof USER_FILTERS)[number]
 /** "Inactive" in the players list: not opened the app for this long */
 const INACTIVE_DAYS = 2
@@ -591,36 +597,86 @@ function userFilterSql(ctx: AppContext, filter: UserFilter | undefined): SQL | u
       return isNotNull(users.botBlockedAt)
     case 'inactive':
       return lt(sql`coalesce(${users.lastSeenAt}, ${users.createdAt})`, new Date(ctx.now() - INACTIVE_DAYS * 86_400_000))
+    case 'holds_raffs':
+      return gt(users.balanceCache, 0)
+    // Joined on Telegram and never set a password: who a claim link or the bot's account link is for
+    case 'unclaimed':
+      return and(isNotNull(users.telegramId), isNull(users.passwordHash))
     default:
       return undefined
   }
 }
 
 /**
- * Search by username, name, email or phone (contains), or an exact Telegram
- * id; optionally only players without a phone, with one, who blocked the bot,
- * or inactive for 2+ days.
+ * The player a handle names (spec 8.4.6): the player id, a username (with or
+ * without @), a phone (+234... or 0...), an email or a Telegram id, read by
+ * its shape (tags.ts identify). Null when nobody, or more than one player,
+ * matches.
  */
-export async function searchUsers(ctx: AppContext, q: string, filter?: UserFilter, tag?: string): Promise<AdminUserSummary[]> {
+export async function resolvePlayer(db: Db, handle: string): Promise<UserRow | null> {
+  const match = lookupSql(identify(handle))
+  if (!match) return null
+  const rows = await db.select().from(users).where(match).limit(2)
+  return rows.length === 1 ? (rows[0] ?? null) : null
+}
+
+function searchWhere(ctx: AppContext, q: string, filter?: UserFilter, tag?: string): SQL | undefined {
   const term = q.trim()
   const like = `%${term.replace(/[%_\\]/g, (c) => `\\${c}`)}%`
+  // A whole handle (id, phone as typed with 0, email, Telegram id) also finds its player exactly
+  const exact = term ? lookupSql(identify(term)) : null
   const where = !term
     ? undefined
-    : or(
-        ilike(users.username, like),
-        ilike(users.fullName, like),
-        ilike(users.email, like),
-        ilike(users.phone, like),
-        /^\d{5,15}$/.test(term) ? eq(users.telegramId, Number(term)) : undefined,
-      )
+    : or(ilike(users.username, like), ilike(users.fullName, like), ilike(users.email, like), ilike(users.phone, like), exact ?? undefined)
+  return and(where, userFilterSql(ctx, filter), tag ? sql`exists (select 1 from ${userTags} ut where ut.user_id = ${users.id} and ut.tag_id = ${tag}::uuid)` : undefined)
+}
+
+/**
+ * Search by username, name, email or phone (contains), or any whole player
+ * handle; optionally only players without a phone, with one, who blocked the
+ * bot, inactive for 2+ days, holding Raffs, or not claimed yet.
+ */
+export async function searchUsers(ctx: AppContext, q: string, filter?: UserFilter, tag?: string): Promise<AdminUserSummary[]> {
   const rows = await ctx.db
     .select({ u: users, referredBy: referrerName })
     .from(users)
-    .where(and(where, userFilterSql(ctx, filter), tag ? sql`exists (select 1 from ${userTags} ut where ut.user_id = ${users.id} and ut.tag_id = ${tag}::uuid)` : undefined))
+    .where(searchWhere(ctx, q, filter, tag))
     .orderBy(desc(users.createdAt))
     .limit(100)
   const tags = await tagsByUser(ctx, rows.map((r) => r.u.id))
   return rows.map((r) => toSummary(r.u, r.referredBy, tags.get(r.u.id)))
+}
+
+/** Most rows one players export carries */
+export const USERS_EXPORT_MAX = 50_000
+
+/** GET /users/export.csv: the same search and filter as the list, as name, phone, balance and claimed */
+export async function exportUsersCsv(ctx: AppContext, q: string, filter?: UserFilter, tag?: string): Promise<string> {
+  const rows = await ctx.db
+    .select({
+      name: sql<string>`coalesce(${users.fullName}, ${users.tgFirstName}, ${users.username}, '')`,
+      username: users.username,
+      phone: users.phone,
+      balance: users.balanceCache,
+      telegramId: users.telegramId,
+      passwordHash: users.passwordHash,
+      claimedAt: users.claimedAt,
+    })
+    .from(users)
+    .where(searchWhere(ctx, q, filter, tag))
+    .orderBy(desc(users.createdAt))
+    .limit(USERS_EXPORT_MAX)
+  return toCsv([
+    ['Name', 'Username', 'Phone', 'Balance (Raffs)', 'Claimed'],
+    ...rows.map((r) => [
+      r.name,
+      r.username,
+      r.phone,
+      r.balance,
+      // A web sign-up has nothing to claim; a Telegram player has claimed once they set a password
+      r.telegramId === null ? 'Not needed' : r.passwordHash !== null ? (r.claimedAt ? r.claimedAt.toISOString().slice(0, 10) : 'Yes') : 'No',
+    ]),
+  ])
 }
 
 export async function userDetail(ctx: AppContext, id: string): Promise<AdminUserDetail> {
@@ -665,14 +721,22 @@ export async function userDetail(ctx: AppContext, id: string): Promise<AdminUser
     .orderBy(desc(notifications.createdAt))
     .limit(30)
   const [delivery] = await ctx.db.select().from(deliveryPoints).where(eq(deliveryPoints.userId, id))
-  // An admin is matched to a player by Telegram account; a web-only player has none
+  // An admin is matched to a player by their Telegram account, or by the same email
   const playerTelegramId = row.u.telegramId
-  const [admin] = playerTelegramId === null
-    ? []
-    : await ctx.db
-        .select({ name: adminUsers.name, role: adminUsers.role, status: adminUsers.status })
-        .from(adminUsers)
-        .where(eq(adminUsers.telegramId, playerTelegramId))
+  const playerEmail = row.u.email?.toLowerCase() ?? null
+  const [admin] =
+    playerTelegramId === null && playerEmail === null
+      ? []
+      : await ctx.db
+          .select({ name: adminUsers.name, role: adminUsers.role, status: adminUsers.status })
+          .from(adminUsers)
+          .where(
+            or(
+              playerTelegramId === null ? undefined : eq(adminUsers.telegramId, playerTelegramId),
+              playerEmail === null ? undefined : sql`lower(${adminUsers.email}) = ${playerEmail}`,
+            ),
+          )
+          .limit(1)
   // The streak is current while its last claim was today or yesterday (Lagos days)
   const today = lagosDay(ctx.now())
   const yesterday = lagosDay(ctx.now() - 86_400_000)
@@ -734,8 +798,8 @@ function lagosDay(ms: number): string {
 }
 
 /**
- * Attaches a referrer to an account that has none, chosen by username or
- * Telegram id. The referrer earns 10% on this account's entries from now on;
+ * Attaches a referrer to an account that has none, chosen by any player
+ * handle (id, username, phone, email or Telegram id). The referrer earns 10% on this account's entries from now on;
  * earlier entries are not paid back-dated. An existing bond is never replaced
  * (nobody can take someone else's referrals), an account cannot refer itself,
  * and two accounts cannot refer each other. Audited and flagged for review.
@@ -746,19 +810,19 @@ export async function assignReferrer(
   userId: string,
   body: { referrer: string; reason: string },
 ): Promise<AdminUserDetail> {
-  const handle = body.referrer.trim().replace(/^@/, '').toLowerCase()
-  const byTelegramId = /^[0-9]{5,15}$/.test(handle)
+  const handle = body.referrer.trim()
+  const match = lookupSql(identify(handle))
+  if (!match) throw new HttpError('INVALID_INPUT', 'Give the referrer as a username, phone, email or player id.', { referrer: 'Not a player handle' })
   await ctx.db.transaction(async (tx) => {
     const [target] = await tx.select().from(users).where(eq(users.id, userId)).for('update')
     if (!target) throw new HttpError('NOT_FOUND', 'No such player.')
     if (target.referredByUserId) {
       throw new HttpError('INVALID_INPUT', 'This player already has a referrer; it cannot be changed.', { referrer: 'Already set' })
     }
-    const [referrer] = await tx
-      .select()
-      .from(users)
-      .where(byTelegramId ? eq(users.telegramId, Number(handle)) : eq(users.username, handle))
-    if (!referrer) throw new HttpError('INVALID_INPUT', `No player ${byTelegramId ? 'with Telegram id' : 'called @'}${handle}.`, { referrer: 'Not found' })
+    const found = await tx.select().from(users).where(match).limit(2)
+    if (found.length > 1) throw new HttpError('INVALID_INPUT', `More than one player matches ${handle}. Use their username or id.`, { referrer: 'Ambiguous' })
+    const referrer = found[0]
+    if (!referrer) throw new HttpError('INVALID_INPUT', `No player matches ${handle}.`, { referrer: 'Not found' })
     if (referrer.id === target.id) throw new HttpError('INVALID_INPUT', 'A player cannot refer themselves.', { referrer: 'Same player' })
     if (referrer.referredByUserId === target.id) {
       throw new HttpError('INVALID_INPUT', `@${referrer.username} was referred by this player; two players cannot refer each other.`, { referrer: 'Would loop' })
@@ -787,6 +851,60 @@ export async function assignReferrer(
     details: { adminId, referrer: handle, reason: body.reason },
   })
   return userDetail(ctx, userId)
+}
+
+/**
+ * POST /users/:id/claim-link (spec 8.4.6): a one-time account link for a
+ * player who joined on Telegram, has no password yet and cannot be reached by
+ * phone or the bot. Earlier admin links for the player are voided first, so
+ * only the newest works. The token is returned this once and kept nowhere:
+ * only its sha256 is stored, and the audit holds the token row id.
+ */
+export async function makeClaimLink(ctx: AppContext, adminId: string, userId: string, reason: string, meta: RequestMeta): Promise<ClaimLinkResult> {
+  const base = ctx.config.PUBLIC_APP_URL
+  if (!base) throw new HttpError('NOT_READY', 'Account links need the app address (PUBLIC_APP_URL) set on the server.')
+  const token = newLinkToken()
+  const now = ctx.now()
+  const expiresAt = new Date(now + CLAIM_LINK_DAYS * 86_400_000)
+  const tokenId = await ctx.db.transaction(async (tx) => {
+    const [player] = await tx.select().from(users).where(eq(users.id, userId)).for('update')
+    if (!player) throw new HttpError('NOT_FOUND', 'No such player.')
+    if (player.telegramId === null) throw new HttpError('INVALID_INPUT', 'This player signed up on the web. They sign in with their phone or email and can reset their password there.')
+    if (player.passwordHash !== null) throw new HttpError('INVALID_INPUT', 'This player has already claimed their account. They can reset their password from the sign-in page.')
+    if (player.status !== 'active') throw new HttpError('INVALID_INPUT', `This player is ${player.status}.`)
+    const voided = await tx
+      .update(accountClaimTokens)
+      .set({ voidedAt: new Date(now) })
+      .where(and(eq(accountClaimTokens.userId, userId), eq(accountClaimTokens.source, 'admin'), isNull(accountClaimTokens.usedAt), isNull(accountClaimTokens.voidedAt)))
+      .returning({ id: accountClaimTokens.id })
+    const [row] = await tx
+      .insert(accountClaimTokens)
+      .values({ userId, tokenHash: sha256Hex(token), source: 'admin', createdByAdminId: adminId, expiresAt })
+      .returning({ id: accountClaimTokens.id })
+    if (!row) throw new Error('claim token insert returned no row')
+    await appendAudit(tx, {
+      adminId,
+      action: 'user.claim_link',
+      targetType: 'user',
+      targetId: userId,
+      after: { claimTokenId: row.id, expiresAt: expiresAt.toISOString(), voidedEarlier: voided.length, reason },
+      ipHash: meta.ipHash,
+    })
+    return row.id
+  })
+  await recordSecurityEvent(ctx.db, ctx.log, {
+    severity: 'medium',
+    category: 'admin',
+    kind: 'claim_link_by_admin',
+    ipHash: meta.ipHash,
+    route: meta.route,
+    requestId: meta.requestId,
+    userId,
+    details: { adminId, claimTokenId: tokenId, reason },
+  })
+  const link = new URL('claim', base.replace(/\/*$/, '/'))
+  link.hash = `t=${token}`
+  return { link: link.toString(), expiresAt: expiresAt.toISOString() }
 }
 
 /** Suspending also ends every session, so the player is out immediately. */

@@ -34,19 +34,27 @@ import { hash as argonHash, verify as argonVerify } from '@node-rs/argon2'
 import { and, eq, gt, isNull, sql } from 'drizzle-orm'
 import type { NextFunction, Request, RequestHandler, Response } from 'express'
 import { z } from 'zod'
+import type { AdminMe } from '@raffwin/shared/admin-types'
+import type { AdminSecondStep } from '@raffwin/shared/admin-web'
+import type { OutboundPurpose } from '@raffwin/shared/messaging'
 import type { AppContext } from '../context'
-import { adminSessions, adminTickets, adminUsers, type AdminUserRow } from '../db/schema'
+import { adminSessions, adminTickets, adminUsers, outboundMessages, type AdminUserRow } from '../db/schema'
 
 type AdminSessionRow = typeof adminSessions.$inferSelect
+import { ProviderError, toProviderError } from '../lib/channels'
 import { newRefreshToken, sha256Hex } from '../lib/crypto'
+import { escapeHtml } from '../lib/html'
 import { HttpError } from '../lib/http-error'
+import { maskForRecord } from '../lib/mask'
 import { recordSecurityEvent } from '../lib/security-events'
 import { readInitDataUser, verifyTelegramData } from '../lib/telegram-auth'
 import { requestMeta } from '../http/middleware'
+import { getZeptoMail } from '../services/integrations'
 import type { Tx } from '../services/ledger'
 import { appendAudit } from './audit'
 import { registerDevice } from './devices'
-import { can, rolePermissions, type Permission } from './permissions'
+import { can, permissionList, roleName, rolePermissions, type Permission } from './permissions'
+import { protectOf } from './totp'
 
 export const TICKET_MINUTES = 5
 
@@ -66,6 +74,8 @@ export interface AdminCaller {
   deviceId: string | null
   /** What the admin's role holds, loaded with the session (rolePermissions); check with can() */
   permissions: ReadonlySet<Permission>
+  /** The role's name as it reads now (admin_roles.name), for AdminMe */
+  roleName: string
 }
 
 declare global {
@@ -88,7 +98,13 @@ export function hashPassword(password: string): Promise<string> {
 
 export async function verifyPassword(hash: string | null, password: string): Promise<boolean> {
   if (!hash) return false
-  return argonVerify(hash, password).catch(() => false)
+  try {
+    return await argonVerify(hash, password)
+  } catch (error) {
+    // A malformed stored hash reads as a wrong password, but is never silent: it means a broken row
+    console.error('admin password check failed: the stored hash could not be read', error instanceof Error ? error.message : String(error))
+    return false
+  }
 }
 
 /** Audits a login event in its own transaction; never lets audit trouble hide the real outcome. */
@@ -139,6 +155,8 @@ export interface AdminLogin {
   expiresAt: number
   /** Set when this sign-in registered the device: the device keeps it */
   deviceToken?: string | null
+  /** An 'enrol' sign-in confirmed an authenticator: its ten recovery codes, shown this once */
+  recoveryCodes?: string[]
 }
 
 /**
@@ -217,6 +235,8 @@ export async function openSession(
     ipHash: string | null
     userAgent: string | null
     auditAfter: Record<string, unknown>
+    /** How the sign-in's second step was done; null for a trusted device or a Telegram ticket */
+    secondStep?: AdminSecondStep | 'recovery' | null
   },
 ): Promise<{ token: string; expiresAt: number }> {
   const token = newRefreshToken()
@@ -229,6 +249,7 @@ export async function openSession(
     expiresAt: new Date(expiresAt),
     channel: input.channel,
     deviceId: input.deviceId ?? null,
+    secondStep: input.secondStep ?? null,
   })
   await appendAudit(tx, {
     adminId: input.admin.id,
@@ -300,11 +321,14 @@ export async function logout(ctx: AppContext, req: Request): Promise<void> {
 
 /* Middleware ----------------------------------------------------------------- */
 
+/** What an admin who must enrol an authenticator may still reach (spec 8.4.4) */
+const ENROL_ONLY = /^\/admin\/v1\/(me(\/.*)?|auth\/logout)$/
+
 export function requireAdmin(ctx: AppContext): RequestHandler {
   return async (req, _res, next) => {
     const header = req.get('authorization') ?? ''
     const token = header.startsWith('Bearer ') ? header.slice(7).trim() : ''
-    if (!token) throw new HttpError('AUTH_INVALID', 'Unlock the admin from the bot first.')
+    if (!token) throw new HttpError('AUTH_INVALID', 'Sign in to the admin first.')
     const now = ctx.now()
     const [row] = await ctx.db
       .select({ session: adminSessions, admin: adminUsers })
@@ -319,15 +343,227 @@ export function requireAdmin(ctx: AppContext): RequestHandler {
       )
     const idle = row ? now - row.session.lastSeenAt.getTime() > idleMinutesFor(ctx, row.admin) * 60_000 : false
     if (!row || row.admin.status !== 'active' || idle) {
-      throw new HttpError('AUTH_INVALID', 'Your admin session has ended. Unlock it from the bot again.')
+      throw new HttpError('AUTH_INVALID', 'Your admin session has ended. Sign in again.')
     }
     if (now - row.session.lastSeenAt.getTime() > 60_000) {
       await ctx.db.update(adminSessions).set({ lastSeenAt: new Date(now) }).where(eq(adminSessions.id, row.session.id))
     }
-    const permissions = await rolePermissions(ctx, row.admin.role)
-    req.admin = { user: row.admin, sessionId: row.session.id, channel: row.session.channel, deviceId: row.session.deviceId, permissions }
+    // Read through the 10 s roles cache, so a role change reaches every session within seconds
+    const [permissions, name] = await Promise.all([rolePermissions(ctx, row.admin.role), roleName(ctx, row.admin.role)])
+    req.admin = { user: row.admin, sessionId: row.session.id, channel: row.session.channel, deviceId: row.session.deviceId, permissions, roleName: name }
+    // Three dismissals of the "protect this account" card: only the own-account routes until an authenticator is confirmed
+    if (protectOf(ctx, row.admin).mustEnrol && !ENROL_ONLY.test(`${req.baseUrl}${req.path}`)) {
+      throw new HttpError('TOTP_REQUIRED', 'Set up an authenticator app to carry on. It takes a minute, in My account.')
+    }
     next()
   }
+}
+
+/**
+ * The signed-in admin as the client sees it (AdminMe), with the role's name
+ * as it reads now and the "protect this account" state. `permissions` is the
+ * role's set: adminOf(req).permissions on an authed route, or what
+ * rolePermissions returned right after a sign-in.
+ */
+export async function adminMe(
+  ctx: AppContext,
+  user: AdminUserRow,
+  permissions: ReadonlySet<Permission>,
+  channel: AdminChannel,
+  trustedDevice: boolean,
+): Promise<AdminMe> {
+  return {
+    id: user.id,
+    name: user.name,
+    telegramId: user.telegramId,
+    role: user.role,
+    roleName: await roleName(ctx, user.role),
+    permissions: permissionList(permissions),
+    channel,
+    atRisk: user.riskFlaggedAt !== null,
+    trustedDevice,
+    email: user.email,
+    emailVerified: user.email !== null && user.emailVerifiedAt !== null,
+    totpEnrolled: user.totpConfirmedAt !== null && user.totpSecretEnc !== null,
+    protect: protectOf(ctx, user),
+  }
+}
+
+/** AdminMe for the caller of an authed route, re-read so a change made by this request shows */
+export async function callerMe(ctx: AppContext, req: Request): Promise<AdminMe> {
+  const { user, channel, deviceId, permissions } = adminOf(req)
+  const [fresh] = await ctx.db.select().from(adminUsers).where(eq(adminUsers.id, user.id))
+  return adminMe(ctx, fresh ?? user, permissions, channel, deviceId !== null)
+}
+
+/** The answer of every sign-in route */
+export async function loginResponse(
+  ctx: AppContext,
+  login: AdminLogin,
+  channel: AdminChannel,
+  trustedDevice: boolean,
+): Promise<{ token: string; expiresAt: number; idleMinutes: number; admin: AdminMe; deviceToken: string | null; recoveryCodes?: string[] }> {
+  const permissions = await rolePermissions(ctx, login.admin.role)
+  const [fresh] = await ctx.db.select().from(adminUsers).where(eq(adminUsers.id, login.admin.id))
+  const admin = fresh ?? login.admin
+  return {
+    token: login.token,
+    expiresAt: login.expiresAt,
+    idleMinutes: idleMinutesFor(ctx, admin),
+    admin: await adminMe(ctx, admin, permissions, channel, trustedDevice),
+    deviceToken: login.deviceToken ?? null,
+    ...(login.recoveryCodes ? { recoveryCodes: login.recoveryCodes } : {}),
+  }
+}
+
+/* Messages to admins ---------------------------------------------------------------- */
+
+/**
+ * Email reaches admins only while ZeptoMail is switched on with a key and a
+ * From address (services/integrations.ts) and this process has a sender.
+ */
+export async function adminEmailReady(ctx: AppContext): Promise<boolean> {
+  return !!ctx.channels.email && (await getZeptoMail(ctx)) !== null
+}
+
+/** The old bot can still reach this admin: a bot token is configured and the admin's Telegram account is bound */
+export function adminTelegramReady(ctx: AppContext, admin: Pick<AdminUserRow, 'telegramId'>): boolean {
+  return !!ctx.sendTelegram && admin.telegramId !== null
+}
+
+interface OutboundRecord {
+  channel: 'email' | 'telegram'
+  purpose: OutboundPurpose
+  destination: string
+  toName?: string | null
+  subject?: string | null
+  body: string
+  adminId: string | null
+  refType?: string
+  refId?: string
+  ok: boolean
+  providerMessageId?: string | null
+  error?: ProviderError | null
+}
+
+/**
+ * The record every send outside the player outbox leaves in
+ * outbound_messages (spec 3.1): codes and one-time links masked. Written after
+ * the send, in its own statement; a failure to write it is logged, never
+ * thrown, because the message itself already went (or did not) either way.
+ */
+async function recordOutbound(ctx: AppContext, r: OutboundRecord): Promise<void> {
+  try {
+    await ctx.db.insert(outboundMessages).values({
+      channel: r.channel,
+      purpose: r.purpose,
+      destination: r.destination,
+      toName: r.toName ?? null,
+      subject: r.subject ?? null,
+      body: maskForRecord(r.body),
+      status: r.ok ? 'sent' : 'failed',
+      attempts: 1,
+      sentAt: r.ok ? new Date(ctx.now()) : null,
+      providerMessageId: r.providerMessageId ?? null,
+      errorKind: r.error?.kind ?? null,
+      error: r.error?.message.slice(0, 300) ?? null,
+      adminId: r.adminId,
+      refType: r.refType ?? null,
+      refId: r.refId ?? null,
+    })
+  } catch (error) {
+    ctx.log.error({ err: error, purpose: r.purpose, channel: r.channel, adminId: r.adminId }, 'could not record an admin message in outbound_messages')
+  }
+}
+
+/** Plain text as the one-column email every admin message uses */
+function adminEmailHtml(text: string, link?: { url: string; label: string }): string {
+  const paragraphs = text
+    .split(/\n{2,}/)
+    .map((p) => `<p style="margin:0 0 14px;line-height:1.5">${escapeHtml(p).replace(/\n/g, '<br>')}</p>`)
+    .join('')
+  const button = link
+    ? `<p style="margin:20px 0"><a href="${escapeHtml(link.url)}" style="background:#140c33;color:#ffffff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:bold">${escapeHtml(link.label)}</a></p>`
+    : ''
+  return `<!doctype html><html><body style="margin:0;padding:24px;background:#f4f4f6;font-family:Arial,Helvetica,sans-serif;color:#140c33"><div style="max-width:520px;margin:0 auto;background:#ffffff;border-radius:12px;padding:24px"><p style="margin:0 0 18px;font-weight:bold;font-size:18px">Raffle Win admin</p>${paragraphs}${button}</div></body></html>`
+}
+
+/**
+ * One email to an admin through ctx.channels.email, recorded in
+ * outbound_messages. Rejects with a ProviderError (not_configured when email
+ * is not set up), so a caller can fall back to another channel.
+ */
+export async function emailAdmin(
+  ctx: AppContext,
+  msg: { adminId: string | null; to: string; toName?: string | null; subject: string; text: string; purpose: OutboundPurpose; link?: { url: string; label: string }; refType?: string; refId?: string },
+): Promise<void> {
+  const sender = ctx.channels.email
+  const text = msg.link ? `${msg.text}\n\n${msg.link.label}: ${msg.link.url}` : msg.text
+  const base = { channel: 'email' as const, purpose: msg.purpose, destination: msg.to, toName: msg.toName, subject: msg.subject, body: text, adminId: msg.adminId, refType: msg.refType, refId: msg.refId }
+  if (!sender || !(await getZeptoMail(ctx))) {
+    const error = new ProviderError('not_configured', 'Email is not set up on this server.', { provider: 'zeptomail' })
+    await recordOutbound(ctx, { ...base, ok: false, error })
+    throw error
+  }
+  try {
+    const sent = await sender.send({ to: msg.to, toName: msg.toName ?? undefined, subject: msg.subject, text, html: adminEmailHtml(msg.text, msg.link), purpose: msg.purpose })
+    await recordOutbound(ctx, { ...base, ok: true, providerMessageId: sent.providerId })
+  } catch (thrown) {
+    const error = toProviderError(thrown, 'zeptomail')
+    await recordOutbound(ctx, { ...base, ok: false, error })
+    throw error
+  }
+}
+
+/** One bot message to an admin's bound Telegram account, recorded in outbound_messages; rejects like emailAdmin */
+export async function telegramAdmin(
+  ctx: AppContext,
+  msg: { adminId: string | null; telegramId: number; text: string; html?: boolean; purpose: OutboundPurpose; refType?: string; refId?: string },
+): Promise<void> {
+  const send = ctx.sendTelegram
+  const base = { channel: 'telegram' as const, purpose: msg.purpose, destination: String(msg.telegramId), body: msg.text, adminId: msg.adminId, refType: msg.refType, refId: msg.refId }
+  if (!send) {
+    const error = new ProviderError('not_configured', 'The bot is not set up on this server.', { provider: 'telegram' })
+    await recordOutbound(ctx, { ...base, ok: false, error })
+    throw error
+  }
+  try {
+    const sent = await send(msg.telegramId, msg.text, msg.html ? { html: true } : undefined)
+    await recordOutbound(ctx, { ...base, ok: true, providerMessageId: sent ? String(sent.messageId) : null })
+  } catch (thrown) {
+    const error = thrown instanceof ProviderError ? thrown : new ProviderError('unreachable', 'The bot could not deliver the message.', { provider: 'telegram' })
+    await recordOutbound(ctx, { ...base, ok: false, error })
+    throw thrown
+  }
+}
+
+/**
+ * A notice to an admin by whatever reaches them: their verified email while
+ * email is set up, else the bot while it runs and they are bound. Never
+ * throws; returns how it went out, or null when nothing could reach them.
+ */
+export async function noticeAdmin(
+  ctx: AppContext,
+  admin: Pick<AdminUserRow, 'id' | 'name' | 'email' | 'emailVerifiedAt' | 'telegramId'>,
+  msg: { subject: string; text: string; purpose: OutboundPurpose; refType?: string; refId?: string },
+): Promise<'email' | 'telegram' | null> {
+  if (admin.email && admin.emailVerifiedAt && (await adminEmailReady(ctx))) {
+    try {
+      await emailAdmin(ctx, { adminId: admin.id, to: admin.email, toName: admin.name, subject: msg.subject, text: msg.text, purpose: msg.purpose, refType: msg.refType, refId: msg.refId })
+      return 'email'
+    } catch (error) {
+      ctx.log.warn({ err: error, adminId: admin.id, purpose: msg.purpose }, 'an admin notice could not go by email; trying the bot')
+    }
+  }
+  if (adminTelegramReady(ctx, admin)) {
+    try {
+      await telegramAdmin(ctx, { adminId: admin.id, telegramId: admin.telegramId as number, text: msg.text, purpose: msg.purpose, refType: msg.refType, refId: msg.refId })
+      return 'telegram'
+    } catch (error) {
+      ctx.log.warn({ err: error, adminId: admin.id, purpose: msg.purpose }, 'an admin notice could not go by the bot either')
+    }
+  }
+  return null
 }
 
 /**

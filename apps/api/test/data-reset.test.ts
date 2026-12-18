@@ -1,9 +1,11 @@
 /**
  * 20 Oct: a super admin can delete a player for good and reset players,
  * raffles, finance and messages back to zero. Both take a backup first and
- * refuse without one; logs and admins always stay.
+ * refuse without one; logs and admins always stay. Since the web platform
+ * (spec 8.4.8) they also clear top-up orders and their payment events,
+ * sign-in challenges, account links and message records, and never the Books.
  */
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,10 +14,30 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { AdminResetPreview } from '@raffwin/shared/admin-types'
 import { hashPassword, issueTicket } from '../src/admin/session'
 import { backup } from '../src/admin/data-reset'
-import { adminUsers, approvals, auditLog, entries, ledger, rafflePrizes, raffles, users, type AdminRole } from '../src/db/schema'
+import {
+  accountClaimTokens,
+  adminUsers,
+  approvals,
+  auditLog,
+  authChallenges,
+  bookAccounts,
+  bookEntries,
+  entries,
+  ledger,
+  outboundMessages,
+  paymentEvents,
+  paymentOrders,
+  purchases,
+  rafflePrizes,
+  raffles,
+  users,
+  type AdminRole,
+} from '../src/db/schema'
+import { sha256Hex } from '../src/lib/crypto'
+import { currentQuote } from '../src/services/rates'
 import { newDrawSeed, settleRaffle } from '../src/services/draw'
 import { post } from '../src/services/ledger'
-import { createRaffle, credit, member } from './fixtures'
+import { createRaffle, credit, member, webMember } from './fixtures'
 import { contactProof, initData, nigerianPhone, telegramId, testApp } from './helpers'
 
 const realTake = backup.take
@@ -77,6 +99,76 @@ const count = async (table: string) => Number(((await db.execute(sql.raw(`select
 const balanceOf = async (userId: string) => (await db.select({ b: users.balanceCache }).from(users).where(eq(users.id, userId)))[0]?.b
 const ledgerSum = async (userId: string) => Number(((await db.execute(sql`select coalesce(sum(raffs), 0)::int as n from ledger where user_id = ${userId}`)).rows[0] as { n: number }).n)
 const PHRASE = 'RESET DEV'
+
+/**
+ * An in-app top-up order with one payment event. 'paid' also writes the
+ * purchase and its ledger line (100 Raffs), as a credited order has.
+ */
+async function topUpOrder(userId: string, status: 'paid' | 'pending' | 'failed'): Promise<{ orderId: string; purchaseId: string | null }> {
+  const quote = await currentQuote(db, Date.now())
+  const orderId = randomUUID()
+  const reference = `rw_${randomBytes(16).toString('hex')}`
+  const now = new Date()
+  return db.transaction(async (tx) => {
+    let purchaseId: string | null = null
+    if (status === 'paid') {
+      purchaseId = randomUUID()
+      const line = await post(tx, { userId, type: 'purchase', raffs: 100, note: 'Top-up', referenceType: 'purchase', referenceId: purchaseId })
+      await tx.insert(purchases).values({
+        id: purchaseId,
+        reference,
+        source: 'paystack',
+        userId,
+        telegramId: null,
+        quoteId: orderId,
+        origin: 'in_app',
+        nairaKobo: 100_000,
+        rateId: quote.id,
+        nairaPerRaffKobo: 1_000,
+        baseRaffs: 100,
+        bonusRaffs: 0,
+        raffs: 100,
+        paidAt: now,
+        ledgerId: line.id,
+      })
+    }
+    await tx.insert(paymentOrders).values({
+      id: orderId,
+      userId,
+      reference,
+      idempotencyKey: randomUUID(),
+      method: 'card',
+      nairaKobo: 100_000,
+      rateId: quote.id,
+      nairaPerRaffKobo: 1_000,
+      baseRaffs: 100,
+      bonusRaffs: 0,
+      status,
+      paystackEmail: 'buyer@example.com',
+      creditUntil: new Date(now.getTime() + 3_600_000),
+      ...(status === 'paid' ? { purchaseId, creditedRaffs: 100, creditedAt: now, paidAt: now, paidKobo: 100_000 } : {}),
+    })
+    await tx.insert(paymentEvents).values({ event: 'charge.success', reference, orderId, payloadHash: randomBytes(32).toString('hex'), payload: { reference } })
+    return { orderId, purchaseId }
+  })
+}
+
+/** A sign-in challenge, an account link and a message record for the player */
+async function webTraces(userId: string, destination: string): Promise<void> {
+  await db.insert(authChallenges).values({ purpose: 'contact', channel: 'sms', destination, userId, codeHash: sha256Hex(randomUUID()), expiresAt: new Date(Date.now() + 600_000) })
+  await db.insert(accountClaimTokens).values({ userId, tokenHash: sha256Hex(randomUUID()), source: 'admin', expiresAt: new Date(Date.now() + 86_400_000) })
+  await db.insert(outboundMessages).values({ channel: 'sms', purpose: 'auth_code', destination, body: 'Your code is ******', status: 'sent', userId })
+}
+
+/** A book account with one entry naming the raffle; the Books are never cleared */
+async function bookEntryFor(raffleId: string, adminId: string): Promise<string> {
+  const [acc] = await db.insert(bookAccounts).values({ name: `Reset books ${randomUUID().slice(0, 6)}`, kind: 'bank', createdByAdminId: adminId }).returning({ id: bookAccounts.id })
+  const [e] = await db
+    .insert(bookEntries)
+    .values({ accountId: acc!.id, direction: 'out', amountKobo: 3_000_000_000, category: 'prize_purchase', occurredOn: '2026-01-10', note: 'The prize', raffleId, idempotencyKey: randomUUID(), createdByAdminId: adminId })
+    .returning({ id: bookEntries.id })
+  return e!.id
+}
 
 describe('who may reset', () => {
   it('only a super admin: other roles cannot see or run a reset, or delete a player', async () => {
@@ -191,6 +283,33 @@ describe('deleting one player', () => {
   })
 })
 
+describe('deleting a web player', () => {
+  it('confirms with the username and removes their orders, payment events, challenges, links and message records', async () => {
+    fakeBackup()
+    const admin = await signIn('super_admin')
+    const w = await webMember({ ctx, http })
+    const paid = await topUpOrder(w.userId, 'paid')
+    await topUpOrder(w.userId, 'failed')
+    await webTraces(w.userId, w.phone as string)
+    const res = await http.post(`/admin/v1/users/${w.userId}/delete`).set(admin).send({ confirm: w.username, reason: 'Test account' })
+    expect(res.status, JSON.stringify(res.body)).toBe(200)
+    expect(res.body.deleted).toMatchObject({ users: 1, payment_orders: 2, payment_events: 2, purchases: 1, auth_challenges: 1, account_claim_tokens: 1, outbound_messages: 1 })
+    expect(await db.select().from(paymentOrders).where(eq(paymentOrders.id, paid.orderId))).toHaveLength(0)
+    expect(await db.select().from(users).where(eq(users.id, w.userId))).toHaveLength(0)
+  })
+
+  it('is refused while the player has a pending or flagged top-up', async () => {
+    fakeBackup()
+    const admin = await signIn('super_admin')
+    const w = await webMember({ ctx, http })
+    await topUpOrder(w.userId, 'pending')
+    const res = await http.post(`/admin/v1/users/${w.userId}/delete`).set(admin).send({ confirm: w.username, reason: 'Test account' })
+    expect(res.status).toBe(400)
+    expect(res.body.error.message).toMatch(/pending or flagged/)
+    expect(await db.select().from(users).where(eq(users.id, w.userId))).toHaveLength(1)
+  })
+})
+
 describe('resetting parts', () => {
   it('raffles: every raffle and ticket goes, and balances are as if they never were', async () => {
     fakeBackup()
@@ -280,6 +399,20 @@ describe('resetting parts', () => {
     expect((await db.select().from(entries).where(eq(entries.raffleId, raffle.id))).map((e) => e.qty)).toEqual([5])
   })
 
+  it('test money keeps the top-up orders whose purchase it keeps, and drops the ones that never paid', async () => {
+    fakeBackup()
+    const admin = await signIn('super_admin')
+    const w = await webMember({ ctx, http })
+    const paid = await topUpOrder(w.userId, 'paid')
+    const failed = await topUpOrder(w.userId, 'failed')
+    const res = await http.post('/admin/v1/system/reset').set(admin).send({ parts: ['test_money'], confirm: PHRASE, reason: 'Clear test money' })
+    expect(res.status, JSON.stringify(res.body)).toBe(200)
+    expect(await db.select().from(paymentOrders).where(eq(paymentOrders.id, paid.orderId))).toHaveLength(1)
+    expect(await db.select().from(paymentOrders).where(eq(paymentOrders.id, failed.orderId))).toHaveLength(0)
+    expect(await db.select().from(paymentEvents).where(eq(paymentEvents.orderId, paid.orderId))).toHaveLength(1)
+    expect(await balanceOf(w.userId)).toBe(100)
+  })
+
   it('finance: every Raffs record goes and every balance is 0; players stay', async () => {
     fakeBackup()
     const admin = await signIn('super_admin')
@@ -304,6 +437,12 @@ describe('resetting parts', () => {
     const m = await player()
     const raffle = await createRaffle(db, { entryPriceRaffs: 10 })
     await enter(m, raffle.id, 2)
+    // A web player with a paid top-up, and a raffle named in the Books
+    const w = await webMember({ ctx, http })
+    await topUpOrder(w.userId, 'paid')
+    await webTraces(w.userId, w.phone as string)
+    const bookEntry = await bookEntryFor(raffle.id, admin.id)
+    const books = await count('book_entries')
     const admins = await count('admin_users')
     const auditBefore = await count('audit_log')
     const security = await count('security_events')
@@ -319,6 +458,14 @@ describe('resetting parts', () => {
     expect(await count('audit_log')).toBeGreaterThan(auditBefore)
     const [last] = await db.select().from(auditLog).where(eq(auditLog.action, 'data.reset')).orderBy(sql`seq desc`).limit(1)
     expect(last?.targetId).toBe('finance,messages,players,raffles')
+    expect(await count('payment_orders')).toBe(0)
+    expect(await count('payment_events')).toBe(0)
+    expect(await count('account_claim_tokens')).toBe(0)
+    expect(await db.select().from(authChallenges).where(eq(authChallenges.userId, w.userId))).toHaveLength(0)
+    // The Books stay whole; the entry keeps naming a raffle that is gone
+    expect(await count('book_entries')).toBe(books)
+    const [kept] = await db.select().from(bookEntries).where(eq(bookEntries.id, bookEntry))
+    expect(kept).toMatchObject({ raffleId: raffle.id, amountKobo: 3_000_000_000, voidedAt: null })
     // The audit chain is intact after the reset
     expect((await http.get('/admin/v1/audit-log/verify').set(admin)).body).toMatchObject({ ok: true })
   })

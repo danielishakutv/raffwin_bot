@@ -183,14 +183,14 @@ describe('admin management', () => {
   it('lets a super admin add an admin with a one-time password, and nobody else', async () => {
     const boss = await makeAdmin('super_admin')
     const handle = `chidi_${randomUUID().slice(0, 6)}`
-    const res = await write(boss, '/admin/v1/admins', { name: 'Chidi Okafor', username: handle, telegramUsername: `@${handle.toUpperCase()}`, role: 'finance' })
+    const res = await write(boss, '/admin/v1/admins', { name: 'Chidi Okafor', username: handle, email: `${handle}@example.com`, telegramUsername: `@${handle.toUpperCase()}`, role: 'finance' })
     expect(res.status, JSON.stringify(res.body)).toBe(201)
     expect(res.body.password).toMatch(/^[A-Za-z2-9]{16}$/)
-    expect(res.body.admin).toMatchObject({ username: handle, telegramUsername: handle, telegramBound: false, role: 'finance' })
+    expect(res.body.admin).toMatchObject({ username: handle, email: `${handle}@example.com`, emailVerified: false, telegramUsername: handle, telegramBound: false, role: 'finance', roleName: 'Finance' })
     const list = (await get(boss, '/admin/v1/admins')).body as { username: string }[]
     expect(list.map((x) => x.username)).toContain(handle)
     const fin = await makeAdmin('finance')
-    expect((await write(fin, '/admin/v1/admins', { name: 'X Y', username: 'xyz', telegramUsername: 'xyxyx', role: 'viewer' })).status).toBe(403)
+    expect((await write(fin, '/admin/v1/admins', { name: 'X Y', username: 'xyz', email: 'xyz@example.com', role: 'viewer' })).status).toBe(403)
   })
 
   it('disabling an admin ends their sessions', async () => {

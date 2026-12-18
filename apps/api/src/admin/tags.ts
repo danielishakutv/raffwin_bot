@@ -8,8 +8,8 @@
  * raffle. Both can be renamed and recoloured, never archived, and never lose
  * what makes them special.
  */
-import { and, asc, eq, inArray, isNotNull, sql } from 'drizzle-orm'
-import { normalizeNigerianPhone } from '@raffwin/shared'
+import { and, asc, eq, inArray, isNotNull, sql, type SQL } from 'drizzle-orm'
+import { normalizeEmail, normalizeNigerianPhone } from '@raffwin/shared'
 import type { TagBody } from '@raffwin/shared/admin-schemas'
 import type { AdminTag } from '@raffwin/shared/admin-types'
 import type { AppContext } from '../context'
@@ -21,29 +21,49 @@ import { appendAudit } from './audit'
 import { can, type PermissionCaller } from './permissions'
 
 /** The admin making a tag change: their role's permissions decide blocking tags; their own player account is off limits */
-export type TagActor = Pick<AdminUserRow, 'id' | 'telegramId'> & PermissionCaller
+export type TagActor = Pick<AdminUserRow, 'id' | 'telegramId' | 'email'> & PermissionCaller
+
+/** What tells a player account apart as the admin's own: the bound Telegram account or the same email */
+type TagTarget = { telegramId: number | null; email: string | null }
 
 /**
  * Tagging rules on top of 'users.tag': only admins who may suspend players
  * add or remove a tag that keeps players out of raffles (it is a block by
  * another name), and nobody changes the tags on their own player account.
  */
-function checkTagChange(actor: TagActor, changing: { name: string; blocksEntries: boolean }[], targetTelegramIds: (number | null)[]): void {
+function checkTagChange(actor: TagActor, changing: { name: string; blocksEntries: boolean }[], targets: TagTarget[]): void {
   const blocking = changing.find((t) => t.blocksEntries)
   if (blocking && !can(actor, 'users.suspend')) throw new HttpError('FORBIDDEN', `Only admins who can suspend players may add or remove "${blocking.name}".`)
-  if (actor.telegramId !== null && targetTelegramIds.includes(actor.telegramId)) throw new HttpError('FORBIDDEN', 'You cannot change the tags on your own player account. Ask another admin.')
+  const own = targets.some(
+    (t) => (actor.telegramId !== null && t.telegramId === actor.telegramId) || (actor.email !== null && t.email !== null && t.email.toLowerCase() === actor.email.toLowerCase()),
+  )
+  if (own) throw new HttpError('FORBIDDEN', 'You cannot change the tags on your own player account. Ask another admin.')
 }
 
-type Lookup = { kind: 'username'; value: string } | { kind: 'phone'; value: string } | { kind: 'telegram'; value: number } | { kind: 'invalid' }
+export type Lookup =
+  | { kind: 'id'; value: string }
+  | { kind: 'email'; value: string }
+  | { kind: 'username'; value: string }
+  | { kind: 'phone'; value: string }
+  | { kind: 'telegram'; value: number }
+  | { kind: 'invalid' }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
- * What one pasted line names, decided by its shape so it is looked up in one
- * column only: "@name" or any text is a username; "0803...", "+234..." or
- * "234..." (13 digits) is a phone; other digits are a Telegram id. A username
- * made only of digits needs its @.
+ * What one pasted line or player handle names (spec 8.4.6), decided by its
+ * shape so it is looked up in one column only: a uuid is the player id;
+ * "name@domain" is an email; "@name" or any text is a username; "0803...",
+ * "+234..." or "234..." (13 digits) is a phone; other digits are a Telegram
+ * id. A username made only of digits needs its @.
  */
 export function identify(line: string): Lookup {
   const t = line.trim()
+  if (UUID.test(t)) return { kind: 'id', value: t.toLowerCase() }
+  if (t.indexOf('@') > 0) {
+    const email = normalizeEmail(t)
+    return email ? { kind: 'email', value: email } : { kind: 'invalid' }
+  }
   if (t.startsWith('@')) {
     const name = t.slice(1).toLowerCase()
     return /^[a-z0-9_]{3,32}$/.test(name) ? { kind: 'username', value: name } : { kind: 'invalid' }
@@ -157,7 +177,7 @@ export async function setUserTags(ctx: AppContext, actor: TagActor, userId: stri
   const adminId = actor.id
   const wanted = [...new Set(tagIds)]
   return ctx.db.transaction(async (tx) => {
-    const [user] = await tx.select({ id: users.id, telegramId: users.telegramId }).from(users).where(eq(users.id, userId)).for('update')
+    const [user] = await tx.select({ id: users.id, telegramId: users.telegramId, email: users.email }).from(users).where(eq(users.id, userId)).for('update')
     if (!user) throw new HttpError('NOT_FOUND', 'No such player.')
     const known = wanted.length ? await tx.select({ id: playerTags.id, name: playerTags.name, archivedAt: playerTags.archivedAt }).from(playerTags).where(inArray(playerTags.id, wanted)) : []
     if (known.length !== wanted.length) throw new HttpError('INVALID_INPUT', 'One of those tags no longer exists. Reload and try again.')
@@ -165,7 +185,7 @@ export async function setUserTags(ctx: AppContext, actor: TagActor, userId: stri
     const adding = wanted.filter((id) => !before.includes(id))
     const removing = before.filter((id) => !wanted.includes(id))
     const changing = adding.length || removing.length ? await tx.select({ name: playerTags.name, blocksEntries: playerTags.blocksEntries }).from(playerTags).where(inArray(playerTags.id, [...adding, ...removing])) : []
-    if (changing.length) checkTagChange(actor, changing, [user.telegramId])
+    if (changing.length) checkTagChange(actor, changing, [user])
     const archivedAdd = known.find((t) => adding.includes(t.id) && t.archivedAt)
     if (archivedAdd) throw new HttpError('INVALID_INPUT', `"${archivedAdd.name}" is archived. Restore it before giving it to players.`)
     if (removing.length) await tx.delete(userTags).where(and(eq(userTags.userId, userId), inArray(userTags.tagId, removing)))
@@ -175,6 +195,24 @@ export async function setUserTags(ctx: AppContext, actor: TagActor, userId: stri
     }
     return wanted
   })
+}
+
+/** The one column a lookup reads; null for an invalid line */
+export function lookupSql(who: Lookup): SQL | null {
+  switch (who.kind) {
+    case 'id':
+      return eq(users.id, who.value)
+    case 'email':
+      return sql`lower(${users.email}) = ${who.value}`
+    case 'phone':
+      return eq(users.phone, who.value)
+    case 'telegram':
+      return eq(users.telegramId, who.value)
+    case 'username':
+      return sql`(lower(${users.username}) = ${who.value} or lower(${users.tgUsername}) = ${who.value})`
+    default:
+      return null
+  }
 }
 
 /**
@@ -195,23 +233,17 @@ export async function tagMembers(
   if (!tag) throw new HttpError('NOT_FOUND', 'No such tag.')
   if (action === 'add' && tag.archivedAt) throw new HttpError('INVALID_INPUT', `"${tag.name}" is archived. Restore it first.`)
   const lines = [...new Set(players.map((p) => p.trim()).filter(Boolean))]
-  const found = new Map<string, { id: string; telegramId: number | null }>()
+  const found = new Map<string, { id: string } & TagTarget>()
   const ambiguous: string[] = []
   for (const line of lines) {
-    const who = identify(line)
-    if (who.kind === 'invalid') continue
-    const match =
-      who.kind === 'phone'
-        ? eq(users.phone, who.value)
-        : who.kind === 'telegram'
-          ? eq(users.telegramId, who.value)
-          : sql`(lower(${users.username}) = ${who.value} or lower(${users.tgUsername}) = ${who.value})`
-    const rows = await ctx.db.select({ id: users.id, telegramId: users.telegramId }).from(users).where(and(isNotNull(users.signedUpAt), match)).limit(2)
+    const match = lookupSql(identify(line))
+    if (!match) continue
+    const rows = await ctx.db.select({ id: users.id, telegramId: users.telegramId, email: users.email }).from(users).where(and(isNotNull(users.signedUpAt), match)).limit(2)
     if (rows.length > 1) ambiguous.push(line)
     else if (rows[0]) found.set(line, rows[0])
   }
   const targets = [...new Map([...found.values()].map((u) => [u.id, u])).values()]
-  if (targets.length) checkTagChange(actor, [tag], targets.map((u) => u.telegramId))
+  if (targets.length) checkTagChange(actor, [tag], targets)
   const ids = targets.map((u) => u.id)
   const changed = await ctx.db.transaction(async (tx) => {
     let n = 0
