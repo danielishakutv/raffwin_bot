@@ -69,6 +69,10 @@ export const AUTH_MESSAGES = {
   phoneRequired: 'Add and verify your phone number first.',
   /** 400 INVALID_INPUT on a sign-up, contact or claim email on the Paystack placeholder domain (spec 8.1.15) */
   reservedEmail: 'Use your own email address.',
+  /** 403 ACCOUNT_SUSPENDED wherever a suspended or banned account is refused (web players have no bot to write to) */
+  accountSuspended: 'This account is suspended. Contact Raffle Win support for help.',
+  /** 403 FORBIDDEN: a phone shared through Telegram (PUT /v1/phone, contactProof in PUT /v1/kyc) for an account that has a password */
+  phoneNeedsPassword: 'Change your phone in the app, with your password.',
 } as const
 
 /* Responses ----------------------------------------------------------------------- */

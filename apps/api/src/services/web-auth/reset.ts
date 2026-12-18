@@ -15,7 +15,7 @@ import type { AppContext, RequestMeta } from '../../context'
 import { HttpError } from '../../lib/http-error'
 import { requireIdentifier } from '../../lib/identifier'
 import { hashPlayerPassword } from '../../lib/password-hash'
-import { findAccount, greetingName, lockUser, revokeSessions, setPassword, suspended } from './accounts'
+import { findAccount, greetingName, lockUser, revokeSessions, setPassword, stillAccountContact, suspended } from './accounts'
 import { checkCode, codeInvalid, markUsed, startChallenge, type StartedChallenge } from './challenges'
 import { openSession, type IssuedSession } from './sessions'
 
@@ -52,6 +52,8 @@ export async function resetVerify(ctx: AppContext, body: ResetVerifyBody, meta: 
     if (!(await markUsed(tx, row.id, nowMs))) throw codeInvalid()
     const current = await lockUser(tx, userId)
     if (!current) throw codeInvalid()
+    // The code went to a phone or email the account has since moved away from (AUTH-2)
+    if (!stillAccountContact(row, current)) throw codeInvalid()
     if (current.status !== 'active') throw suspended()
     const saved = await setPassword(ctx, tx, current, passwordHash, meta)
     await revokeSessions(tx, userId, 'password_reset', nowMs)

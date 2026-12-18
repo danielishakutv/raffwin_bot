@@ -10,7 +10,9 @@
  *   SMS per day       setting auth.sms_daily_cap for numbers on no account,
  *                     auth.sms_daily_cap_known for numbers on an account
  *                     (a Lagos day; resends count; reaching either raises the
- *                     admin alert sms_daily_cap once a day)
+ *                     admin alert sms_daily_cap once a day). smsDayDecision
+ *                     answers so the two caps never reveal which numbers
+ *                     have an account.
  *   contact changes   5 a day per player (spec 8.1.8)
  *
  * Every row counts, including challenges no code can verify (an identifier
@@ -80,33 +82,53 @@ function waitSentence(minutes: number): string {
 /** Messages really sent: a reset for an identifier on no account sends nothing */
 const SENT_SOMETHING = sql`not (${authChallenges.purpose} = 'reset' and ${authChallenges.userId} is null)`
 
+/** What the SMS day caps say about one more text (smsDayDecision) */
+export type SmsDay =
+  | { kind: 'room' }
+  /** 429, the same for every number */
+  | { kind: 'refuse'; refusal: CodeRefusal }
+  /** Answer as usual but send nothing: the challenge is a decoy for today (the alert is raised all the same) */
+  | { kind: 'hold'; refusal: CodeRefusal }
+
+const SMS_DAY_FULL = 'We cannot send more text messages today. Try again tomorrow, or use your email instead.'
+
 /**
- * The SMS day caps alone (also checked on a resend). Null when there is room.
+ * The SMS day caps (spec 8.1.8), decided so the answer never tells a number
+ * on an account from one on none (spec 8.1.6, AUTH-5):
+ *
+ *   known cap reached     429 for every number, known or not
+ *   unknown cap reached   a number on no account gets the usual answer and
+ *                         nothing is sent ('hold'); a number on an account
+ *                         still gets its code
+ *
+ * Without this, spending one cap (cheap for an attacker) turned the 429 into
+ * an oracle: 429 meant "no account", 200 meant "a Raffle Win player". Also
+ * checked on a resend.
  */
-export async function smsDayRefusal(db: Reader, known: boolean, nowMs: number): Promise<CodeRefusal | null> {
-  const cap = await getSetting(db, known ? 'auth.sms_daily_cap_known' : 'auth.sms_daily_cap')
+export async function smsDayDecision(db: Reader, known: boolean, nowMs: number): Promise<SmsDay> {
   const [row] = await db
-    .select({ n: sql<number>`coalesce(sum(${authChallenges.sendCount}), 0)::int` })
+    .select({
+      known: sql<number>`coalesce(sum(${authChallenges.sendCount}) filter (where ${authChallenges.destinationKnown}), 0)::int`,
+      unknown: sql<number>`coalesce(sum(${authChallenges.sendCount}) filter (where not ${authChallenges.destinationKnown}), 0)::int`,
+    })
     .from(authChallenges)
-    .where(
-      and(
-        eq(authChallenges.channel, 'sms'),
-        eq(authChallenges.destinationKnown, known),
-        gte(authChallenges.createdAt, lagosDayStart(nowMs)),
-        SENT_SOMETHING,
-      ),
-    )
-  if ((row?.n ?? 0) < cap) return null
-  return { message: 'We cannot send more text messages today. Try again tomorrow, or use your email instead.', reason: known ? 'sms_day_known' : 'sms_day_unknown', alert: true }
+    .where(and(eq(authChallenges.channel, 'sms'), gte(authChallenges.createdAt, lagosDayStart(nowMs)), SENT_SOMETHING))
+  const knownCap = await getSetting(db, 'auth.sms_daily_cap_known')
+  if ((row?.known ?? 0) >= knownCap) return { kind: 'refuse', refusal: { message: SMS_DAY_FULL, reason: 'sms_day_known', alert: true } }
+  if (known) return { kind: 'room' }
+  const unknownCap = await getSetting(db, 'auth.sms_daily_cap')
+  if ((row?.unknown ?? 0) >= unknownCap) return { kind: 'hold', refusal: { message: SMS_DAY_FULL, reason: 'sms_day_unknown', alert: true } }
+  return { kind: 'room' }
 }
 
 /**
- * Every limit a new challenge must pass. Run inside the transaction that
- * inserts it, after lockDestination.
+ * Every limit a new challenge must pass except the SMS day caps
+ * (smsDayDecision, which may hold a challenge rather than refuse it). Run
+ * inside the transaction that inserts it, after lockDestination.
  */
 export async function codeRefusal(
   tx: Tx,
-  input: { destination: string; channel: CodeChannel; ipHash: string | null; known: boolean; nowMs: number },
+  input: { destination: string; ipHash: string | null; nowMs: number },
 ): Promise<CodeRefusal | null> {
   const { destination, nowMs } = input
   const [dest] = await tx
@@ -139,7 +161,6 @@ export async function codeRefusal(
     }
   }
 
-  if (input.channel === 'sms') return smsDayRefusal(tx, input.known, nowMs)
   return null
 }
 
@@ -160,6 +181,12 @@ export async function contactDayRefusal(db: Reader, userId: string, nowMs: numbe
  * returns the error to throw.
  */
 export async function refuse(ctx: AppContext, refusal: CodeRefusal, meta: RequestMeta, channel: CodeChannel): Promise<HttpError> {
+  await noteRefusal(ctx, refusal, meta, channel)
+  return new HttpError('RATE_LIMITED', refusal.message)
+}
+
+/** The alert and the security event of a refusal, without the 429: also used when a day cap holds a text back */
+export async function noteRefusal(ctx: AppContext, refusal: CodeRefusal, meta: RequestMeta, channel: CodeChannel): Promise<void> {
   if (refusal.alert) {
     const known = refusal.reason === 'sms_day_known'
     try {
@@ -187,5 +214,4 @@ export async function refuse(ctx: AppContext, refusal: CodeRefusal, meta: Reques
     details: { channel },
     actionTaken: 'throttled',
   })
-  return new HttpError('RATE_LIMITED', refusal.message)
 }

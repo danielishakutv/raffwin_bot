@@ -11,7 +11,7 @@
  * (spec 8.1.14, requirePhone). Saving a phone never completes KYC on its own:
  * that also needs the name and the motor park.
  */
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import { AUTH_MESSAGES, normalizeNigerianPhone } from '@raffwin/shared'
 import type { AppContext, RequestMeta } from '../context'
 import { uniqueViolation } from '../db/client'
@@ -19,6 +19,7 @@ import { users, type UserRow } from '../db/schema'
 import { HttpError } from '../lib/http-error'
 import { recordSecurityEvent } from '../lib/security-events'
 import { readSharedContact, verifyTelegramData } from '../lib/telegram-auth'
+import { voidCodesToOldContact } from './web-auth/accounts'
 import { providerReady } from './web-auth/delivery'
 
 /** A contact share is fresh when it was made within this window. */
@@ -45,11 +46,39 @@ export function phoneInUseError(): HttpError {
 }
 
 /**
+ * A Telegram contact share may set the phone only on an account with no
+ * password yet (spec 8.1.9 and 8.1.12). Once there is a password the phone is
+ * a sign-in identifier and the key to a password reset, and changing it
+ * needs the password and a notice to the old number (/account/contact/*):
+ * whoever controls the Telegram account must not be able to move it (AUTH-1).
+ */
+async function refuseIfPassword(ctx: AppContext, user: Pick<UserRow, 'id' | 'passwordHash'>, meta: RequestMeta): Promise<void> {
+  if (user.passwordHash !== null) await telegramPhoneRefused(ctx, user.id, meta)
+}
+
+/** Records and throws the refusal of a Telegram-shared phone for an account that has a password */
+export async function telegramPhoneRefused(ctx: AppContext, userId: string, meta: RequestMeta): Promise<never> {
+  await recordSecurityEvent(ctx.db, ctx.log, {
+    severity: 'medium',
+    category: 'account',
+    kind: 'telegram_phone_refused_has_password',
+    ipHash: meta.ipHash,
+    route: meta.route,
+    userId,
+    requestId: meta.requestId,
+    actionTaken: 'blocked',
+  })
+  throw new HttpError('FORBIDDEN', AUTH_MESSAGES.phoneNeedsPassword)
+}
+
+/**
  * Checks a Mini App contact share and returns the Nigerian number in it
- * (E.164). Refused: a forged, stale or empty share, or somebody else's
- * contact (recorded as a fraud event), and numbers outside Nigeria.
+ * (E.164). Refused: an account that has a password (refuseIfPassword), a
+ * forged, stale or empty share, or somebody else's contact (recorded as a
+ * fraud event), and numbers outside Nigeria.
  */
 export async function verifyContactProof(ctx: AppContext, user: UserRow, proof: string, meta: RequestMeta): Promise<string> {
+  await refuseIfPassword(ctx, user, meta)
   const verified = verifyTelegramData(proof, ctx.config.BOT_TOKEN, {
     maxAgeSeconds: CONTACT_PROOF_MAX_AGE_SECONDS,
     now: ctx.now(),
@@ -107,7 +136,8 @@ export async function flagSelfReferral(ctx: AppContext, user: UserRow, phone: st
 
 /**
  * Stores a phone Telegram has verified as this player's own (E.164) and marks
- * it verified. A number already on another account is PHONE_IN_USE (and a
+ * it verified, only on an account with no password (refuseIfPassword). A
+ * number already on another account is PHONE_IN_USE (and a
  * self-referral is recorded when it is the referrer's). `meta` is absent for
  * the bot's contact handler, which has no HTTP request behind it.
  */
@@ -119,14 +149,21 @@ export async function saveVerifiedPhone(
   meta?: RequestMeta,
 ): Promise<UserRow> {
   const context: RequestMeta = meta ?? { ipHash: null, userAgent: null, requestId: '', route: 'bot contact' }
+  await refuseIfPassword(ctx, user, context)
   try {
     const [row] = await ctx.db
       .update(users)
       .set({ phone, phoneVerifiedAt: new Date(ctx.now()), updatedAt: sql`now()` })
-      .where(eq(users.id, user.id))
+      // Checked again in the statement itself: a password set a moment ago still wins
+      .where(and(eq(users.id, user.id), isNull(users.passwordHash)))
       .returning()
-    if (!row) throw new Error(`user ${user.id} vanished`)
-    if (row.phone !== user.phone) ctx.log.info({ userId: user.id, source, hadPhone: user.phone !== null }, 'phone verified')
+    // No row: a password was set since the account was read (or the row is gone): refused the same way
+    if (!row) return await telegramPhoneRefused(ctx, user.id, context)
+    if (row.phone !== user.phone) {
+      // A reset or claim code sent to the number this replaces dies with it (AUTH-2)
+      await voidCodesToOldContact(ctx.db, user.id, user.phone, ctx.now())
+      ctx.log.info({ userId: user.id, source, hadPhone: user.phone !== null }, 'phone verified')
+    }
     return row
   } catch (error) {
     if (uniqueViolation(error) === 'users_phone_key') {

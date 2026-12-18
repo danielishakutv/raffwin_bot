@@ -21,7 +21,7 @@ import { requireIdentifier } from '../../lib/identifier'
 import { hashPlayerPassword, verifyPlayerPassword } from '../../lib/password-hash'
 import { getProfile } from '../account'
 import { flagSelfReferral } from '../phone'
-import { findAccount, greetingName, lockUser, refusePasswordLikeContact, refuseReservedEmail, revokeSessions, setPassword } from './accounts'
+import { findAccount, greetingName, lockUser, refusePasswordLikeContact, refuseReservedEmail, revokeSessions, setPassword, voidCodesToOldContact } from './accounts'
 import { checkCode, codeInvalid, markUsed, startChallenge, type StartedChallenge } from './challenges'
 import { isProduction, providerReady, sendNow } from './delivery'
 import { contactDayRefusal } from './limits'
@@ -97,6 +97,9 @@ export async function contactVerify(ctx: AppContext, user: UserRow, body: Contac
         .update(users)
         .set({ ...contactColumns(row, new Date(nowMs)), updatedAt: sql`now()` })
         .where(eq(users.id, user.id))
+      // A reset or claim code already sent to the replaced contact dies with it (AUTH-2)
+      const replaced = row.channel === 'sms' ? current.phone : current.email
+      if (replaced !== null && replaced.toLowerCase() !== row.destination.toLowerCase()) await voidCodesToOldContact(tx, user.id, replaced, nowMs)
       return current
     })
   } catch (error) {

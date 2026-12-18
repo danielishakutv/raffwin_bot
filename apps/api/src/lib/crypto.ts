@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
+import { isIP } from 'node:net'
 import { REFERRAL_CODE_ALPHABET, REFERRAL_CODE_LENGTH } from '@raffwin/shared'
 
 export function sha256Hex(value: string): string {
@@ -9,6 +10,37 @@ export function sha256Hex(value: string): string {
 export function hashIp(ip: string | undefined, salt: string): string | null {
   if (!ip) return null
   return sha256Hex(`${salt}:${ip}`).slice(0, 32)
+}
+
+/** The first four groups of an IPv6 address, normalised ("2001:db8:0:1"); null for IPv4 and IPv4-mapped */
+export function ipv6Prefix64(ip: string | undefined): string | null {
+  const addr = (ip ?? '').split('%')[0] ?? ''
+  if (isIP(addr) !== 6 || /^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(addr)) return null
+  const [head = '', tail] = addr.split('::')
+  const h = head ? head.split(':') : []
+  let groups = h
+  if (tail !== undefined) {
+    const t = tail ? tail.split(':') : []
+    // A dotted IPv4 tail fills two groups
+    const used = h.length + t.length + (addr.includes('.') ? 1 : 0)
+    groups = [...h, ...Array<string>(8 - used).fill('0'), ...t]
+  }
+  return groups
+    .slice(0, 4)
+    .map((g) => parseInt(g, 16).toString(16))
+    .join(':')
+}
+
+/**
+ * The caller's address as every per-connection limit counts it (requestMeta's
+ * ipHash): an IPv4 address whole, an IPv6 address by its /64. A home or phone
+ * connection owns at least a /64 and can give each request a new address in
+ * it, so counting full IPv6 addresses would let one client start a fresh count
+ * every time (AUTH-3). express-rate-limit groups IPv6 too (by /56).
+ */
+export function hashClientIp(ip: string | undefined, salt: string): string | null {
+  const prefix = ipv6Prefix64(ip)
+  return prefix ? hashIp(`${prefix}::/64`, salt) : hashIp(ip, salt)
 }
 
 /** Opaque refresh token: 32 random bytes, base64url (43 characters). */

@@ -17,7 +17,8 @@ import { HttpError } from '../lib/http-error'
 import { claimComeback, setReminders } from './engagement'
 import { featuresFor } from './features'
 import { recentTransactions } from './ledger'
-import { flagSelfReferral, phoneInUseError, requirePhone, saveVerifiedPhone, verifyContactProof } from './phone'
+import { voidCodesToOldContact } from './web-auth/accounts'
+import { flagSelfReferral, phoneInUseError, requirePhone, saveVerifiedPhone, telegramPhoneRefused, verifyContactProof } from './phone'
 import { entriesForPlayer, listForPlayer } from './raffles'
 import { tagStateOf, type TagState } from './tags'
 import { playerStats } from './entry-rules'
@@ -181,7 +182,7 @@ export async function saveKyc(ctx: AppContext, user: UserRow, body: KycBody, met
   const now = new Date(ctx.now())
   try {
     await ctx.db.transaction(async (tx) => {
-      await tx
+      const saved = await tx
         .update(users)
         .set({
           fullName: body.fullName,
@@ -190,7 +191,12 @@ export async function saveKyc(ctx: AppContext, user: UserRow, body: KycBody, met
           kycCompletedAt: sql`coalesce(${users.kycCompletedAt}, ${now})`,
           updatedAt: sql`now()`,
         })
-        .where(eq(users.id, user.id))
+        // A contact share is refused once there is a password (phone.ts); a password set meanwhile still wins
+        .where(body.contactProof ? and(eq(users.id, user.id), isNull(users.passwordHash)) : eq(users.id, user.id))
+        .returning({ id: users.id })
+      if (saved.length === 0) await telegramPhoneRefused(ctx, user.id, meta)
+      // A reset or claim code sent to a number this replaces dies with it (AUTH-2)
+      if (body.contactProof && user.phone !== null && user.phone !== phone) await voidCodesToOldContact(tx, user.id, user.phone, now.getTime())
       const point = { state: body.state, city: body.city, motorPark: body.motorPark }
       await tx
         .insert(deliveryPoints)

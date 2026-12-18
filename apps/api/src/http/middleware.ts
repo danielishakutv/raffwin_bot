@@ -1,10 +1,11 @@
+import { AUTH_MESSAGES } from '@raffwin/shared'
 import type { NextFunction, Request, RequestHandler, Response } from 'express'
 import { and, eq, gt, isNull } from 'drizzle-orm'
 import { ZodError } from 'zod'
 import type { ApiErrorBody } from '@raffwin/shared'
 import type { AppContext, RequestMeta } from '../context'
 import { sessions, users, type UserRow } from '../db/schema'
-import { hashIp } from '../lib/crypto'
+import { hashClientIp } from '../lib/crypto'
 import { HttpError } from '../lib/http-error'
 import { recordSecurityEvent } from '../lib/security-events'
 import { noteUse } from '../services/analytics'
@@ -28,7 +29,8 @@ export function authOf(req: Request): { user: UserRow; sessionId: string } {
 
 export function requestMeta(ctx: AppContext, req: Request): RequestMeta {
   return {
-    ipHash: hashIp(req.ip, ctx.config.IP_HASH_SALT),
+    // IPv6 by its /64, so a client cannot dodge the per-IP code and sign-in limits by rotating addresses
+    ipHash: hashClientIp(req.ip, ctx.config.IP_HASH_SALT),
     userAgent: req.get('user-agent') ?? null,
     requestId: String(req.id ?? ''),
     route: `${req.method} ${req.baseUrl}${req.route?.path ?? req.path}`,
@@ -69,7 +71,7 @@ export function requireAuth(ctx: AppContext): RequestHandler {
       )
     if (!row) throw new HttpError('AUTH_INVALID', 'Your sign-in is no longer valid. Close Raffle Win and open it again.')
     if (row.user.status !== 'active') {
-      throw new HttpError('ACCOUNT_SUSPENDED', 'This account is suspended. Send /paysupport to the bot for help.')
+      throw new HttpError('ACCOUNT_SUSPENDED', AUTH_MESSAGES.accountSuspended)
     }
     req.auth = { user: row.user, sessionId: result.claims.sessionId }
     await noteSessionUse(ctx, result.claims.sessionId, row.lastUsedAt)

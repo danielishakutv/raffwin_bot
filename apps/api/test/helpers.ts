@@ -47,7 +47,8 @@ export async function isolatedSchema(label: string): Promise<string> {
 
 /**
  * The app on the run's schema (or opts.schema), with:
- *   TELEGRAM_LOGIN=full, so the Telegram sign-in tests keep working;
+ *   TELEGRAM_LOGIN=full, so the Telegram sign-in tests keep working (legacy
+ *   for a staging or production app, where config refuses full);
  *   recording fakes on ctx.channels.sms and ctx.channels.email (also returned
  *   as `sms` and `email`): read sms.codeFor(phone) / email.codeFor(address)
  *   for the one-time code a flow sent, or script a failure with failNext.
@@ -64,7 +65,11 @@ export function testApp(overrides: Partial<Record<keyof Config, string>> = {}, o
     JWT_SECRET: 'x'.repeat(48),
     IP_HASH_SALT: 'test-salt-test-salt',
     ADMIN_DATA_KEY: TEST_ADMIN_DATA_KEY,
-    TELEGRAM_LOGIN: 'full',
+    // 'full' is refused by config outside development and test, so a staging or production app gets the real default
+    TELEGRAM_LOGIN: overrides.NODE_ENV === 'staging' || overrides.NODE_ENV === 'production' ? 'legacy' : 'full',
+    // Tests open the same Telegram user twice within a second, which makes the same initData string; the
+    // default (single use) is tested where it matters, and legacy mode is single use whatever this says
+    INITDATA_SINGLE_USE: 'false',
     ...overrides,
   })
   const clock = new Clock()

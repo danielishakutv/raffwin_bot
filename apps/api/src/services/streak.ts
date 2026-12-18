@@ -7,6 +7,7 @@
  * One daily_checkins row per claimed day (insert-only, unique per player and
  * day); the bonus is a 'bonus' ledger row, written only when it is above zero.
  */
+import { AUTH_MESSAGES } from '@raffwin/shared'
 import { randomUUID } from 'node:crypto'
 import { and, desc, eq, max } from 'drizzle-orm'
 import type { StreakClaimResult, StreakState } from '@raffwin/shared'
@@ -88,7 +89,7 @@ export async function claimStreak(ctx: AppContext, user: UserRow): Promise<Strea
     raffs = await ctx.db.transaction(async (tx) => {
       const [me] = await tx.select({ status: users.status }).from(users).where(eq(users.id, user.id)).for('update')
       if (!me || me.status !== 'active') {
-        throw new HttpError('ACCOUNT_SUSPENDED', 'This account is suspended. Send /paysupport to the bot for help.')
+        throw new HttpError('ACCOUNT_SUSPENDED', AUTH_MESSAGES.accountSuspended)
       }
       const [done] = await tx
         .select({ id: dailyCheckins.id })
