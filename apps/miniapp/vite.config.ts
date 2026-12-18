@@ -141,6 +141,8 @@ export default defineConfig(({ mode }) => {
         workbox: {
           // The shell, every hashed script and stylesheet, the fonts and the icons
           globPatterns: ['**/*.{js,css,html,woff2,svg,png,webmanifest}'],
+          // The link preview image is for apps that show a shared link, never needed by a player's phone
+          globIgnores: ['og-image.png'],
           // The admin is fetched when opened, never precached for every player
           manifestTransforms: [
             (entries) => {
