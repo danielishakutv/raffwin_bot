@@ -306,8 +306,15 @@ async function execute(
     }
     case 'balance_adjustment': {
       const p = payload as Payloads['balance_adjustment']
-      const [u] = await tx.select({ id: users.id, telegramId: users.telegramId }).from(users).where(eq(users.id, p.userId)).for('update')
+      const [u] = await tx.select({ id: users.id, telegramId: users.telegramId, username: users.username, balance: users.balanceCache }).from(users).where(eq(users.id, p.userId)).for('update')
       if (!u) throw new Error('user no longer exists')
+      // As bulkAdjust: a correction never takes a balance below zero (a typo of -50000 for -500 would)
+      if (p.raffs < 0 && u.balance + p.raffs < 0) {
+        throw new HttpError(
+          'INSUFFICIENT_FUNDS',
+          `@${u.username ?? u.id} has ${u.balance.toLocaleString('en-NG')} Raffs, less than ${Math.abs(p.raffs).toLocaleString('en-NG')}. Nothing was changed; ask again for at most ${u.balance.toLocaleString('en-NG')}.`,
+        )
+      }
       const row = await post(tx, {
         userId: p.userId,
         type: 'adjustment',
