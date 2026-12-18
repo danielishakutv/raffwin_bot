@@ -29,7 +29,7 @@ import { claimLinkUrl, liveClaimLinks } from '../src/services/messaging/claim-li
 import { CHANNEL_PAUSE_KEYS, sendOutboundOnce } from '../src/services/messaging/outbound-loop'
 import { renderFor } from '../src/services/messaging/render'
 import { unsubscribeUserId } from '../src/services/messaging/unsubscribe'
-import { enqueue, fanOutOnce, sendPendingOnce } from '../src/services/notify'
+import { createBroadcast, enqueue, fanOutOnce, sendPendingOnce } from '../src/services/notify'
 import { getAllSettings, putSetting } from '../src/services/settings'
 import { BOT_TOKEN, initData, isolatedSchema, nigerianPhone, telegramId, testApp, uniqueUsername } from './helpers'
 
@@ -488,6 +488,50 @@ describe('broadcasts on several channels', () => {
     expect(bad.status).toBe(400)
     const wrongAudience = await http.post('/admin/v1/broadcasts').set(boss.auth).send({ text: 'Set up your account', audience: { type: 'all' }, channels: ['telegram'], claimLink: true })
     expect(wrongAudience.status).toBe(400)
+  })
+
+  it('the placeholder is refused outside an account-link broadcast, and a row that holds it anyway mints nothing', async () => {
+    const boss = await admin()
+    const typed = await http
+      .post('/admin/v1/broadcasts')
+      .set(boss.auth)
+      .send({ text: `Our new web app: ${CLAIM_LINK_PLACEHOLDER}`, audience: { type: 'all' }, channels: ['telegram'] })
+    expect(typed.status).toBe(400)
+    expect(typed.body.error.message).toContain(`${CLAIM_LINK_PLACEHOLDER} works only in an account-link message`)
+    expect(typed.body.error.fields).toMatchObject({ text: expect.any(String) })
+    const preview = await http
+      .post('/admin/v1/broadcasts/preview')
+      .set(boss.auth)
+      .send({ text: 'News', audience: { type: 'all' }, channels: ['sms'], smsText: `Go to ${CLAIM_LINK_PLACEHOLDER}` })
+    expect(preview.status).toBe(400)
+
+    // Text from elsewhere (a raffle title, a system broadcast) can still hold it: sent as written, to everyone
+    const claimed = await player({ telegram: true, password: true })
+    const unclaimed = await player({ telegram: true })
+    const b = await createBroadcast(db, {
+      kind: 'announcement',
+      title: 'News',
+      text: `A raffle called ${CLAIM_LINK_PLACEHOLDER}`,
+      openButton: false,
+      audience: { type: 'users', userIds: [claimed.id, unclaimed.id] },
+      channels: ['telegram'],
+    })
+    await fanOutOnce(ctx, 5000, 100)
+    const sent = new Map<number, string>()
+    ctx.sendTelegram = async (chatId, text) => {
+      sent.set(chatId, text)
+      return { messageId: 1 }
+    }
+    try {
+      await sendPendingOnce(ctx, { max: 500, gapMs: 0 })
+    } finally {
+      ctx.sendTelegram = undefined
+    }
+    const rows = await db.select().from(notifications).where(and(eq(notifications.broadcastId, b.id), eq(notifications.channel, 'telegram')))
+    expect(rows.map((r) => r.status)).toEqual(['sent', 'sent'])
+    expect(sent.get(claimed.telegramId!)).toContain(`A raffle called ${CLAIM_LINK_PLACEHOLDER}`)
+    expect(sent.get(unclaimed.telegramId!)).not.toContain('/claim#t=')
+    expect(await liveClaimLinks(db, unclaimed.id, ctx.now())).toBe(0)
   })
 
   it('the claim placeholder is never stored with a real link; each send, retries included, mints a fresh one', async () => {

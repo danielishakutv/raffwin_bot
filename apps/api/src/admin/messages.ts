@@ -250,6 +250,24 @@ async function storedAudience(ctx: AppContext, body: BroadcastBody): Promise<Sto
 
 /** The refusals the body schema cannot see (spec 3.5, 8.3.1) */
 function checkBroadcast(body: BroadcastBody): void {
+  // Outside an account-link broadcast the placeholder would reach players as the raw text
+  if (!body.claimLink) {
+    const holding = (
+      [
+        ['title', body.title],
+        ['text', body.text],
+        ['smsText', body.smsText],
+        ['emailSubject', body.emailSubject],
+      ] as const
+    ).filter(([, v]) => v?.includes(CLAIM_LINK_PLACEHOLDER))
+    if (holding.length) {
+      throw new HttpError(
+        'INVALID_INPUT',
+        `${CLAIM_LINK_PLACEHOLDER} works only in an account-link message. Tick "Include each person's account link", or take it out.`,
+        Object.fromEntries(holding.map(([field]) => [field, `Take out ${CLAIM_LINK_PLACEHOLDER}`])),
+      )
+    }
+  }
   if (body.claimLink) {
     if (!(body.channels.length === 1 && body.channels[0] === 'telegram')) {
       throw new HttpError('INVALID_INPUT', 'Account links can only go by Telegram, on its own.', { claimLink: 'Telegram only' })
