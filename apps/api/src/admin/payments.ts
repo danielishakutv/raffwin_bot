@@ -23,7 +23,7 @@
 import { and, desc, eq, gte, inArray, lt, lte, or, sql, type SQL } from 'drizzle-orm'
 import type { Page } from '@raffwin/shared'
 import type { AdminPayment, AdminPaymentDetail, PaymentResolveBody, PaymentsSummary } from '@raffwin/shared/admin-web'
-import { isTopupReference, type TopupOrderStatus } from '@raffwin/shared/topup'
+import { topupReferenceFrom, type TopupOrderStatus } from '@raffwin/shared/topup'
 import { normalizeNigerianPhone } from '@raffwin/shared'
 import type { AppContext } from '../context'
 import { uniqueViolation } from '../db/client'
@@ -78,7 +78,9 @@ export interface PaymentsFilter {
 /** A search box entry: a reference, an order or player id, a phone, an email or a username */
 function searchCondition(q: string): SQL {
   const term = q.trim()
-  if (isTopupReference(term.toLowerCase())) return eq(paymentOrders.reference, term.toLowerCase())
+  // A reference pasted in any case, matched exactly in the form it is stored in
+  const reference = topupReferenceFrom(term)
+  if (reference) return eq(paymentOrders.reference, reference)
   if (/^[0-9a-f-]{36}$/i.test(term)) return or(eq(paymentOrders.id, term.toLowerCase()), eq(paymentOrders.userId, term.toLowerCase())) as SQL
   const phone = normalizeNigerianPhone(term)
   if (phone) return eq(users.phone, phone)

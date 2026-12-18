@@ -8,7 +8,7 @@
  * for the price. Times are ISO strings.
  */
 import { z } from 'zod'
-import { TOPUP_METHODS, TOPUP_REFERENCE_RE, type TopupMethod, type TopupOrderStatus, type TopupPackage } from './topup-math'
+import { TOPUP_METHODS, isTopupReference, type TopupMethod, type TopupOrderStatus, type TopupPackage } from './topup-math'
 
 export * from './topup-math'
 
@@ -24,8 +24,8 @@ export const topupBody = z.object({
 })
 export type TopupBody = z.infer<typeof topupBody>
 
-/** GET /v1/topup/:reference */
-export const topupReferenceParam = z.string().regex(TOPUP_REFERENCE_RE)
+/** GET /v1/topup/:reference: RAFF-<32 upper-case hex>, or rw_<32 lower-case hex> for an order made before the prefix changed */
+export const topupReferenceParam = z.string().refine(isTopupReference, 'Not a payment reference')
 
 /** GET /v1/topup/options */
 export interface TopupOptions {

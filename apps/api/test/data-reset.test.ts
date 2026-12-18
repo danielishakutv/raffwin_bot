@@ -115,7 +115,7 @@ async function topUpOrder(
 ): Promise<{ orderId: string; purchaseId: string | null }> {
   const quote = await currentQuote(db, Date.now())
   const orderId = randomUUID()
-  const reference = `rw_${randomBytes(16).toString('hex')}`
+  const reference = `RAFF-${randomBytes(16).toString('hex').toUpperCase()}`
   const now = new Date()
   return db.transaction(async (tx) => {
     let purchaseId: string | null = null

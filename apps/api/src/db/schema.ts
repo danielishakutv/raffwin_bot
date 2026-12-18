@@ -1683,7 +1683,12 @@ export const paymentOrders = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id),
-    /** rw_<32 hex>: ours on the shared Paystack account. Sent to initialize exactly once. */
+    /**
+     * RAFF-<32 upper-case hex>: ours on the shared Paystack account. Orders made
+     * before migration 0029 carry rw_<32 lower-case hex>, never made again; the
+     * CHECK payment_orders_reference (migration 0029) takes exactly these two.
+     * Sent to initialize exactly once.
+     */
     reference: text('reference').notNull(),
     /** One per press of Pay; a repeat with the same values returns the same order */
     idempotencyKey: uuid('idempotency_key').notNull(),
@@ -1764,7 +1769,8 @@ export const paymentOrders = pgTable(
 )
 
 /**
- * Paystack webhook events for our references (rw_...), stored once each
+ * Paystack webhook events for our references (RAFF-..., or rw_... for an
+ * order made before that prefix), stored once each
  * (payload_hash). Events for anybody else's reference on the shared account
  * are answered 200 and never stored. Insert-only.
  */

@@ -172,7 +172,8 @@ Ported from the sales site, minus the relay. The sales site keeps running untouc
   → 201 `{ reference, authorizationUrl, naira, raffs, bonusRaffs, payBy }`.
   Server-side: whole naira between min and max; this hour's quote; `raffs = floor(naira / price)`;
   bonus only when `naira` equals a package amount exactly (bonus percent from the package,
-  capped at 15); reference `rw_<32 hex>`; Paystack `POST /transaction/initialize` with
+  capped at 15); reference `RAFF-<32 upper-case hex>` (orders made before migration 0029
+  carry the first form `rw_<32 lower-case hex>`, never made again but still ours); Paystack `POST /transaction/initialize` with
   `amount` in kobo, `email` (the player's verified email, else
   `pay+<first 12 of user id>@<host of PUBLIC_APP_URL>`), `reference`,
   `callback_url = <PUBLIC_APP_URL>wallet/topup/done`, `channels`
@@ -184,7 +185,8 @@ Ported from the sales site, minus the relay. The sales site keeps running untouc
 - `POST /paystack/webhook` (public, raw body, mounted before the JSON parser):
   verifies `x-paystack-signature` (HMAC-SHA512 of the raw body with the secret key,
   timing-safe), stores the event once (`payment_events.payload_hash` unique), ignores
-  references that do not start with `rw_`, and settles `charge.success`. Always answers 200
+  every reference that is not exactly `RAFF-<32 upper-case hex>` or `rw_<32 lower-case hex>`,
+  and settles `charge.success`. Always answers 200
   once the signature is good.
 - **Settle** (one function, used by webhook, status check and the reconcile loop): fetch
   `GET /transaction/verify/:reference`; under a row lock on the order require
@@ -622,7 +624,7 @@ reports it instead of making it, unless its brief says otherwise.
    `late_payment`; success on an `abandoned` order paid inside `credit_until` was paid on
    time and is credited on the order's terms. A refund or dispute already noted on the order
    (read under the row lock) is flagged `refunded_or_disputed`. Amount or currency mismatch is flagged
-   `amount_mismatch`. A verified `rw_` success with no order raises alert `unmatched_payment`.
+   `amount_mismatch`. A verified success under one of our references (`RAFF-` or `rw_`) with no order raises alert `unmatched_payment`.
 5. **Quote.** Options returns `rate: { id, nairaPerRaffKobo, validUntil }`. `POST /v1/topup`
    body gains `rateId`; when it is not the current hour's quote: 409 `RATE_EXPIRED`
    ("The price changed. Check the new amount and press Pay again.") and the client reloads
@@ -639,11 +641,13 @@ reports it instead of making it, unless its brief says otherwise.
    orders do not count toward the 5 unpaid an hour. Initialize sends `currency: 'NGN'`.
 7. **Webhook order of work:** check the signature (bad: 401 + security event); parse; read
    the reference from `data.reference`, `data.transaction_reference` or
-   `data.transaction.reference`; if it does not match `^rw_[0-9a-f]{32}$` answer 200 and
-   **store nothing** (the Paystack account is shared with another business); otherwise store
+   `data.transaction.reference`; if it matches neither `^RAFF-[0-9A-F]{32}$` (every new
+   order) nor `^rw_[0-9a-f]{32}$` (orders made before migration 0029) answer 200 and
+   **store nothing** (the Paystack account is shared with another business, and a forwarder
+   sends every event on it); otherwise store
    the event (a duplicate hash is not an error and does not skip the work), answer 200, then
    settle. Own limiter of 600/min. Top-up must work with **no webhook at all** (status poll
-   + reconcile loop); a test proves it. For `rw_` references `refund.processed`,
+   + reconcile loop); a test proves it. For our references (`RAFF-` or `rw_`) `refund.processed`,
    `refund.pending` and every `charge.dispute.*` set `refunded_at` / `disputed_at` on the
    order and raise a high-severity alert once per order and kind; no Raffs are taken back
    automatically.

@@ -8,10 +8,36 @@
 /** The most a package may add on top, in percent */
 export const TOPUP_MAX_BONUS_PERCENT = 15
 
-/** Our payment references on the shared Paystack account: rw_ and 32 hex characters */
-export const TOPUP_REFERENCE_RE = /^rw_[0-9a-f]{32}$/
+/**
+ * Our payment references on the shared Paystack account. Every new order is
+ * RAFF- and 32 upper-case hex characters, so Raffle Win's payments stand out
+ * in the Paystack dashboard next to those of another business on the account.
+ */
+export const TOPUP_REFERENCE_RE = /^RAFF-[0-9A-F]{32}$/
+/**
+ * The first form, rw_ and 32 lower-case hex characters. Never made again, but
+ * an order started in this form is still ours: it settles, refunds and
+ * disputes are noted, and the admin finds it, exactly like a RAFF- one.
+ */
+export const LEGACY_TOPUP_REFERENCE_RE = /^rw_[0-9a-f]{32}$/
+
+/** True for a reference of ours, in either form, exactly as it is stored; anything else is another business's */
 export function isTopupReference(value: unknown): value is string {
-  return typeof value === 'string' && TOPUP_REFERENCE_RE.test(value)
+  return typeof value === 'string' && (TOPUP_REFERENCE_RE.test(value) || LEGACY_TOPUP_REFERENCE_RE.test(value))
+}
+
+/**
+ * A reference typed or pasted in any case (e.g. into the admin's search box),
+ * as it is stored: RAFF- with upper-case hex, or rw_ with lower-case hex. Null
+ * when it is not one of ours in either form.
+ */
+export function topupReferenceFrom(value: string): string | null {
+  const t = value.trim()
+  const current = /^raff-([0-9a-f]{32})$/i.exec(t)
+  if (current) return `RAFF-${current[1]!.toUpperCase()}`
+  const legacy = /^rw_([0-9a-f]{32})$/i.exec(t)
+  if (legacy) return `rw_${legacy[1]!.toLowerCase()}`
+  return null
 }
 
 /** How the player chose to pay. 'other' lets Paystack offer everything the account has switched on. */

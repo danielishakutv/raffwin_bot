@@ -6,14 +6,14 @@
 import { randomUUID } from 'node:crypto'
 import { and, eq } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
-import { adminAlerts, ledger, notifications, paymentEvents, paymentOrders, purchases, securityEvents, users } from '../src/db/schema'
+import { adminAlerts, ledger, notifications, paymentEvents, paymentOrders, purchases, securityEvents, users, type PaymentOrderRow } from '../src/db/schema'
 import { paystackTestHooks } from '../src/providers/paystack'
 import { saveIntegration } from '../src/services/integrations'
 import { putSetting } from '../src/services/settings'
 import { ABANDON_ANYWAY_AFTER_MS, reconcileOnce } from '../src/services/topup/loop'
 import { settle } from '../src/services/topup/settle'
 import type { AppContext } from '../src/context'
-import { member, webMember } from './fixtures'
+import { member, webMember, type Member } from './fixtures'
 import { isolatedSchema, testApp } from './helpers'
 import { APP_URL, topupHarness } from './topup-harness'
 
@@ -59,11 +59,14 @@ describe('a top-up with no webhook at all', () => {
     const t = await h.start(m, 5000, 'card')
     const want = raffsAt(5000, rate.nairaPerRaffKobo, 5)
     expect(t).toMatchObject({ naira: 5000, raffs: want.base + want.bonus, bonusRaffs: want.bonus, authorizationUrl: expect.stringMatching(/^https:\/\/checkout\.paystack\.test\//) })
-    expect(t.reference).toMatch(/^rw_[0-9a-f]{32}$/)
+    // Every new order is RAFF- and 32 upper-case hex, and exactly that is stored and sent to Paystack
+    expect(t.reference).toMatch(/^RAFF-[0-9A-F]{32}$/)
+    expect(t.order.reference).toBe(t.reference)
     expect(Date.parse(t.payBy) - Date.parse(t.order.createdAt.toISOString())).toBe(2 * 3_600_000)
 
     // What Paystack was asked: the exact kobo, NGN, the verified email, the done page, the card channel, our ids
     const init = stub.initialized.get(t.reference)!
+    expect(init.reference).toBe(t.reference)
     expect(init).toMatchObject({ amount: 500_000, currency: 'NGN', email: m.email, callback_url: `${APP_URL}wallet/topup/done`, channels: ['card'], metadata: { userId: m.userId, orderId: t.order.id } })
 
     const waiting = await m.get(`/v1/topup/${t.reference}`)
@@ -140,7 +143,10 @@ describe('a top-up with no webhook at all', () => {
     const t = await h.start(a, 1000)
     expect((await b.get(`/v1/topup/${t.reference}`)).status).toBe(404)
     expect((await a.get('/v1/topup/ps_not_ours')).status).toBe(404)
+    expect((await a.get(`/v1/topup/RAFF-${'0'.repeat(32)}`)).status).toBe(404)
     expect((await a.get(`/v1/topup/rw_${'0'.repeat(32)}`)).status).toBe(404)
+    // The same order in the other case is not a reference of ours
+    expect((await a.get(`/v1/topup/${t.reference.toLowerCase()}`)).status).toBe(404)
   })
 })
 
@@ -180,19 +186,36 @@ describe('the webhook', () => {
   it('answers 200 for another business\'s reference and stores it nowhere', async () => {
     const before = (await db.select().from(paymentEvents)).length
     const alertsBefore = (await db.select().from(adminAlerts)).length
-    for (const reference of ['T123456789', `ip_${'a'.repeat(32)}`, `rw_${'A'.repeat(32)}`]) {
+    const hex = '0123456789ABCDEF'.repeat(2)
+    const notOurs = [
+      'T123456789',
+      `TOKO-${hex}`,
+      'TOKO-1766000000-ABC123',
+      `WAL-${hex}`,
+      `ip_${'a'.repeat(32)}`,
+      `raff-${hex.toLowerCase()}`,
+      `RAFF-${hex.slice(1)}`,
+      `RAFF-${hex.toLowerCase()}`,
+      `rw_${'A'.repeat(32)}`,
+    ]
+    const callsBefore = stub.calls.length
+    for (const reference of notOurs) {
       expect((await h.webhook('charge.success', { reference })).status).toBe(200)
       expect((await h.webhook('refund.processed', { transaction_reference: reference })).status).toBe(200)
+      expect((await h.webhook('charge.dispute.create', { transaction: { reference } })).status).toBe(200)
+      expect(await db.select().from(paymentEvents).where(eq(paymentEvents.reference, reference))).toHaveLength(0)
     }
     expect((await db.select().from(paymentEvents)).length).toBe(before)
     expect((await db.select().from(adminAlerts)).length).toBe(alertsBefore)
+    // Paystack is never even asked about them
+    expect(stub.calls.length).toBe(callsBefore)
     expect(stub.calls.some((c) => c.path.includes('T123456789'))).toBe(false)
     // A signed body that is not JSON is acknowledged too
     expect((await h.webhook('', {}, { raw: 'not json' })).status).toBe(200)
   })
 
   it('a success under one of our references with no order raises unmatched_payment and credits nobody', async () => {
-    const reference = `rw_${randomUUID().replace(/-/g, '')}`
+    const reference = `RAFF-${randomUUID().replace(/-/g, '').toUpperCase()}`
     stub.answer(reference, { amount: 250_000, metadata: {} })
     expect((await h.webhook('charge.success', { reference })).status).toBe(200)
     const [ev] = await db.select().from(paymentEvents).where(eq(paymentEvents.reference, reference))
@@ -280,7 +303,7 @@ describe('money that arrives but is not credited by itself', () => {
   })
 
   it('verify naming another reference, or another order or player in its metadata', async () => {
-    const wrongRef = await paidAndSettled({ reference: `rw_${'b'.repeat(32)}` })
+    const wrongRef = await paidAndSettled({ reference: `RAFF-${'B'.repeat(32)}` })
     expect(wrongRef.o.flagReason).toBe('details_mismatch')
     const wrongMeta = await paidAndSettled({ metadata: { userId: randomUUID(), orderId: randomUUID() } })
     expect(wrongMeta.o.flagReason).toBe('details_mismatch')
@@ -629,6 +652,109 @@ describe('a pass while Paystack is slow', () => {
     }
     // The next passes finish the job
     for (const t of orders) await h.reconcileUntil(t.reference, (x) => x.status === 'paid')
+  })
+})
+
+describe('an order in the first reference form (rw_), made before the RAFF- prefix', () => {
+  /** A pending rw_ order as createOrder made it before the change, and the payment page Paystack opened for it */
+  async function legacyOrder(m: Member<number | null>, naira = 1000): Promise<PaymentOrderRow> {
+    const { rate } = await h.options(m)
+    const reference = `rw_${randomUUID().replace(/-/g, '')}`
+    const now = ctx.now()
+    const [order] = await db
+      .insert(paymentOrders)
+      .values({
+        userId: m.userId,
+        reference,
+        idempotencyKey: randomUUID(),
+        method: 'card',
+        nairaKobo: naira * 100,
+        rateId: rate.id,
+        nairaPerRaffKobo: rate.nairaPerRaffKobo,
+        baseRaffs: raffsAt(naira, rate.nairaPerRaffKobo).base,
+        bonusRaffs: 0,
+        status: 'pending',
+        paystackEmail: `u${m.userId.replace(/-/g, '')}@pay.app.raffwin.test`,
+        authorizationUrl: `https://checkout.paystack.test/acc_${reference.slice(3, 15)}`,
+        accessCode: `acc_${reference.slice(3, 15)}`,
+        initializedAt: new Date(now),
+        creditUntil: new Date(now + 2 * 3_600_000),
+        createdAt: new Date(now),
+        updatedAt: new Date(now),
+      })
+      .returning()
+    stub.initialized.set(reference, {
+      email: order!.paystackEmail,
+      amount: naira * 100,
+      currency: 'NGN',
+      reference,
+      callback_url: `${APP_URL}wallet/topup/done`,
+      channels: ['card'],
+      metadata: { userId: m.userId, orderId: order!.id },
+    })
+    return order!
+  }
+
+  it('the webhook stores and settles it, and notes its refund and dispute', async () => {
+    const m = await webMember(h)
+    const o = await legacyOrder(m)
+    stub.pay(o.reference)
+    expect((await h.webhook('charge.success', { reference: o.reference })).status).toBe(200)
+    expect(await h.orderOf(o.reference)).toMatchObject({ status: 'paid', settledVia: 'webhook', creditedRaffs: o.baseRaffs })
+    expect(await balanceOf(m.userId)).toBe(o.baseRaffs)
+    expect(await db.select().from(purchases).where(eq(purchases.reference, o.reference))).toHaveLength(1)
+
+    await h.webhook('refund.processed', { transaction_reference: o.reference, amount: o.nairaKobo })
+    await h.webhook('charge.dispute.create', { transaction: { reference: o.reference } })
+    const after = await h.orderOf(o.reference)
+    expect(after.refundedAt).not.toBeNull()
+    expect(after.disputedAt).not.toBeNull()
+    expect(await alertsFor('payment_refunded', o.id)).toHaveLength(1)
+    expect(await alertsFor('payment_disputed', o.id)).toHaveLength(1)
+    const events = await db.select().from(paymentEvents).where(eq(paymentEvents.reference, o.reference))
+    expect(events.map((e) => e.event).sort()).toEqual(['charge.dispute.create', 'charge.success', 'refund.processed'])
+    expect(events.every((e) => e.orderId === o.id)).toBe(true)
+  })
+
+  it('the status poll settles it', async () => {
+    const m = await webMember(h)
+    const o = await legacyOrder(m)
+    expect((await m.get(`/v1/topup/${o.reference}`)).body).toMatchObject({ status: 'pending' })
+    stub.pay(o.reference)
+    clock.advance(6)
+    const done = await m.get(`/v1/topup/${o.reference}`)
+    expect(done.status).toBe(200)
+    expect(done.body).toMatchObject({ status: 'paid', raffs: o.baseRaffs, balance: o.baseRaffs })
+    expect((await h.orderOf(o.reference)).settledVia).toBe('status')
+  })
+
+  it('the reconcile loop settles it', async () => {
+    const m = await webMember(h)
+    const o = await legacyOrder(m)
+    stub.pay(o.reference)
+    clock.advance(61)
+    const settled = await h.reconcileUntil(o.reference, (x) => x.status === 'paid')
+    expect(settled.settledVia).toBe('reconcile')
+    expect(await balanceOf(m.userId)).toBe(o.baseRaffs)
+  })
+})
+
+describe('the database rule on references', () => {
+  it('refuses an order whose reference is neither RAFF-<32 upper hex> nor rw_<32 lower hex>', async () => {
+    const m = await webMember(h)
+    const t = await h.start(m, 1000)
+    const hex = '0123456789ABCDEF'.repeat(2)
+    for (const reference of [`TOKO-${hex}`, `WAL-${hex}`, `ip_${hex.toLowerCase()}`, `raff-${hex.toLowerCase()}`, `RAFF-${hex.toLowerCase()}`, `RAFF-${hex.slice(1)}`, `rw_${hex}`, `rw_${hex.toLowerCase()}0`]) {
+      const refused = await db
+        .insert(paymentOrders)
+        .values({ ...t.order, id: randomUUID(), reference, idempotencyKey: randomUUID() })
+        .then(
+          () => null,
+          (e: unknown) => e as { cause?: { constraint?: string }; constraint?: string },
+        )
+      expect(refused, reference).not.toBeNull()
+      expect(refused!.cause?.constraint ?? refused!.constraint, reference).toBe('payment_orders_reference')
+    }
   })
 })
 

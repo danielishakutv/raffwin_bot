@@ -44,8 +44,14 @@ export const TOPUP_CREDIT_WINDOW_MS = 2 * 3_600_000
 /** The status poll asks Paystack at most this often per order */
 export const TOPUP_RECHECK_MS = 5_000
 
+/**
+ * RAFF- and 32 upper-case hex (TOPUP_REFERENCE_RE): Raffle Win's payments
+ * marked as ours on the Paystack account shared with another business.
+ * Paystack takes letters, digits, '-', '.' and '='. Orders made before this
+ * prefix carry rw_<32 lower-case hex> and are still recognised everywhere.
+ */
 export function newTopupReference(): string {
-  return `rw_${randomBytes(16).toString('hex')}`
+  return `RAFF-${randomBytes(16).toString('hex').toUpperCase()}`
 }
 
 function started(order: PaymentOrderRow): TopupStarted {
