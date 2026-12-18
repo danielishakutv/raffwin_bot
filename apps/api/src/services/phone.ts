@@ -1,25 +1,44 @@
 /**
- * The player's phone number. It is taken only from Telegram: the Mini App's
- * signed contact share (WebApp.requestContact) or the contact a player sends
- * the bot, and only when the contact is the player's own account. One phone
- * belongs to one account (users_phone_key).
+ * The player's phone number. On the web it is verified by a one-time code
+ * (sign-up, or /v1/account/contact, services/web-auth). For Telegram-era
+ * clients it is still accepted from Telegram's signed contact share
+ * (WebApp.requestContact, PUT /v1/phone) or the contact a player sends the
+ * bot, only when the contact is the player's own account. One phone belongs
+ * to one account (users_phone_key).
  *
- * The phone is asked for at onboarding (there is no sign-up form, so that step
- * is the "sign-up"), before entering a raffle and before sending Raffs; the
- * KYC page reuses it. Saving a phone never completes KYC on its own: that also
- * needs the name and the motor park.
+ * A verified phone is needed before entering a raffle (while the
+ * require_phone_for_entry switch is on), sending Raffs and saving KYC
+ * (spec 8.1.14, requirePhone). Saving a phone never completes KYC on its own:
+ * that also needs the name and the motor park.
  */
 import { eq, sql } from 'drizzle-orm'
-import { normalizeNigerianPhone } from '@raffwin/shared'
+import { AUTH_MESSAGES, normalizeNigerianPhone } from '@raffwin/shared'
 import type { AppContext, RequestMeta } from '../context'
 import { uniqueViolation } from '../db/client'
 import { users, type UserRow } from '../db/schema'
 import { HttpError } from '../lib/http-error'
 import { recordSecurityEvent } from '../lib/security-events'
 import { readSharedContact, verifyTelegramData } from '../lib/telegram-auth'
+import { providerReady } from './web-auth/delivery'
 
 /** A contact share is fresh when it was made within this window. */
 const CONTACT_PROOF_MAX_AGE_SECONDS = 60 * 60
+
+/**
+ * The phone-required rule (spec 8.1.14): a verified phone, or, while SMS is
+ * not configured (no provider to verify a phone with), a verified email, so
+ * an email account is never stuck.
+ */
+export async function phoneRequirementMet(ctx: AppContext, user: Pick<UserRow, 'phone' | 'phoneVerifiedAt' | 'email' | 'emailVerifiedAt'>): Promise<boolean> {
+  if (user.phone !== null && user.phoneVerifiedAt !== null) return true
+  if (user.email !== null && user.emailVerifiedAt !== null) return !(await providerReady(ctx, 'sms'))
+  return false
+}
+
+/** PHONE_REQUIRED unless phoneRequirementMet: the app then opens the add-phone flow in place */
+export async function requirePhone(ctx: AppContext, user: Pick<UserRow, 'phone' | 'phoneVerifiedAt' | 'email' | 'emailVerifiedAt'>): Promise<void> {
+  if (!(await phoneRequirementMet(ctx, user))) throw new HttpError('PHONE_REQUIRED', AUTH_MESSAGES.phoneRequired)
+}
 
 export function phoneInUseError(): HttpError {
   return new HttpError('PHONE_IN_USE', 'That phone number is already on another Raffle Win account. One account per person.')

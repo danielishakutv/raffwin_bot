@@ -28,6 +28,7 @@ import { HttpError } from '../lib/http-error'
 import { lagosDayStart } from './entries'
 import { requireFeature } from './features'
 import { post } from './ledger'
+import { requirePhone } from './phone'
 import { enqueue, openAppButton } from './notify'
 import { getSetting } from './settings'
 
@@ -78,7 +79,7 @@ export async function sendRaffs(ctx: AppContext, sender: UserRow, body: Transfer
   const replay = await findByKey(ctx, sender.id, body.idempotencyKey)
   if (replay) return replay
 
-  if (!sender.phone) throw new HttpError('PHONE_REQUIRED', 'Share your phone number first, then you can send Raffs.')
+  await requirePhone(ctx, sender)
   const to = await resolveRecipient(ctx, sender, body.to)
   const minRaffs = await getSetting(ctx.db, 'transfers.min_raffs')
   if (body.raffs < minRaffs) {

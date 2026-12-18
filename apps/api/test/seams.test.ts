@@ -149,17 +149,18 @@ describe('admin router files', () => {
 describe('player router files', () => {
   it('the moved auth routes work at /v1/auth', async () => {
     const m = await member(http)
-    const out = await m.post('/v1/auth/logout', {})
+    // Logout needs X-Raffwin: 1 since the refresh cookie (spec 1.2); the bearer names the session
+    const out = await m.post('/v1/auth/logout', {}).set('X-Raffwin', '1')
     expect(out.status).toBe(204)
     expect((await m.get('/v1/profile')).status).toBe(401)
   })
 
   it('the empty package routers answer like paths that do not exist', async () => {
     const w = await webMember(app)
-    for (const path of ['/v1/account/sessions', '/v1/inbox', '/v1/topup/options']) {
+    // /v1/account and /v1/public are filled in by the player auth package
+    for (const path of ['/v1/inbox', '/v1/topup/options']) {
       expect((await w.get(path)).status, path).toBe(404)
     }
-    expect((await http.get('/v1/public/config')).status).toBe(404)
     const hook = await http.post('/paystack/webhook').set('content-type', 'application/json').send('{"event":"charge.success"}')
     expect(hook.status).toBe(404)
     expect(hook.body.error.code).toBe('NOT_FOUND')

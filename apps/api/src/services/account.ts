@@ -1,11 +1,11 @@
 /**
  * The player's own account: bootstrap, profile, phone, KYC, contact
- * preferences, reminders, onboarding. There is no sign-up: the account is
- * created complete on the first open of the bot (services/auth.ts). The phone
- * is asked for at onboarding (services/phone.ts); the other personal details
- * beyond the Telegram name are asked for only on the KYC page, to deliver a
- * prize to the player's nearest motor park. Responses use the shared shapes,
- * so the Mini App reads them exactly like the mock API.
+ * preferences, reminders, onboarding. Accounts are made complete at sign-up
+ * (services/web-auth/signup.ts) or, for Telegram-era players, on their first
+ * open of the bot (services/auth.ts). Phone and email change only through
+ * /v1/account/contact (spec 1.6); the other personal details beyond the name
+ * are asked for only on the KYC page, to deliver a prize to the player's
+ * nearest motor park.
  */
 import { and, eq, isNull, ne, or, sql } from 'drizzle-orm'
 import type { Bootstrap, ContactPrefs, PlayerStats, Profile } from '@raffwin/shared'
@@ -17,7 +17,7 @@ import { HttpError } from '../lib/http-error'
 import { claimComeback, setReminders } from './engagement'
 import { featuresFor } from './features'
 import { recentTransactions } from './ledger'
-import { flagSelfReferral, phoneInUseError, saveVerifiedPhone, verifyContactProof } from './phone'
+import { flagSelfReferral, phoneInUseError, requirePhone, saveVerifiedPhone, verifyContactProof } from './phone'
 import { entriesForPlayer, listForPlayer } from './raffles'
 import { tagStateOf, type TagState } from './tags'
 import { playerStats } from './entry-rules'
@@ -89,13 +89,13 @@ async function reload(ctx: AppContext, userId: string): Promise<UserRow> {
 }
 
 function requireAccount(user: UserRow): void {
-  if (!user.signedUpAt) throw new HttpError('NOT_SIGNED_IN', 'Close Raffle Win and open it again from the bot.')
+  if (!user.signedUpAt) throw new HttpError('NOT_SIGNED_IN', 'Sign in again.')
 }
 
 async function profileOf(ctx: AppContext, user: UserRow): Promise<Profile> {
   const [delivery, admin, tags, stats] = await Promise.all([loadDelivery(ctx, user.id), isAdminAccount(ctx, user), tagStateOf(ctx.db, user.id), playerStats(ctx.db, user.id)])
   const profile = toProfile(user, delivery, admin, tags, stats)
-  if (!profile) throw new HttpError('NOT_SIGNED_IN', 'Close Raffle Win and open it again from the bot.')
+  if (!profile) throw new HttpError('NOT_SIGNED_IN', 'Sign in again.')
   return profile
 }
 
@@ -166,18 +166,17 @@ export async function savePhone(ctx: AppContext, user: UserRow, contactProof: st
 }
 
 /**
- * KYC: name, the phone Telegram verified, and the motor park to deliver to.
- * The phone is taken only from Telegram's signed contact share, and only when
- * the shared contact is this account itself. Once verified, later KYC edits
- * (a new motor park, say) do not need a new share.
+ * KYC: name, the verified phone on the account, and the motor park to
+ * deliver to (spec 1.6). The phone is verified beforehand (a code, or for a
+ * Telegram-era client a signed contact share sent along as contactProof,
+ * still accepted); without one the answer is PHONE_REQUIRED and the app
+ * opens the add-phone flow (spec 8.1.14).
  */
 export async function saveKyc(ctx: AppContext, user: UserRow, body: KycBody, meta: RequestMeta): Promise<Profile> {
   requireAccount(user)
   let phone = user.phone
   if (body.contactProof) phone = await verifyContactProof(ctx, user, body.contactProof, meta)
-  else if (!user.phoneVerifiedAt) {
-    throw new HttpError('PHONE_NOT_VERIFIED', 'Share your phone number through Telegram so the courier can call you.')
-  }
+  else await requirePhone(ctx, user)
 
   const now = new Date(ctx.now())
   try {

@@ -231,7 +231,7 @@ describe('entering a raffle needs a phone (require_phone_for_entry)', () => {
     expect(refused.status).toBe(422)
     expect(refused.body.error).toMatchObject({
       code: 'PHONE_REQUIRED',
-      message: 'Share your phone number first, so we can reach you if you win.',
+      message: 'Add and verify your phone number first.',
     })
     expect(await balanceOf(m.userId)).toBe(100)
 

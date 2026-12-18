@@ -5,7 +5,7 @@
  */
 import { and, desc, eq, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 // people(): signed_up_at is written from a JS Date, so it already has millisecond precision
-import { telegramReferralLink, type Page, type ReferralEarning, type ReferralSummary, type ReferredPerson } from '@raffwin/shared'
+import { referralLink, telegramReferralLink, type Page, type ReferralEarning, type ReferralSummary, type ReferredPerson } from '@raffwin/shared'
 import type { AppContext } from '../context'
 import { entries, raffles, referralEarnings, users, type UserRow } from '../db/schema'
 import { HttpError } from '../lib/http-error'
@@ -32,8 +32,8 @@ export async function summary(ctx: AppContext, user: UserRow): Promise<ReferralS
     .where(eq(referralEarnings.referrerUserId, user.id))
   return {
     code: user.referralCode,
-    // The bot link until the web app's /r/<code> page exists (then referralLink(PUBLIC_APP_URL, code))
-    link: telegramReferralLink(ctx.config.BOT_USERNAME, user.referralCode),
+    // The web link https://<app>/r/<code> (spec 1.7); the old bot link only where the app has no public address
+    link: ctx.config.PUBLIC_APP_URL ? referralLink(ctx.config.PUBLIC_APP_URL, user.referralCode) : telegramReferralLink(ctx.config.BOT_USERNAME, user.referralCode),
     peopleReferred: people?.n ?? 0,
     activeThisMonth: earned?.active ?? 0,
     lifetimeRaffs: earned?.lifetime ?? 0,

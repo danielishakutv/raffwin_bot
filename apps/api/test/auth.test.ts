@@ -3,8 +3,9 @@ import { describe, expect, it } from 'vitest'
 import { securityEvents, sessions, users } from '../src/db/schema'
 import { sha256Hex } from '../src/lib/crypto'
 import { initData, telegramId, testApp } from './helpers'
+import { refreshCookieOf, withCookie } from './web-auth-helpers'
 
-const { http, db, ctx } = testApp()
+const { http, db, ctx, clock } = testApp()
 
 async function eventsOfKind(kind: string, since: Date) {
   return db
@@ -13,11 +14,17 @@ async function eventsOfKind(kind: string, since: Date) {
     .where(and(eq(securityEvents.kind, kind), gte(securityEvents.occurredAt, since)))
 }
 
+/** The refresh token now travels only in the rw_rt cookie (spec 1.2), never in the body */
 async function login(id = telegramId(), startParam?: string) {
   const res = await http.post('/v1/auth/telegram').send({ initData: initData({ id }, { startParam }) })
   expect(res.status, JSON.stringify(res.body)).toBe(200)
-  return { id, ...(res.body as { accessToken: string; refreshToken: string; accessTokenExpiresAt: number }) }
+  expect(res.body).not.toHaveProperty('refreshToken')
+  const refreshToken = refreshCookieOf(res)
+  if (!refreshToken) throw new Error('no refresh cookie')
+  return { id, refreshToken, ...(res.body as { accessToken: string; accessTokenExpiresAt: number; needsPassword: boolean }) }
 }
+
+const refresh = (token: string | null) => withCookie(http.post('/v1/auth/refresh'), token)
 
 describe('GET /health', () => {
   it('reports the database as up', async () => {
@@ -32,6 +39,8 @@ describe('POST /v1/auth/telegram', () => {
     const s = await login()
     expect(s.accessToken).toMatch(/^ey/)
     expect(s.refreshToken).toHaveLength(43)
+    // Mode full (tests): the account made here has no password yet
+    expect(s.needsPassword).toBe(true)
     const [row] = await db.select().from(users).where(eq(users.telegramId, s.id))
     // No sign-up form: the first open makes a complete account
     expect(row).toMatchObject({ status: 'active' })
@@ -136,28 +145,34 @@ describe('access tokens', () => {
 })
 
 describe('POST /v1/auth/refresh', () => {
-  it('rotates the refresh token', async () => {
+  it('rotates the refresh token held in the cookie', async () => {
     const s = await login()
-    const res = await http.post('/v1/auth/refresh').send({ refreshToken: s.refreshToken })
+    const res = await refresh(s.refreshToken)
     expect(res.status).toBe(200)
-    expect(res.body.refreshToken).not.toBe(s.refreshToken)
+    expect(res.body).not.toHaveProperty('refreshToken')
+    const next = refreshCookieOf(res)
+    expect(next).toBeTruthy()
+    expect(next).not.toBe(s.refreshToken)
     const boot = await http.get('/v1/bootstrap').set('authorization', `Bearer ${res.body.accessToken}`)
     expect(boot.status).toBe(200)
   })
 
-  it('revokes the whole family when a retired token comes back', async () => {
+  it('revokes the whole family when a retired token comes back after the grace window', async () => {
     const since = new Date(Date.now() - 1000)
     const s = await login()
-    const first = await http.post('/v1/auth/refresh').send({ refreshToken: s.refreshToken })
+    const first = await refresh(s.refreshToken)
     expect(first.status).toBe(200)
+    // The legitimate holder uses the new session, so a replay is not a lost answer
+    expect((await http.get('/v1/profile').set('authorization', `Bearer ${first.body.accessToken}`)).status).toBe(200)
+    clock.advance(31)
 
     // An attacker replays the original token
-    const replay = await http.post('/v1/auth/refresh').send({ refreshToken: s.refreshToken })
+    const replay = await refresh(s.refreshToken)
     expect(replay.status).toBe(401)
     expect(replay.body.error.code).toBe('AUTH_INVALID')
 
     // ...which also kills the legitimate holder's newer tokens
-    const again = await http.post('/v1/auth/refresh').send({ refreshToken: first.body.refreshToken })
+    const again = await refresh(refreshCookieOf(first))
     expect(again.status).toBe(401)
     const boot = await http.get('/v1/bootstrap').set('authorization', `Bearer ${first.body.accessToken}`)
     expect(boot.status).toBe(401)
@@ -167,8 +182,15 @@ describe('POST /v1/auth/refresh', () => {
   })
 
   it('rejects an unknown token', async () => {
-    const res = await http.post('/v1/auth/refresh').send({ refreshToken: 'a'.repeat(43) })
+    const res = await refresh('a'.repeat(43))
     expect(res.status).toBe(401)
+  })
+
+  it('never reads a token from the body', async () => {
+    const s = await login()
+    const res = await withCookie(http.post('/v1/auth/refresh'), null).send({ refreshToken: s.refreshToken })
+    expect(res.status).toBe(401)
+    expect(res.body.error.code).toBe('AUTH_INVALID')
   })
 
   it('reports an expired refresh token as AUTH_EXPIRED', async () => {
@@ -177,7 +199,7 @@ describe('POST /v1/auth/refresh', () => {
       .update(sessions)
       .set({ expiresAt: new Date(Date.now() - 1000) })
       .where(eq(sessions.refreshTokenHash, sha256Hex(s.refreshToken)))
-    const res = await http.post('/v1/auth/refresh').send({ refreshToken: s.refreshToken })
+    const res = await refresh(s.refreshToken)
     expect(res.status).toBe(401)
     expect(res.body.error.code).toBe('AUTH_EXPIRED')
   })
@@ -186,11 +208,11 @@ describe('POST /v1/auth/refresh', () => {
 describe('POST /v1/auth/logout', () => {
   it('ends the session at once', async () => {
     const s = await login()
-    const out = await http.post('/v1/auth/logout').set('authorization', `Bearer ${s.accessToken}`)
+    const out = await withCookie(http.post('/v1/auth/logout'), s.refreshToken).set('authorization', `Bearer ${s.accessToken}`)
     expect(out.status).toBe(204)
     const boot = await http.get('/v1/bootstrap').set('authorization', `Bearer ${s.accessToken}`)
     expect(boot.status).toBe(401)
-    const refresh = await http.post('/v1/auth/refresh').send({ refreshToken: s.refreshToken })
-    expect(refresh.status).toBe(401)
+    const again = await refresh(s.refreshToken)
+    expect(again.status).toBe(401)
   })
 })
