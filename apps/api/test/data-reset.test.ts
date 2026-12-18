@@ -10,7 +10,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { eq, sql } from 'drizzle-orm'
-import { afterEach, describe, expect, inject, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { AdminResetPreview } from '@raffwin/shared/admin-types'
 import { hashPassword, issueTicket } from '../src/admin/session'
 import { backup } from '../src/admin/data-reset'
@@ -38,7 +38,7 @@ import { currentQuote } from '../src/services/rates'
 import { newDrawSeed, settleRaffle } from '../src/services/draw'
 import { post } from '../src/services/ledger'
 import { createRaffle, credit, member, webMember } from './fixtures'
-import { contactProof, initData, nigerianPhone, telegramId, testApp } from './helpers'
+import { contactProof, initData, isolatedSchema, nigerianPhone, telegramId, testApp } from './helpers'
 
 const realTake = backup.take
 const taken: string[] = []
@@ -53,10 +53,13 @@ const fakeBackup = () => {
   }
 }
 
-// The real pg_dump copies only this run's schema: the shared test database holds many other runs' schemas
-const { http, db, ctx } = testApp({ RESET_BACKUP_DIR: mkdtempSync(join(tmpdir(), 'raffwin-reset-')), RESET_BACKUP_SCHEMAS: inject('testSchema') })
+// A schema of its own: a reset wipes every player in its schema, which must never be another test file's
+// data mid-run, and the audit chain it verifies must not be one another file breaks on purpose (admin.test.ts).
+// The real pg_dump copies only this schema: the shared test database holds many other runs' schemas.
+const schema = await isolatedSchema('reset')
+const { http, db, ctx } = testApp({ RESET_BACKUP_DIR: mkdtempSync(join(tmpdir(), 'raffwin-reset-')), RESET_BACKUP_SCHEMAS: schema }, { schema })
 // The same database, on a server that has no backup folder
-const noBackups = testApp()
+const noBackups = testApp({}, { schema })
 
 async function signIn(role: AdminRole, client = http, context = ctx) {
   const tg = telegramId()

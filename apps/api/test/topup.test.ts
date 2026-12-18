@@ -462,7 +462,11 @@ describe('the referrer', () => {
     await h.webhook('charge.success', { reference: t.reference })
     const o = await h.orderOf(t.reference)
     expect(o.status).toBe('paid')
-    const told = await db.select().from(notifications).where(and(eq(notifications.userId, referrer.userId), eq(notifications.templateKey, 'referral_topup')))
+    // One notice, counted on its inbox copy: enqueue writes one row per channel that reaches the player (spec 3.3)
+    const told = await db
+      .select()
+      .from(notifications)
+      .where(and(eq(notifications.userId, referrer.userId), eq(notifications.templateKey, 'referral_topup'), eq(notifications.channel, 'inapp')))
     expect(told).toHaveLength(1)
     expect(told[0]!.dedupeKey).toBe(`referral-topup:purchase:${o.purchaseId}`)
     expect(await balanceOf(referrer.userId)).toBe(0)
