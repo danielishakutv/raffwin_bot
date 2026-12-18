@@ -9,7 +9,7 @@ import { eq } from 'drizzle-orm'
 import type { Transformer } from 'grammy'
 import { pino } from 'pino'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { masterHashOf } from '../src/admin/password-reset'
+import { masterHashOf, startPasswordReset } from '../src/admin/password-reset'
 import { hashPassword, issueTicket, verifyPassword } from '../src/admin/session'
 import { ADMIN_RESET_CALLBACK } from '../src/bot/admin-login'
 import { createBot } from '../src/bot/bot'
@@ -51,13 +51,17 @@ function harness() {
   const press = (tg: number, data: string) =>
     bot.handleUpdate({ update_id: (id += 1), callback_query: { id: String((id += 1)), from: from(tg), chat_instance: 'x', data, message: { message_id: 1, date: 0, chat: chat(tg), text: '' } } } as never)
   const sent = () => calls.filter((c) => c.method === 'sendMessage')
-  /** The reset token on the last "Reset password" button */
-  const resetToken = () => {
-    const markup = sent().at(-1)?.payload.reply_markup as { inline_keyboard: { web_app?: { url: string } }[][] } | undefined
-    const url = markup?.inline_keyboard[0]?.[0]?.web_app?.url
-    return url ? new URL(url).searchParams.get('admin_reset') : null
-  }
-  return { command, press, sent, resetToken }
+  return { command, press, sent }
+}
+
+/**
+ * A reset link of the old Telegram kind. The bot button no longer mints them
+ * (resets go by email, WEB-10), but links minted before that keep working
+ * until they expire, so the service and its routes are still tested.
+ */
+async function telegramResetToken(tg: number): Promise<string | null> {
+  const started = await startPasswordReset(ctx, tg)
+  return started.kind === 'ok' ? started.token : null
 }
 
 async function adminAt(role: 'super_admin' | 'finance', password = 'admin-password-old') {
@@ -76,8 +80,23 @@ async function signedIn(adminId: string, tg: number) {
   return { authorization: `Bearer ${res.body.token as string}` }
 }
 
-describe('password reset through Telegram', () => {
-  it('sends a one-time link from "Forgot a password?", sets a new password, signs everything out and tells the admins', async () => {
+describe('the old bot button "Forgot a password?"', () => {
+  it('mints no link and points to the email reset on the admin site', async () => {
+    const bot = harness()
+    const a = await adminAt('finance')
+    const before = await db.select().from(adminPasswordResets).where(eq(adminPasswordResets.adminId, a.id))
+    await bot.press(a.tg, ADMIN_RESET_CALLBACK)
+    const reply = bot.sent().at(-1)!.payload
+    expect(String(reply.text)).toContain('Admin password resets now go by email')
+    // No token anywhere in the reply (it used to ride in ?admin_reset=, which access logs keep)
+    expect(JSON.stringify(reply)).not.toContain('admin_reset')
+    expect(JSON.stringify(reply.reply_markup ?? {})).not.toContain('web_app')
+    expect(await db.select().from(adminPasswordResets).where(eq(adminPasswordResets.adminId, a.id))).toHaveLength(before.length)
+  })
+})
+
+describe('password reset through Telegram (links minted before the button moved to email)', () => {
+  it('a one-time link sets a new password, signs everything out and tells the admins', async () => {
     const bot = harness()
     const other = await adminAt('super_admin')
     const a = await adminAt('finance')
@@ -85,13 +104,11 @@ describe('password reset through Telegram', () => {
     // Locked out of the bot sign-in by wrong answers
     await db.insert(adminLoginFlows).values({ telegramId: a.tg, chatId: a.tg, step: 'idle', failedCount: 3, lockedUntil: new Date(Date.now() + 3_600_000), expiresAt: new Date() })
 
-    // The bot sign-in command is retired with the web app (spec 3.6): it gets the move notice and no prompt,
-    // but a "Forgot a password?" button already in a chat still works (spec 4.1)
+    // The bot sign-in command is retired with the web app (spec 3.6): it gets the move notice and no prompt
     await bot.command(a.tg, '/staffdesk')
     const prompt = bot.sent().at(-1)!.payload
     expect(JSON.stringify(prompt.reply_markup)).not.toContain(ADMIN_RESET_CALLBACK)
-    await bot.press(a.tg, ADMIN_RESET_CALLBACK)
-    const token = bot.resetToken()
+    const token = await telegramResetToken(a.tg)
     expect(token).toBeTruthy()
 
     // The link shows who it is for, to that Telegram account only
@@ -125,13 +142,10 @@ describe('password reset through Telegram', () => {
   })
 
   it('lets a super admin set a new master password, which replaces the one in .env everywhere', async () => {
-    const bot = harness()
     const boss = await adminAt('super_admin')
     const colleague = await adminAt('finance')
     await db.insert(adminLoginFlows).values({ telegramId: boss.tg, chatId: boss.tg, step: 'idle', failedCount: 0, lockedUntil: new Date(Date.now() + 3_600_000), expiresAt: new Date() })
-    await bot.command(boss.tg, '/staffdesk')
-    await bot.press(boss.tg, ADMIN_RESET_CALLBACK)
-    const token = bot.resetToken()
+    const token = await telegramResetToken(boss.tg)
     expect((await http.post('/admin/v1/auth/reset/check').send({ token, initData: initData({ id: boss.tg }) })).body.canResetMaster).toBe(true)
 
     const done = await http.post('/admin/v1/auth/reset').send({ token, initData: initData({ id: boss.tg }), master: 'the-new-master-2026' })
@@ -155,36 +169,28 @@ describe('password reset through Telegram', () => {
   })
 
   it('refuses links that expired, that a non-admin asks for, past 3 an hour, and for an account at risk', async () => {
-    const bot = harness()
     const a = await adminAt('finance')
-    await bot.press(a.tg, ADMIN_RESET_CALLBACK)
-    const token = bot.resetToken()
+    const token = await telegramResetToken(a.tg)
     clock.advance(16 * 60)
     expect((await http.post('/admin/v1/auth/reset').send({ token, initData: initData({ id: a.tg }), password: 'brand-new-password-1' })).status).toBe(401)
     clock.advance(-16 * 60)
 
-    const stranger = telegramId()
-    await bot.press(stranger, ADMIN_RESET_CALLBACK)
-    expect(String(bot.sent().at(-1)!.payload.text)).toContain('not an admin')
-    expect(bot.resetToken()).toBeNull()
+    expect(await startPasswordReset(ctx, telegramId())).toEqual({ kind: 'not_admin' })
 
-    await bot.press(a.tg, ADMIN_RESET_CALLBACK)
-    await bot.press(a.tg, ADMIN_RESET_CALLBACK)
-    await bot.press(a.tg, ADMIN_RESET_CALLBACK)
-    expect(String(bot.sent().at(-1)!.payload.text)).toContain('Too many')
+    await telegramResetToken(a.tg)
+    await telegramResetToken(a.tg)
+    expect(await startPasswordReset(ctx, a.tg)).toEqual({ kind: 'too_many' })
     expect(await db.select().from(adminPasswordResets).where(eq(adminPasswordResets.adminId, a.id))).toHaveLength(3)
 
     const risky = await adminAt('finance')
     await db.update(adminUsers).set({ riskFlaggedAt: new Date() }).where(eq(adminUsers.id, risky.id))
-    await bot.press(risky.tg, ADMIN_RESET_CALLBACK)
-    expect(String(bot.sent().at(-1)!.payload.text)).toContain('at risk')
+    expect(await startPasswordReset(ctx, risky.tg)).toEqual({ kind: 'at_risk' })
   })
 
   it('does nothing where admin sign-in is switched off (no master password anywhere)', async () => {
     const off = testApp({ ADMIN_BOT_COMMAND: 'staffdesk' }, { schema: await isolatedSchema('reset_off') })
     const tg = telegramId()
     await off.db.insert(adminUsers).values({ name: 'Off', username: `off_${tg}`, telegramId: tg, role: 'super_admin', passwordHash: await hashPassword('admin-password-old') })
-    const { startPasswordReset } = await import('../src/admin/password-reset')
     expect(await startPasswordReset(off.ctx, tg)).toEqual({ kind: 'signin_off' })
     expect(await masterHashOf(off.ctx)).toBeNull()
   })
