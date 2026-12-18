@@ -5,10 +5,12 @@ import { LogoMark, Wordmark } from '@/components/ui/Logo'
 import { useNow } from '@/hooks/useNow'
 import { readReferralCode } from '@/services/referral'
 import { PublicRaffleCard, PublicRaffleCardSkeleton } from './PublicRaffleCard'
-import { usePublicRaffles } from './publicRaffles'
+import { splitPublic, usePublicRaffles } from './publicRaffles'
 
 /** The landing page shows a few; the rest are one tap away on /raffles */
 const SHOWN = 4
+/** Recently drawn raffles shown below the open ones, as proof that draws happen */
+const SHOWN_DRAWN = 2
 
 /**
  * The signed-out home at / (docs/WEB-APP-SPEC.md 5.1): the wordmark, one
@@ -24,7 +26,8 @@ export function LandingPage() {
   const now = useNow(1000)
   const [invited] = useState(() => readReferralCode() !== null)
   const raffles = list.raffles ?? []
-  const shown = raffles.slice(0, SHOWN)
+  const { live, drawn } = splitPublic(raffles)
+  const shown = live.slice(0, SHOWN)
 
   return (
     <main className="safe-top mx-auto flex min-h-dvh w-full max-w-[520px] flex-col px-5 pb-10">
@@ -72,9 +75,9 @@ export function LandingPage() {
           <h2 id="landing-open" className="text-[20px] font-bold">
             Open now
           </h2>
-          {raffles.length > SHOWN && (
+          {live.length > SHOWN && (
             <Link to="/raffles" className="tap inline-flex items-center gap-1 px-1 text-[14px] font-semibold text-mist hover:text-cloud">
-              All {raffles.length} <ArrowRight size={16} aria-hidden />
+              All {live.length} <ArrowRight size={16} aria-hidden />
             </Link>
           )}
         </div>
@@ -95,7 +98,7 @@ export function LandingPage() {
             <PublicRaffleCard key={raffle.id} raffle={raffle} now={now} />
           ))}
 
-          {list.status === 'ready' && raffles.length === 0 && (
+          {list.status === 'ready' && live.length === 0 && (
             <div className="surface flex flex-col items-center gap-2 rounded-card px-5 py-8 text-center">
               <Ticket size={28} aria-hidden className="text-grape-2" />
               <p className="text-[15px] font-semibold">No raffle is open at this moment</p>
@@ -118,6 +121,19 @@ export function LandingPage() {
           )}
         </div>
       </section>
+
+      {drawn.length > 0 && (
+        <section className="mt-10" aria-labelledby="landing-drawn">
+          <h2 id="landing-drawn" className="text-[20px] font-bold">
+            Recently drawn
+          </h2>
+          <div className="mt-4 flex flex-col gap-3">
+            {drawn.slice(0, SHOWN_DRAWN).map((raffle) => (
+              <PublicRaffleCard key={raffle.id} raffle={raffle} now={now} />
+            ))}
+          </div>
+        </section>
+      )}
     </main>
   )
 }

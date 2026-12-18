@@ -9,7 +9,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { useNow } from '@/hooks/useNow'
 import { formatInt, formatNaira } from '@/services/format'
 import { PublicRaffleCard, PublicRaffleCardSkeleton } from './PublicRaffleCard'
-import { drawLine, publicStatus, usePublicRaffle, usePublicRaffles } from './publicRaffles'
+import { drawLine, publicStatus, splitPublic, usePublicRaffle, usePublicRaffles } from './publicRaffles'
 
 /**
  * /raffles and /raffles/:id for a signed-out visitor (docs/WEB-APP-SPEC.md
@@ -25,7 +25,7 @@ export function PublicRafflesPage() {
 function PublicRaffleList() {
   const list = usePublicRaffles()
   const now = useNow(1000)
-  const raffles = list.raffles ?? []
+  const { live, drawn } = splitPublic(list.raffles ?? [])
   return (
     <div className="flex flex-col pb-28">
       <PageHeader title="Open raffles" subtitle="Sign in or create an account to enter." back="/" />
@@ -40,10 +40,10 @@ function PublicRaffleList() {
             <PublicRaffleCardSkeleton />
           </>
         )}
-        {raffles.map((raffle) => (
+        {live.map((raffle) => (
           <PublicRaffleCard key={raffle.id} raffle={raffle} now={now} headingLevel={2} />
         ))}
-        {list.status === 'ready' && raffles.length === 0 && (
+        {list.status === 'ready' && live.length === 0 && (
           <div className="surface flex flex-col items-center gap-2 rounded-card px-5 py-8 text-center">
             <Ticket size={28} aria-hidden className="text-grape-2" />
             <p className="text-[15px] font-semibold">No raffle is open at this moment</p>
@@ -52,6 +52,18 @@ function PublicRaffleList() {
         )}
         {list.status === 'error' && <LoadProblem message={list.error} onRetry={list.reload} />}
       </div>
+      {drawn.length > 0 && (
+        <section className="mt-8" aria-labelledby="raffles-drawn">
+          <h2 id="raffles-drawn" className="text-[18px] font-bold">
+            Recently drawn
+          </h2>
+          <div className="mt-3 flex flex-col gap-3">
+            {drawn.map((raffle) => (
+              <PublicRaffleCard key={raffle.id} raffle={raffle} now={now} headingLevel={3} />
+            ))}
+          </div>
+        </section>
+      )}
       <EnterBar next="/raffles" />
     </div>
   )

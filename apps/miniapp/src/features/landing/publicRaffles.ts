@@ -95,6 +95,20 @@ export function publicStatus(raffle: Pick<PublicRaffle, 'drawnAt' | 'deadline'>,
   return left <= CLOSING_SOON_MS ? 'closing_soon' : 'open'
 }
 
+/**
+ * The public list carries recently drawn raffles too (their winners are
+ * public). A visitor must never read a finished raffle as one they can still
+ * enter, so the pages show them apart: `live` (not yet drawn, soonest draw
+ * first) and `drawn` (most recent draw first).
+ */
+export function splitPublic(raffles: readonly PublicRaffle[]): { live: PublicRaffle[]; drawn: PublicRaffle[] } {
+  const live = raffles.filter((r) => !r.drawnAt)
+  const drawn = raffles.filter((r) => r.drawnAt)
+  live.sort((a, b) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime())
+  drawn.sort((a, b) => new Date(b.drawnAt as string).getTime() - new Date(a.drawnAt as string).getTime())
+  return { live, drawn }
+}
+
 /** When it draws, in words a visitor reads at a glance */
 export function drawLine(raffle: PublicRaffle, now: number): string {
   const status = publicStatus(raffle, now)
