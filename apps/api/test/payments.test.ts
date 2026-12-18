@@ -76,7 +76,7 @@ describe('reading payments', () => {
   })
 
   it('finds an order by its reference pasted in either case, in both reference forms', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 1000)
     expect(t.reference).toMatch(/^RAFF-[0-9A-F]{32}$/)
     const mixed = `raff-${t.reference.slice(5, 20).toLowerCase()}${t.reference.slice(20)}`

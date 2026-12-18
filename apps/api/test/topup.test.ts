@@ -828,7 +828,7 @@ describe('an order in the first reference form (rw_), made before the RAFF- pref
 
 describe('the database rule on references', () => {
   it('refuses an order whose reference is neither RAFF-<32 upper hex> nor rw_<32 lower hex>', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 1000)
     const hex = '0123456789ABCDEF'.repeat(2)
     for (const reference of [`OTHER-${hex}`, `WAL-${hex}`, `ip_${hex.toLowerCase()}`, `raff-${hex.toLowerCase()}`, `RAFF-${hex.toLowerCase()}`, `RAFF-${hex.slice(1)}`, `rw_${hex}`, `rw_${hex.toLowerCase()}0`]) {
