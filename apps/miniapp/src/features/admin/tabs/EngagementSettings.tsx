@@ -1,14 +1,16 @@
 /**
- * Reminders, come-back offer, streak rewards and transfer caps (one PUT,
- * validated with the same schema as the server), plus outbox health and the
- * rotating reminder texts, read-only.
+ * Reminders, come-back offer, streak rewards, transfer caps and which
+ * automatic messages also go by email or text (one PUT, validated with the
+ * same schema as the server), plus outbox health and the rotating reminder
+ * texts, read-only.
  */
 import { useEffect, useState } from 'react'
-import type { AdminEngagement } from '@raffwin/shared/admin-types'
+import type { AdminEngagement, NotificationKind } from '@raffwin/shared/admin-types'
 import { engagementBody } from '@raffwin/shared/admin-schemas'
+import { KIND_LABELS, MARKETING_KINDS, ROUTABLE_KINDS, toggledKinds } from '@raffwin/shared/messaging'
 import { adminCall } from '../adminSession'
 import { digits, fmt, problemsOf, useAction, useLoad } from '../hooks'
-import { Button, Card, Err, Field, Loading, Notice, Segmented, Stat, TextInput } from '../ui'
+import { Button, Card, Check, Err, Field, Loading, Notice, Segmented, Stat, TextInput } from '../ui'
 import { Equiv } from '../Equiv'
 
 /** Raffs a player collects over a 7-day streak; the last number repeats */
@@ -29,7 +31,10 @@ type NumberKey =
   | 'transferMinRaffs'
   | 'transferDailyMaxRaffs'
 
-type Form = Record<NumberKey, string> & { comebackRaffs: '0' | '1'; streakRewards: string }
+type Form = Record<NumberKey, string> & { comebackRaffs: '0' | '1'; streakRewards: string; emailKinds: NotificationKind[]; smsKinds: NotificationKind[] }
+
+/** Kinds that are never sent by text message (spec 8.3.2): the SMS box is not offered for them */
+const NEVER_SMS = new Set<NotificationKind>(MARKETING_KINDS)
 
 const toForm = (e: AdminEngagement): Form => ({
   reminderMinHours: String(e.reminderMinHours),
@@ -43,6 +48,8 @@ const toForm = (e: AdminEngagement): Form => ({
   transferDailyMaxRaffs: String(e.transferDailyMaxRaffs),
   comebackRaffs: e.comebackRaffs >= 1 ? '1' : '0',
   streakRewards: e.streakRewards.join(', '),
+  emailKinds: [...e.emailKinds],
+  smsKinds: [...e.smsKinds],
 })
 
 /** Empty stays NaN so the schema says "expected number" instead of silently sending 0 */
@@ -87,6 +94,8 @@ export function EngagementSettings({ canWrite }: { canWrite: boolean }) {
       streakRewards: rewards,
       transferMinRaffs: n(form.transferMinRaffs),
       transferDailyMaxRaffs: n(form.transferDailyMaxRaffs),
+      emailKinds: form.emailKinds,
+      smsKinds: form.smsKinds,
     })
     if (!parsed.success) {
       const p = problemsOf(parsed.error.issues)
@@ -178,6 +187,37 @@ export function EngagementSettings({ canWrite }: { canWrite: boolean }) {
               <div className="grid gap-3 sm:grid-cols-2">
                 {field('transferMinRaffs', 'Smallest transfer (Raffs)', undefined, 7, true)}
                 {field('transferDailyMaxRaffs', 'Most a player sends per day (Raffs)', 'Lagos day', 7, true)}
+              </div>
+            </Card>
+
+            <Card
+              title="Email and text messages"
+              subtitle="Which automatic messages also go by email (to a verified address) and by text message (to a verified phone; each text costs money). Every message is in the player's inbox too, except reminders. Reminders, offers, new raffles and features go by email only to players who allow news by email, and never by text. Your own announcements go on the channels you tick."
+            >
+              <div className="grid gap-1.5">
+                <div className="grid grid-cols-[1fr_auto_auto] gap-x-4 text-[12px] font-semibold text-neutral-600">
+                  <span>Message</span>
+                  <span>Email</span>
+                  <span>Text</span>
+                </div>
+                {ROUTABLE_KINDS.map((k) => (
+                  <div key={k} className="grid grid-cols-[1fr_auto_auto] items-center gap-x-4">
+                    <span className="text-[13px]">{KIND_LABELS[k]}</span>
+                    <Check checked={form.emailKinds.includes(k)} disabled={!canWrite} onChange={(on) => edit({ emailKinds: toggledKinds(form.emailKinds, k, on) })}>
+                      <span className="sr-only">{KIND_LABELS[k]} by email</span>
+                    </Check>
+                    {NEVER_SMS.has(k) ? (
+                      <span className="w-4 text-center text-[12px] text-neutral-400" title="Never by text message">
+                        -
+                      </span>
+                    ) : (
+                      <Check checked={form.smsKinds.includes(k)} disabled={!canWrite} onChange={(on) => edit({ smsKinds: toggledKinds(form.smsKinds, k, on) })}>
+                        <span className="sr-only">{KIND_LABELS[k]} by text message</span>
+                      </Check>
+                    )}
+                  </div>
+                ))}
+                {(problems.emailKinds || problems.smsKinds) && <Err message={problems.emailKinds ?? problems.smsKinds ?? null} />}
               </div>
             </Card>
           </div>

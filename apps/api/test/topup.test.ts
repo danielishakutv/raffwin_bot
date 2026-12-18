@@ -8,8 +8,9 @@ import { and, eq } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
 import { adminAlerts, ledger, notifications, paymentEvents, paymentOrders, purchases, securityEvents, users } from '../src/db/schema'
 import { paystackTestHooks } from '../src/providers/paystack'
+import { saveIntegration } from '../src/services/integrations'
 import { putSetting } from '../src/services/settings'
-import { reconcileOnce } from '../src/services/topup/loop'
+import { ABANDON_ANYWAY_AFTER_MS, reconcileOnce } from '../src/services/topup/loop'
 import { settle } from '../src/services/topup/settle'
 import type { AppContext } from '../src/context'
 import { member, webMember } from './fixtures'
@@ -491,6 +492,143 @@ describe('the reconcile loop', () => {
     } finally {
       clock.advance(-(24 * 3600 + 61))
     }
+  })
+})
+
+describe('a refund or a dispute noted before the payment is credited', () => {
+  it('a refund noted while the order was pending: the success is flagged refunded_or_disputed, never credited', async () => {
+    const m = await webMember(h)
+    const t = await h.start(m, 1000)
+    await h.webhook('refund.processed', { transaction_reference: t.reference })
+    expect((await h.orderOf(t.reference)).refundedAt).not.toBeNull()
+    stub.pay(t.reference)
+    await h.webhook('charge.success', { reference: t.reference })
+    const o = await h.orderOf(t.reference)
+    expect(o).toMatchObject({ status: 'flagged', flagReason: 'refunded_or_disputed', purchaseId: null })
+    expect(o.flagDetail).toContain('a refund')
+    expect(await balanceOf(m.userId)).toBe(0)
+    expect(await purchaseLedger(m.userId)).toHaveLength(0)
+    expect(await alertsFor('payment_flagged', o.id)).toHaveLength(1)
+  })
+
+  it('a dispute noted while the order was pending: the status poll flags it too', async () => {
+    const m = await webMember(h)
+    const t = await h.start(m, 1000)
+    await h.webhook('charge.dispute.create', { transaction: { reference: t.reference } })
+    stub.pay(t.reference)
+    const res = await m.get(`/v1/topup/${t.reference}`)
+    expect(res.body.status).toBe('flagged')
+    const o = await h.orderOf(t.reference)
+    expect(o).toMatchObject({ flagReason: 'refunded_or_disputed' })
+    expect(o.flagDetail).toContain('dispute')
+    expect(await balanceOf(m.userId)).toBe(0)
+  })
+})
+
+describe('the 24 h rule needs an answer from Paystack', () => {
+  const meta = { ipHash: null, userAgent: 'vitest', requestId: 'topup-test', route: 'test' }
+  const paystackOn = (enabled: boolean) => saveIntegration(ctx, h.ownerId, 'paystack', { enabled }, meta)
+
+  it('with Paystack switched off for a day nothing is closed; once it is back, a payment made on time is credited on the order\'s terms', async () => {
+    const m = await webMember(h)
+    const t = await h.start(m, 5000, 'transfer')
+    await paystackOn(false)
+    clock.advance(25 * 3600)
+    try {
+      expect((await reconcileOnce(ctx)).abandoned).toBeUndefined()
+      // The player's poll asks nothing, and must not count as a check
+      await m.get(`/v1/topup/${t.reference}`)
+      const waiting = await h.orderOf(t.reference)
+      expect(waiting).toMatchObject({ status: 'pending', checkCount: 0, lastCheckedAt: null })
+
+      await paystackOn(true)
+      stub.pay(t.reference, { paid_at: new Date(t.order.createdAt.getTime() + 60_000).toISOString() })
+      const o = await h.reconcileUntil(t.reference, (x) => x.status !== 'pending')
+      expect(o).toMatchObject({ status: 'paid', creditedRaffs: t.raffs })
+      expect(await balanceOf(m.userId)).toBe(t.raffs)
+    } finally {
+      await paystackOn(true)
+      clock.advance(-25 * 3600)
+    }
+  })
+
+  it('a key Paystack refuses (401) for a day closes nothing; a 400 for the reference is an answer and closes it', async () => {
+    const m = await webMember(h)
+    const rolled = await h.start(m, 5000)
+    const unknown = await h.start(m, 1000)
+    stub.verifyFails.set(rolled.reference, 401)
+    stub.verifyFails.set(unknown.reference, 400)
+    clock.advance(25 * 3600)
+    try {
+      const gone = await h.reconcileUntil(unknown.reference, (x) => x.status === 'abandoned')
+      expect(gone.lastVerifyStatus).toBe('error:rejected:400')
+      const kept = await h.orderOf(rolled.reference)
+      expect(kept.status).toBe('pending')
+      expect(kept.lastVerifyStatus).toBe('error:rejected:401')
+      expect(kept.lastCheckedAt!.getTime()).toBeGreaterThanOrEqual(kept.createdAt.getTime() + 24 * 3_600_000)
+
+      // The key is fixed: the payment made on time is credited, bonus and all
+      stub.verifyFails.delete(rolled.reference)
+      stub.pay(rolled.reference, { paid_at: new Date(rolled.order.createdAt.getTime() + 60_000).toISOString() })
+      const o = await h.reconcileUntil(rolled.reference, (x) => x.status !== 'pending')
+      expect(o).toMatchObject({ status: 'paid', creditedRaffs: rolled.raffs })
+      expect(rolled.bonusRaffs).toBeGreaterThan(0)
+    } finally {
+      stub.verifyFails.clear()
+      clock.advance(-25 * 3600)
+    }
+  })
+
+  it('an order closed anyway, then paid inside its 2 hours, is credited on its terms; paid later it is flagged late_payment', async () => {
+    const m = await webMember(h)
+    const onTime = await h.start(m, 5000)
+    const late = await h.start(m, 5000)
+    await db.update(paymentOrders).set({ status: 'abandoned' }).where(eq(paymentOrders.id, onTime.order.id))
+    await db.update(paymentOrders).set({ status: 'abandoned' }).where(eq(paymentOrders.id, late.order.id))
+    stub.pay(onTime.reference, { paid_at: new Date(onTime.order.createdAt.getTime() + 60_000).toISOString() })
+    stub.pay(late.reference, { paid_at: new Date(late.order.creditUntil.getTime() + 60_000).toISOString() })
+    await h.webhook('charge.success', { reference: onTime.reference })
+    await h.webhook('charge.success', { reference: late.reference })
+    expect(await h.orderOf(onTime.reference)).toMatchObject({ status: 'paid', creditedRaffs: onTime.raffs })
+    const flagged = await h.orderOf(late.reference)
+    expect(flagged).toMatchObject({ status: 'flagged', flagReason: 'late_payment' })
+    expect(flagged.flagDetail).toContain('closed after 24 hours')
+    expect(await balanceOf(m.userId)).toBe(onTime.raffs)
+  })
+
+  it('an order Paystack keeps failing on is closed after 7 days, so it cannot hold the queue for ever', async () => {
+    const m = await webMember(h)
+    const t = await h.start(m, 1000)
+    stub.verifyFails.set(t.reference, 401)
+    const days = ABANDON_ANYWAY_AFTER_MS / 1000 + 60
+    clock.advance(days)
+    try {
+      const gone = await h.reconcileUntil(t.reference, (x) => x.status === 'abandoned')
+      expect(gone.lastVerifyStatus).toBe('error:rejected:401')
+    } finally {
+      stub.verifyFails.clear()
+      clock.advance(-days)
+    }
+  })
+})
+
+describe('a pass while Paystack is slow', () => {
+  it('starts no new verify once its time budget is spent; the rest wait for the next pass', async () => {
+    const m = await webMember(h)
+    const orders = [await h.start(m, 1000), await h.start(m, 1000), await h.start(m, 1000), await h.start(m, 1000)]
+    for (const t of orders) stub.pay(t.reference)
+    clock.advance(61)
+    stub.beforeVerify = () => new Promise<void>((resolve) => setTimeout(resolve, 150))
+    try {
+      const counts = await reconcileOnce(ctx, { budgetMs: 200 })
+      const verified = Object.entries(counts).filter(([k]) => k !== 'deferred' && k !== 'abandoned').reduce((n, [, v]) => n + v, 0)
+      expect(verified).toBeLessThanOrEqual(2)
+      expect(counts.deferred).toBeGreaterThanOrEqual(2)
+    } finally {
+      stub.beforeVerify = null
+    }
+    // The next passes finish the job
+    for (const t of orders) await h.reconcileUntil(t.reference, (x) => x.status === 'paid')
   })
 })
 

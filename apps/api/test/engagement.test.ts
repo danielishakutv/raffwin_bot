@@ -15,6 +15,7 @@ import type { UserFromGetMe } from 'grammy/types'
 import { pino } from 'pino'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { FEATURE_KEYS, type FeatureKey } from '@raffwin/shared'
+import { DEFAULT_EMAIL_KINDS } from '@raffwin/shared/messaging'
 import { createBot, MOVE_HEADLINE } from '../src/bot/bot'
 import { installPhoneSharing } from '../src/bot/engagement-bot'
 import { comebackOffers, ledger, notifications, securityEvents, users, type UserRow } from '../src/db/schema'
@@ -374,6 +375,65 @@ describe('reminders', () => {
 })
 
 /* Come-back offers ------------------------------------------------------------ */
+
+describe('players with no Telegram (spec 8.3.2)', () => {
+  /** A web account: no Telegram id, a password, a verified email */
+  async function webPlayer(contactEmail: boolean, overrides: Partial<typeof users.$inferInsert> = {}): Promise<UserRow> {
+    const now = new Date(ctx.now())
+    const [row] = await db
+      .insert(users)
+      .values({
+        telegramId: null,
+        username: uniqueUsername('w'),
+        fullName: 'Bola Ade',
+        referralCode: randomBytes(6).toString('hex').toUpperCase(),
+        email: `eng.${randomBytes(5).toString('hex')}@example.com`,
+        emailVerifiedAt: now,
+        contactEmail,
+        passwordHash: '$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$aGFzaA',
+        passwordSetAt: now,
+        signupChannel: 'email',
+        signedUpAt: now,
+        lastSeenAt: now,
+        ...overrides,
+      })
+      .returning()
+    if (!row) throw new Error('user insert failed')
+    return row
+  }
+  const emailRows = (userId: string) =>
+    db
+      .select()
+      .from(notifications)
+      .where(and(eq(notifications.userId, userId), eq(notifications.channel, 'email')))
+
+  it('with the default email kinds, one who allows news by email gets reminders and the come-back offer by email; one who does not gets nothing', async () => {
+    const before = (await getAllSettings(db))['messaging.email_kinds']
+    await putSetting(db, 'messaging.email_kinds', [...DEFAULT_EMAIL_KINDS], null)
+    try {
+      moveToLagos(12)
+      const due = new Date(ctx.now() - 60_000)
+      const yes = await webPlayer(true, { nextReminderAt: due })
+      const no = await webPlayer(false, { nextReminderAt: due })
+      const away = await webPlayer(true, { lastSeenAt: new Date(ctx.now() - 49 * HOUR), nextReminderAt: due })
+      await runEngagementOnce(ctx)
+
+      const reminders = await emailRows(yes.id)
+      expect(reminders.map((r) => [r.kind, r.destination])).toEqual([['reminder', yes.email]])
+      // A reminder never goes to the inbox (NO_INBOX_KINDS)
+      expect(await db.select().from(notifications).where(and(eq(notifications.userId, yes.id), eq(notifications.channel, 'inapp')))).toHaveLength(0)
+      expect((await reload(yes.id)).remindersSinceOpen).toBe(1)
+
+      expect(await db.select().from(notifications).where(eq(notifications.userId, no.id))).toHaveLength(0)
+      expect((await reload(no.id)).remindersSinceOpen).toBe(0)
+
+      expect((await emailRows(away.id)).map((r) => r.kind)).toEqual(['comeback'])
+      expect(await db.select().from(comebackOffers).where(eq(comebackOffers.userId, away.id))).toHaveLength(1)
+    } finally {
+      await putSetting(db, 'messaging.email_kinds', before as never, null)
+    }
+  })
+})
 
 describe('come-back offers', () => {
   it('one offer per spell away, no reminder in the same pass, claimed once for exactly 1 Raff', async () => {

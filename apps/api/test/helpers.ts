@@ -47,8 +47,9 @@ export async function isolatedSchema(label: string): Promise<string> {
 
 /**
  * The app on the run's schema (or opts.schema), with:
- *   TELEGRAM_LOGIN=full, so the Telegram sign-in tests keep working (legacy
- *   for a staging or production app, where config refuses full);
+ *   TELEGRAM_LOGIN=full, so the Telegram sign-in tests keep working (legacy,
+ *   with an https CORS origin, when NODE_ENV is staging or production, where
+ *   config refuses full and http origins);
  *   recording fakes on ctx.channels.sms and ctx.channels.email (also returned
  *   as `sms` and `email`): read sms.codeFor(phone) / email.codeFor(address)
  *   for the one-time code a flow sent, or script a failure with failNext.
@@ -57,6 +58,8 @@ export async function isolatedSchema(label: string): Promise<string> {
 export function testApp(overrides: Partial<Record<keyof Config, string>> = {}, opts: { schema?: string } = {}) {
   const handle = createDb(inject('testDatabaseUrl'), { searchPath: opts.schema ?? inject('testSchema'), max: 4 })
   afterAll(() => handle.close())
+  // A staging or production app refuses TELEGRAM_LOGIN=full and http origins (config.ts), so it gets what a server would have
+  const serverLike = overrides.NODE_ENV === 'staging' || overrides.NODE_ENV === 'production'
   const config = loadConfig({
     NODE_ENV: 'test',
     DATABASE_URL: inject('testDatabaseUrl'),
@@ -66,7 +69,8 @@ export function testApp(overrides: Partial<Record<keyof Config, string>> = {}, o
     IP_HASH_SALT: 'test-salt-test-salt',
     ADMIN_DATA_KEY: TEST_ADMIN_DATA_KEY,
     // 'full' is refused by config outside development and test, so a staging or production app gets the real default
-    TELEGRAM_LOGIN: overrides.NODE_ENV === 'staging' || overrides.NODE_ENV === 'production' ? 'legacy' : 'full',
+    TELEGRAM_LOGIN: serverLike ? 'legacy' : 'full',
+    ...(serverLike ? { CORS_ORIGINS: 'https://app.raffwin.test' } : {}),
     // Tests open the same Telegram user twice within a second, which makes the same initData string; the
     // default (single use) is tested where it matters, and legacy mode is single use whatever this says
     INITDATA_SINGLE_USE: 'false',

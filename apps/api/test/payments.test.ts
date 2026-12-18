@@ -7,7 +7,7 @@ import { and, desc, eq } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
 import { resolvePayment } from '../src/admin/payments'
 import { hashPassword, issueTicket } from '../src/admin/session'
-import { adminUsers, auditLog, ledger, purchases, users } from '../src/db/schema'
+import { adminUsers, auditLog, ledger, paymentOrders, purchases, users } from '../src/db/schema'
 import { putSetting } from '../src/services/settings'
 import { webMember } from './fixtures'
 import { initData, telegramId } from './helpers'
@@ -173,6 +173,37 @@ describe('resolve', () => {
     expect(r3.body.error.code).toBe('NOT_READY')
     // The flagged orders stay flagged
     expect((await h.orderOf(reversed.t.reference)).status).toBe('flagged')
+  })
+
+  it('refuses to credit a disputed payment, and a refund or dispute noted while Paystack was being asked', async () => {
+    const disputed = await flaggedOrder()
+    await h.webhook('charge.dispute.create', { transaction: { reference: disputed.t.reference } })
+    const verifiesBefore = stub.verifyCount(disputed.t.reference)
+    const r1 = await boss.post(`/payments/${disputed.o.id}/resolve`, { action: 'credit', reason: 'Credit what the player paid' })
+    expect(r1.status).toBe(409)
+    expect(r1.body.error).toMatchObject({ code: 'NOT_READY' })
+    expect(r1.body.error.message).toContain('dispute')
+    // Refused before Paystack was asked
+    expect(stub.verifyCount(disputed.t.reference)).toBe(verifiesBefore)
+    // Recording that it was refunded is still possible
+    const r2 = await boss.post(`/payments/${disputed.o.id}/resolve`, { action: 'refunded', reason: 'Chargeback lost, money went back' })
+    expect(r2.status, JSON.stringify(r2.body)).toBe(200)
+
+    // A refund webhook lands while the admin's verify is in flight: the locked row is checked again
+    const racing = await flaggedOrder()
+    stub.beforeVerify = async (reference) => {
+      if (reference === racing.t.reference) await db.update(paymentOrders).set({ refundedAt: new Date(h.ctx.now()) }).where(eq(paymentOrders.id, racing.o.id))
+    }
+    try {
+      const r3 = await boss.post(`/payments/${racing.o.id}/resolve`, { action: 'credit', reason: 'Credit what the player paid' })
+      expect(r3.status).toBe(409)
+      expect(r3.body.error.message).toContain('refund')
+    } finally {
+      stub.beforeVerify = null
+    }
+    expect(await balanceOf(racing.m.userId)).toBe(0)
+    expect(await db.select().from(purchases).where(eq(purchases.reference, racing.t.reference))).toHaveLength(0)
+    expect((await h.orderOf(racing.t.reference)).status).toBe('flagged')
   })
 
   it('above the sales maximum only a super admin may credit', async () => {

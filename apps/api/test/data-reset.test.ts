@@ -108,7 +108,11 @@ const PHRASE = 'RESET DEV'
  * An in-app top-up order with one payment event. 'paid' also writes the
  * purchase and its ledger line (100 Raffs), as a credited order has.
  */
-async function topUpOrder(userId: string, status: 'paid' | 'pending' | 'failed'): Promise<{ orderId: string; purchaseId: string | null }> {
+async function topUpOrder(
+  userId: string,
+  status: 'paid' | 'pending' | 'failed' | 'abandoned' | 'flagged' | 'resolved_refunded',
+  extra: Partial<typeof paymentOrders.$inferInsert> = {},
+): Promise<{ orderId: string; purchaseId: string | null }> {
   const quote = await currentQuote(db, Date.now())
   const orderId = randomUUID()
   const reference = `rw_${randomBytes(16).toString('hex')}`
@@ -151,6 +155,8 @@ async function topUpOrder(userId: string, status: 'paid' | 'pending' | 'failed')
       paystackEmail: 'buyer@example.com',
       creditUntil: new Date(now.getTime() + 3_600_000),
       ...(status === 'paid' ? { purchaseId, creditedRaffs: 100, creditedAt: now, paidAt: now, paidKobo: 100_000 } : {}),
+      ...(status === 'flagged' || status === 'resolved_refunded' ? { flagReason: 'amount_mismatch', flaggedAt: now, paidAt: now, paidKobo: 120_000 } : {}),
+      ...extra,
     })
     await tx.insert(paymentEvents).values({ event: 'charge.success', reference, orderId, payloadHash: randomBytes(32).toString('hex'), payload: { reference } })
     return { orderId, purchaseId }
@@ -415,6 +421,34 @@ describe('resetting parts', () => {
     expect(await db.select().from(paymentOrders).where(eq(paymentOrders.id, failed.orderId))).toHaveLength(0)
     expect(await db.select().from(paymentEvents).where(eq(paymentEvents.orderId, paid.orderId))).toHaveLength(1)
     expect(await balanceOf(w.userId)).toBe(100)
+  })
+
+  it('test money is refused while any top-up is pending or flagged, and keeps every order money is tied to', async () => {
+    fakeBackup()
+    const admin = await signIn('super_admin')
+    const w = await webMember({ ctx, http })
+    const flagged = await topUpOrder(w.userId, 'flagged')
+    const pending = await topUpOrder(w.userId, 'pending')
+    const takenBefore = taken.length
+    const refused = await http.post('/admin/v1/system/reset').set(admin).send({ parts: ['test_money'], confirm: PHRASE, reason: 'Clear test money' })
+    expect(refused.status).toBe(400)
+    expect(refused.body.error.message).toMatch(/2 in-app top-ups are still pending or flagged/)
+    // Refused before the backup and before anything was touched
+    expect(taken.length).toBe(takenBefore)
+    expect(await db.select().from(paymentOrders).where(eq(paymentOrders.id, flagged.orderId))).toHaveLength(1)
+    expect(await db.select().from(paymentEvents).where(eq(paymentEvents.orderId, pending.orderId))).toHaveLength(1)
+
+    // Once decided and closed: refunded is kept as the record of a real payment; an abandoned order with no payment goes
+    const now = new Date()
+    await db.update(paymentOrders).set({ status: 'resolved_refunded', resolution: 'refunded', resolveReason: 'Refunded in Paystack', resolvedAt: now, resolvedByAdminId: admin.id }).where(eq(paymentOrders.id, flagged.orderId))
+    await db.update(paymentOrders).set({ status: 'abandoned' }).where(eq(paymentOrders.id, pending.orderId))
+    const late = await topUpOrder(w.userId, 'abandoned', { paidKobo: 100_000, paidAt: now })
+    const res = await http.post('/admin/v1/system/reset').set(admin).send({ parts: ['test_money'], confirm: PHRASE, reason: 'Clear test money' })
+    expect(res.status, JSON.stringify(res.body)).toBe(200)
+    expect(await db.select().from(paymentOrders).where(eq(paymentOrders.id, flagged.orderId))).toHaveLength(1)
+    expect(await db.select().from(paymentOrders).where(eq(paymentOrders.id, late.orderId))).toHaveLength(1)
+    expect(await db.select().from(paymentOrders).where(eq(paymentOrders.id, pending.orderId))).toHaveLength(0)
+    expect(await db.select().from(paymentEvents).where(eq(paymentEvents.orderId, pending.orderId))).toHaveLength(0)
   })
 
   it('finance: every Raffs record goes and every balance is 0; players stay', async () => {

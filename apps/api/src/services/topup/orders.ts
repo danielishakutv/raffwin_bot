@@ -214,7 +214,15 @@ export async function orderStatus(ctx: AppContext, user: UserRow, reference: str
       )
       .returning({ id: paymentOrders.id })
     if (claimed.length) {
-      await settle(ctx, reference, 'status')
+      const outcome = await settle(ctx, reference, 'status')
+      // Nothing was asked: the claim's time must not pass for a check, or the 24 h rule (loop.ts)
+      // could close the order on an answer Paystack gave before its 24th hour
+      if (outcome === 'not_configured') {
+        await ctx.db
+          .update(paymentOrders)
+          .set({ lastCheckedAt: order.lastCheckedAt })
+          .where(and(eq(paymentOrders.id, order.id), eq(paymentOrders.lastCheckedAt, new Date(now))))
+      }
       ;[order] = await ctx.db.select().from(paymentOrders).where(mine)
       if (!order) throw new Error(`payment order ${reference} vanished during a status check`)
     }

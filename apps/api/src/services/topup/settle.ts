@@ -9,10 +9,13 @@
  *   2. not success: nothing changes (only the 24 h rule in loop.ts abandons)
  *   3. success, under the order's row lock and the player's, in ONE transaction:
  *        another reference or other metadata    flagged details_mismatch
+ *        a refund or dispute already noted      flagged refunded_or_disputed
  *        other amount or not NGN                flagged amount_mismatch
  *        a test payment on the live site        flagged test_payment
  *        the player is not active               flagged account_suspended
- *        paid after credit_until, or abandoned  flagged late_payment
+ *        paid after credit_until                flagged late_payment
+ *      (an abandoned order paid inside its credit_until was paid on time: the
+ *      24 h rule closed it without knowing, so it is credited on its own terms)
  *        otherwise                              paid: the purchases row, ONE
  *          ledger row (base + bonus, type purchase), the player's notice and the
  *          referrer's, all through recordPurchase (services/purchases.ts)
@@ -74,12 +77,18 @@ export async function verifyOrder(ctx: AppContext, client: { verify(reference: s
     // The kind and message only: never the request, the URL or a header (8.1.16)
     ctx.log.warn({ provider: 'paystack', kind: error.kind, message: error.message, reference, via }, 'paystack verify failed; checked again later')
     if (countsAsProviderFailure(error)) await recordProviderOutcome(ctx, 'paystack', { ok: false, kind: error.kind, message: error.message })
-    if (orderId) await noteCheck(ctx, orderId, `error:${error.kind}`)
+    // The HTTP status too: a 401 (key rolled) is no answer about the payment, a 400 is (loop.ts)
+    if (orderId) await noteCheck(ctx, orderId, verifyErrorStatus(error))
     return null
   }
   await recordProviderOutcome(ctx, 'paystack', { ok: true })
   if (orderId) await noteCheck(ctx, orderId, tx.status.slice(0, 40))
   return tx
+}
+
+/** What a failed verify writes in last_verify_status: 'error:<kind>' or 'error:<kind>:<http status>' */
+export function verifyErrorStatus(error: ProviderError): string {
+  return error.status ? `error:${error.kind}:${error.status}` : `error:${error.kind}`
 }
 
 async function noteCheck(ctx: AppContext, orderId: string, said: string): Promise<void> {
@@ -103,6 +112,12 @@ export function flagFor(ctx: AppContext, order: PaymentOrderRow, userStatus: str
   if (meta.userId !== order.userId) named.push('another player in its metadata')
   if (named.length) return { reason: 'details_mismatch', detail: `Paystack's record names ${named.join(', ')}.` }
 
+  // Read from the locked row: a refund or dispute webhook noted before the lock is always seen here
+  if (order.refundedAt || order.disputedAt) {
+    const what = [order.refundedAt ? 'a refund' : null, order.disputedAt ? 'a dispute (chargeback)' : null].filter(Boolean).join(' and ')
+    return { reason: 'refunded_or_disputed', detail: `Paystack reported ${what} on this payment before it was credited.` }
+  }
+
   if (tx.amountKobo !== order.nairaKobo || tx.currency !== 'NGN') {
     return { reason: 'amount_mismatch', detail: `Paid ${tx.currency} ${(tx.amountKobo / 100).toLocaleString('en-NG')}; the order asked for ${naira(order.nairaKobo)}.` }
   }
@@ -110,12 +125,12 @@ export function flagFor(ctx: AppContext, order: PaymentOrderRow, userStatus: str
     return { reason: 'test_payment', detail: `Paystack reports this payment on its ${tx.domain ?? 'unknown'} side, not live.` }
   }
   if (userStatus !== 'active') return { reason: 'account_suspended', detail: `The account was ${userStatus} when the payment arrived.` }
-  if (order.status === 'abandoned') {
-    return { reason: 'late_payment', detail: 'The order had been closed after 24 hours without a payment when this payment arrived.' }
-  }
+  // Paystack's paid_at decides, not our status: an order closed by the 24 h rule while
+  // Paystack could not be asked may have been paid on time, and then its terms stand
   if (paidAt.getTime() > order.creditUntil.getTime()) {
     const minutes = Math.round((paidAt.getTime() - order.createdAt.getTime()) / 60_000)
-    return { reason: 'late_payment', detail: `Paid ${minutes} minutes after the order was made, after the time allowed for it.` }
+    const closed = order.status === 'abandoned' ? ' The order had been closed after 24 hours without a payment when this payment arrived.' : ''
+    return { reason: 'late_payment', detail: `Paid ${minutes} minutes after the order was made, after the time allowed for it.${closed}` }
   }
   return null
 }

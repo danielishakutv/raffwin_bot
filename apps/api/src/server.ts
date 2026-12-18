@@ -5,8 +5,10 @@
  */
 import { pino } from 'pino'
 import { createApp } from './app'
-import { loadConfig } from './config'
+import { eq } from 'drizzle-orm'
+import { loadConfig, startupWarnings } from './config'
 import { createDb } from './db/client'
+import { adminMasterSecret } from './db/schema'
 import { Api } from 'grammy'
 import type { InlineKeyboardButton } from 'grammy/types'
 import type { AppContext, SendTelegram } from './context'
@@ -70,6 +72,21 @@ const ctx: AppContext = withChannels({
 ctx.channels.sms = termiiSender(ctx)
 ctx.channels.email = zeptoMailSender(ctx)
 if (!botApi) log.info('no BOT_TOKEN: Telegram is off (no bot webhook, no Telegram messages)')
+// Missing settings turn features off without an error anywhere else: say so where the deployer looks
+for (const warning of startupWarnings(config)) log.warn({ startup: true }, warning)
+if (!config.ADMIN_MASTER_PASSWORD_HASH) {
+  // The master password may instead be stored in the database (admin:set-master)
+  handle.db
+    .select({ id: adminMasterSecret.id })
+    .from(adminMasterSecret)
+    .where(eq(adminMasterSecret.id, 'master'))
+    .then(
+      (rows) => {
+        if (!rows.length) log.warn({ startup: true }, 'No admin master password (ADMIN_MASTER_PASSWORD_HASH or admin:set-master): admin sign-in on the web answers NOT_READY.')
+      },
+      (err: unknown) => log.warn({ err, startup: true }, 'could not check for an admin master password at start'),
+    )
+}
 const app = createApp(ctx)
 
 let stopWorkers: (() => Promise<void>) | null = null

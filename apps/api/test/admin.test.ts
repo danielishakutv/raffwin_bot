@@ -313,6 +313,29 @@ describe('maker-checker', () => {
     expect(detail.ledgerBalance).toBe(detail.user.balance)
   })
 
+  it('a correction never takes a balance below zero, directly or once approved', async () => {
+    const finance = await makeAdmin('finance')
+    const boss = await makeAdmin('super_admin')
+    const player = await member(http)
+    await credit(db, player.userId, 300)
+    const direct = await write(boss, `/admin/v1/users/${player.userId}/adjust`, { raffs: -3000, reason: 'Typo correction' })
+    expect(direct.status).toBe(409)
+    expect(direct.body.error).toMatchObject({ code: 'INSUFFICIENT_FUNDS' })
+    expect(direct.body.error.message).toContain('has 300 Raffs, less than 3,000')
+    expect((await player.get('/v1/bootstrap')).body.balance).toBe(300)
+
+    const asked = await write(finance, `/admin/v1/users/${player.userId}/adjust`, { raffs: -301, reason: 'Clawback request' })
+    expect(asked.status).toBe(202)
+    const approve = await write(boss, `/admin/v1/approvals/${asked.body.id}/approve`)
+    expect(approve.status).toBe(409)
+    expect((await player.get('/v1/bootstrap')).body.balance).toBe(300)
+
+    // Down to exactly zero is fine
+    const exact = await write(boss, `/admin/v1/users/${player.userId}/adjust`, { raffs: -300, reason: 'Clawback in full' })
+    expect(exact.status, JSON.stringify(exact.body)).toBe(200)
+    expect((await player.get('/v1/bootstrap')).body.balance).toBe(0)
+  })
+
   it('rejects without side effects', async () => {
     const finance = await makeAdmin('finance')
     const boss = await makeAdmin('super_admin')

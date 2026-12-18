@@ -12,15 +12,20 @@ import type { AddressInfo } from 'node:net'
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { smsInfo, smsUnits } from '@raffwin/shared/messaging'
-import { adminUsers, integrations } from '../src/db/schema'
+import { adminUsers, integrations, notifications } from '../src/db/schema'
 import { ProviderError } from '../src/lib/channels'
 import { termiiBalance, termiiNumber, termiiSend, termiiSender } from '../src/providers/termii'
 import { zeptoMailSend, zeptoMailSender } from '../src/providers/zeptomail'
 import { invalidateIntegrations, saveIntegration, type TermiiSettings, type ZeptoMailSettings } from '../src/services/integrations'
+import { providerFetch } from '../src/services/messaging/provider-http'
+import { sendOutboundOnce } from '../src/services/messaging/outbound-loop'
+import { enqueue } from '../src/services/notify'
+import { webMember } from './fixtures'
 import { isolatedSchema, testApp } from './helpers'
 
 const schema = await isolatedSchema('providers')
-const { ctx, db } = testApp({}, { schema })
+const app = testApp({}, { schema })
+const { ctx, db } = app
 const meta = { ipHash: 'iphash-providers', userAgent: 'vitest', requestId: randomUUID(), route: 'test' }
 
 /* The stub ------------------------------------------------------------------------- */
@@ -250,5 +255,61 @@ describe('senders on ctx.channels', () => {
     ;[row] = await db.select().from(integrations).where(eq(integrations.key, 'termii'))
     expect(row!.consecutiveFailures).toBe(5)
     expect(row!.lastFailureMessage).not.toContain(termii.apiKey)
+  })
+})
+
+describe('an answer that never came', () => {
+  it('tells "never reached the provider" from "sent, answer lost"', async () => {
+    reply = (_req, res) => setTimeout(() => json(res, 200, { message_id: 'late' }), 600)
+    const slow = await failure(providerFetch('termii', `${origin}/api/sms/send`, { method: 'POST', body: {} }, 150))
+    expect(slow).toMatchObject({ kind: 'unreachable', outcomeUnknown: true })
+
+    // A port nobody listens on: the request never left, so a resend is safe
+    const closed = createServer()
+    await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve))
+    const port = (closed.address() as AddressInfo).port
+    await new Promise<void>((resolve) => closed.close(() => resolve()))
+    const refused = await failure(providerFetch('termii', `http://127.0.0.1:${port}/api/sms/send`, { method: 'POST', body: {} }))
+    expect(refused).toMatchObject({ kind: 'unreachable', outcomeUnknown: false })
+    expect(refused.message).toBe('Could not connect (ECONNREFUSED).')
+
+    // A 5xx is an answer: the provider says it did not take the message
+    reply = (_req, res) => json(res, 503, {})
+    expect(await failure(termiiSend(termii, '+2348031234567', 'hi', viaStub))).toMatchObject({ kind: 'unreachable', outcomeUnknown: false })
+  })
+
+  it('a text Termii took but answered too late is sent once more at most, then failed as possibly delivered', async () => {
+    const [admin] = await db
+      .insert(adminUsers)
+      .values({ name: 'Outbox admin', username: `obx_${randomBytes(4).toString('hex')}`, role: 'super_admin' })
+      .returning({ id: adminUsers.id })
+    await saveIntegration(ctx, admin!.id, 'termii', { secrets: { apiKey: termii.apiKey }, enabled: true }, meta)
+    invalidateIntegrations(ctx)
+    const fake = ctx.channels.sms
+    ctx.channels.sms = termiiSender(ctx, { ...viaStub, timeoutMs: 150 })
+    // Termii queues the text, then answers after our timeout
+    reply = (_req, res) => setTimeout(() => json(res, 200, { message_id: 'late' }), 400)
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 450))
+    try {
+      const m = await webMember(app)
+      expect(await enqueue(db, { userId: m.userId, kind: 'raffle_won', text: '<b>You won</b>\n\nA phone', dedupeKey: `won-${randomUUID()}` })).toBe('queued')
+      const first = await sendOutboundOnce(ctx, { gapMs: 0 })
+      expect(first.retried).toBe(1)
+      await settle()
+      app.clock.advance(65)
+      const second = await sendOutboundOnce(ctx, { gapMs: 0 })
+      expect(second.failed).toBe(1)
+      await settle()
+      app.clock.advance(60 * 60)
+      await sendOutboundOnce(ctx, { gapMs: 0 })
+      await settle()
+
+      expect(seen.filter((s) => s.path === '/api/sms/send')).toHaveLength(2)
+      const [row] = await db.select().from(notifications).where(eq(notifications.userId, m.userId)).then((rows) => rows.filter((r) => r.channel === 'sms'))
+      expect(row).toMatchObject({ status: 'failed', attempts: 2 })
+      expect(row!.error).toContain('may have delivered it')
+    } finally {
+      ctx.channels.sms = fake
+    }
   })
 })

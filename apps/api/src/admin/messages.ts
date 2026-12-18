@@ -7,7 +7,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { and, desc, eq, gte, inArray, isNotNull, ne, or, sql } from 'drizzle-orm'
-import { normalizeEmail, normalizeNigerianPhone } from '@raffwin/shared'
+import { maskEmail, maskPhone, normalizeEmail, normalizeNigerianPhone } from '@raffwin/shared'
 import type { BroadcastBody, EngagementBody } from '@raffwin/shared/admin-schemas'
 import { CHANNEL_LABELS, CLAIM_LINK_PLACEHOLDER, smsInfo, type BroadcastChannel, type BroadcastPreview } from '@raffwin/shared/messaging'
 import type { AdminBroadcast, AdminEngagement, AdminNotification } from '@raffwin/shared/admin-types'
@@ -18,6 +18,7 @@ import {
   adminUsers,
   broadcasts,
   notifications,
+  outboundMessages,
   users,
   type AdminUserRow,
   type BroadcastRow,
@@ -250,6 +251,24 @@ async function storedAudience(ctx: AppContext, body: BroadcastBody): Promise<Sto
 
 /** The refusals the body schema cannot see (spec 3.5, 8.3.1) */
 function checkBroadcast(body: BroadcastBody): void {
+  // Outside an account-link broadcast the placeholder would reach players as the raw text
+  if (!body.claimLink) {
+    const holding = (
+      [
+        ['title', body.title],
+        ['text', body.text],
+        ['smsText', body.smsText],
+        ['emailSubject', body.emailSubject],
+      ] as const
+    ).filter(([, v]) => v?.includes(CLAIM_LINK_PLACEHOLDER))
+    if (holding.length) {
+      throw new HttpError(
+        'INVALID_INPUT',
+        `${CLAIM_LINK_PLACEHOLDER} works only in an account-link message. Tick "Include each person's account link", or take it out.`,
+        Object.fromEntries(holding.map(([field]) => [field, `Take out ${CLAIM_LINK_PLACEHOLDER}`])),
+      )
+    }
+  }
   if (body.claimLink) {
     if (!(body.channels.length === 1 && body.channels[0] === 'telegram')) {
       throw new HttpError('INVALID_INPUT', 'Account links can only go by Telegram, on its own.', { claimLink: 'Telegram only' })
@@ -378,6 +397,29 @@ async function testDestinations(ctx: AppContext, admin: AdminUserRow, body: Broa
 }
 
 /**
+ * Paid test messages (SMS and email) one admin may send in an hour. A test may
+ * go to any number or address typed in, so without a cap any role with
+ * messages.send could send paid texts from the brand's sender id in a loop.
+ */
+export const TEST_SENDS_PER_HOUR = 10
+
+async function refuseTooManyTests(ctx: AppContext, adminId: string, paid: number): Promise<void> {
+  if (paid === 0) return
+  // created_at is the database's clock, like the rows it counts (sendDirect)
+  const [row] = await ctx.db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(outboundMessages)
+    .where(and(eq(outboundMessages.adminId, adminId), eq(outboundMessages.refType, 'broadcast_test'), sql`${outboundMessages.createdAt} > now() - interval '1 hour'`))
+  const sent = row?.n ?? 0
+  if (sent + paid > TEST_SENDS_PER_HOUR) {
+    throw new HttpError(
+      'RATE_LIMITED',
+      `You have sent ${sent} test text${sent === 1 ? '' : 's'} and emails in the last hour; the limit is ${TEST_SENDS_PER_HOUR}. Try again later, or send the broadcast itself.`,
+    )
+  }
+}
+
+/**
  * A test goes only to the admin, at once, on each ticked channel: the inbox
  * of their own player account, their Telegram, their phone or testPhone,
  * their email or testEmail. Sent directly (recorded in outbound_messages), so
@@ -386,6 +428,7 @@ async function testDestinations(ctx: AppContext, admin: AdminUserRow, body: Broa
  */
 async function sendTest(ctx: AppContext, admin: AdminUserRow, body: BroadcastBody): Promise<AdminBroadcast> {
   const to = await testDestinations(ctx, admin, body)
+  await refuseTooManyTests(ctx, admin.id, (body.channels.includes('sms') && to.phone ? 1 : 0) + (body.channels.includes('email') && to.email ? 1 : 0))
   const button = body.openButton ? openAppButton(ctx) : null
   const buttons = button ? [[button]] : null
   const html = broadcastTelegramText({ title: body.title, text: body.text, claimLink: body.claimLink }).split(CLAIM_LINK_PLACEHOLDER).join('(each person gets their own account link here)')
@@ -453,7 +496,23 @@ async function sendTest(ctx: AppContext, admin: AdminUserRow, body: BroadcastBod
     throw new HttpError('INVALID_INPUT', `The test could not go anywhere. ${Object.values(outcome).join(' ')}`)
   }
   await ctx.db.transaction((tx) =>
-    appendAudit(tx, { adminId: admin.id, action: 'broadcast.test', targetType: 'admin', targetId: admin.id, after: { title: body.title, channels: body.channels, outcome } }),
+    appendAudit(tx, {
+      adminId: admin.id,
+      action: 'broadcast.test',
+      targetType: 'admin',
+      targetId: admin.id,
+      // Where it went, masked: a test may go to any number or address typed in
+      after: {
+        title: body.title,
+        channels: body.channels,
+        outcome,
+        to: {
+          phone: body.channels.includes('sms') && to.phone ? maskPhone(to.phone) : null,
+          email: body.channels.includes('email') && to.email ? maskEmail(to.email) : null,
+          typedIn: Boolean(body.testPhone || body.testEmail),
+        },
+      },
+    }),
   )
   const now = new Date(ctx.now()).toISOString()
   const sum = (k: keyof ChannelCounts) => Object.values(byChannel).reduce((n, c) => n + c[k], 0)
@@ -679,6 +738,8 @@ const ENGAGEMENT_KEYS = {
   streakRewards: 'streak.rewards',
   transferMinRaffs: 'transfers.min_raffs',
   transferDailyMaxRaffs: 'transfers.daily_max_raffs',
+  emailKinds: 'messaging.email_kinds',
+  smsKinds: 'messaging.sms_kinds',
 } as const satisfies Record<keyof EngagementBody, string>
 
 type EngagementValues = Omit<AdminEngagement, 'reminderTexts' | 'outbox'>
@@ -709,6 +770,8 @@ export async function putEngagement(ctx: AppContext, adminId: string, body: Enga
   const before = await engagementValues(ctx.db)
   await ctx.db.transaction(async (tx) => {
     for (const [field, key] of Object.entries(ENGAGEMENT_KEYS) as [keyof EngagementBody, (typeof ENGAGEMENT_KEYS)[keyof EngagementBody]][]) {
+      // The channel lists are optional in the body: left out, they stay as they are
+      if (body[field] === undefined) continue
       await putSetting(tx, key, body[field] as never, adminId)
     }
     await appendAudit(tx, { adminId, action: 'settings.engagement', targetType: 'settings', before, after: body })

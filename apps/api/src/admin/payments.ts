@@ -5,8 +5,10 @@
  *
  * Resolve works only on a flagged order, under its row lock, in one
  * transaction with an audit row and a reason of at least 10 characters:
- *   credit     Paystack is asked again first and must still say success, NGN,
- *              not refunded or reversed, and (production) live. The Raffs are
+ *   credit     refused when a refund or dispute was noted on the order (before
+ *              Paystack is asked and again under the lock); Paystack is asked
+ *              again and must still say success (so not reversed), NGN, and
+ *              (production) live. The Raffs are
  *              what the money PAID buys at THIS hour's price, no bonus
  *              (base = floor(verified kobo / price)), written through the same
  *              insert as settle (recordPurchase). Above sales.max_naira only a
@@ -186,7 +188,22 @@ function refuseUnlessFlagged(o: Pick<PaymentOrderRow, 'status'>): void {
   if (o.status !== 'flagged') throw new HttpError('NOT_READY', 'Only a flagged payment can be resolved. Use Recheck for the others.')
 }
 
-/** Paystack again, before an admin credits: still success, NGN, not refunded or reversed, live in production */
+/**
+ * A refund or a chargeback noted by the webhook: the money went back, or may.
+ * Checked before Paystack is asked and again on the locked row, so a refund
+ * noted while the admin's verify was in flight is still seen.
+ */
+function refuseRefundedOrDisputed(o: Pick<PaymentOrderRow, 'refundedAt' | 'disputedAt'>): void {
+  if (o.refundedAt) throw new HttpError('NOT_READY', 'Paystack reported a refund for this payment, so it cannot be credited. Mark it refunded instead.')
+  if (o.disputedAt) {
+    throw new HttpError(
+      'NOT_READY',
+      'Paystack reported a dispute (chargeback) on this payment, so it cannot be credited here. If the dispute is settled in your favour, correct the balance with an adjustment.',
+    )
+  }
+}
+
+/** Paystack again, before an admin credits: still success, NGN, live in production (refunds and disputes: refuseRefundedOrDisputed) */
 async function verifiedForCredit(ctx: AppContext, order: PaymentOrderRow): Promise<VerifiedTransaction> {
   const paystack = await paystackFor(ctx)
   if (!paystack) throw new HttpError('NOT_READY', 'Paystack is not set up in Settings > Integrations, so the payment cannot be checked before crediting.')
@@ -201,7 +218,6 @@ async function verifiedForCredit(ctx: AppContext, order: PaymentOrderRow): Promi
   if (tx.reference !== order.reference) throw new HttpError('NOT_READY', 'Paystack answered for another reference, so this cannot be credited. Check the payment in Paystack.')
   if (tx.status !== 'success') throw new HttpError('NOT_READY', `Paystack now says this payment is "${tx.status.slice(0, 30)}", so it cannot be credited.`)
   if (tx.currency !== 'NGN') throw new HttpError('NOT_READY', `The payment was made in ${tx.currency.slice(0, 10)}, not naira, so it cannot be credited here.`)
-  if (order.refundedAt) throw new HttpError('NOT_READY', 'Paystack reported a refund for this payment, so it cannot be credited. Mark it refunded instead.')
   if (ctx.config.NODE_ENV === 'production' && tx.domain !== 'live') {
     throw new HttpError('NOT_READY', 'Paystack reports a test payment, which is never credited on the live site.')
   }
@@ -220,6 +236,7 @@ export async function resolvePayment(
 
   let credit: { tx: VerifiedTransaction; rateId: string; nairaPerRaffKobo: number; baseRaffs: number } | null = null
   if (body.action === 'credit') {
+    refuseRefundedOrDisputed(order)
     const tx = await verifiedForCredit(ctx, order)
     const quote = await currentQuote(ctx.db, ctx.now())
     const baseRaffs = Math.floor(tx.amountKobo / quote.nairaPerRaffKobo)
@@ -240,6 +257,7 @@ export async function resolvePayment(
       const decided = { resolution: body.action, resolveReason: body.reason, resolvedByAdminId: admin.id, resolvedAt: now, updatedAt: now }
 
       if (credit) {
+        refuseRefundedOrDisputed(locked)
         const [user] = await db.select().from(users).where(eq(users.id, locked.userId)).for('update')
         if (!user) throw new Error(`payment order ${locked.id} names no player`)
         const { tx } = credit

@@ -9,7 +9,7 @@ import { eq, sql } from 'drizzle-orm'
 import { pino } from 'pino'
 import { describe, expect, it } from 'vitest'
 import type { Bootstrap } from '@raffwin/shared'
-import { loadConfig } from '../src/config'
+import { loadConfig, startupWarnings } from '../src/config'
 import {
   adminUsers,
   bookAccounts,
@@ -289,6 +289,40 @@ describe('config', () => {
     expect(c.PAYSTACK_API_URL).toBe('https://api.paystack.co')
     expect(verifyTelegramData(initData({ id: telegramId() }), c.BOT_TOKEN, { maxAgeSeconds: 3600, now: Date.now() })).toEqual({ ok: false, reason: 'no_bot' })
     expect(ctx.config.TELEGRAM_LOGIN).toBe('full')
+  })
+
+  it('an env file with no NODE_ENV runs as production, never relaxed', () => {
+    const { NODE_ENV: _drop, ...noEnv } = base
+    const c = loadConfig({ ...noEnv, CORS_ORIGINS: 'https://app.example.com' })
+    expect(c.NODE_ENV).toBe('production')
+    // And the localhost default for CORS is refused there, naming the fallback
+    expect(() => loadConfig(noEnv)).toThrow(/CORS_ORIGINS must list https origins only, not http:\/\/localhost:5173 \(NODE_ENV is production/)
+  })
+
+  it('staging and production refuse TELEGRAM_LOGIN=full and plain-http CORS origins; development and test allow them', () => {
+    const live = { ...base, CORS_ORIGINS: 'https://raffwin.example' }
+    for (const NODE_ENV of ['staging', 'production']) {
+      expect(() => loadConfig({ ...live, NODE_ENV, TELEGRAM_LOGIN: 'full' })).toThrow(/TELEGRAM_LOGIN=full is for tests only/)
+      expect(() => loadConfig({ ...live, NODE_ENV, CORS_ORIGINS: 'https://raffwin.example,http://raffwin.example' })).toThrow(/CORS_ORIGINS/)
+      expect(loadConfig({ ...live, NODE_ENV, TELEGRAM_LOGIN: 'legacy' }).TELEGRAM_LOGIN).toBe('legacy')
+    }
+    for (const NODE_ENV of ['development', 'test']) {
+      expect(loadConfig({ ...base, NODE_ENV, TELEGRAM_LOGIN: 'full' }).CORS_ORIGINS).toEqual(['http://localhost:5173'])
+    }
+  })
+
+  it('names at start every missing setting that switches a feature off', () => {
+    const bare = loadConfig({ ...base, BOT_TOKEN: '' })
+    const warned = startupWarnings(bare).join('\n')
+    for (const key of ['PUBLIC_APP_URL', 'ADMIN_APP_URL', 'ADMIN_DATA_KEY', 'BOT_TOKEN']) expect(warned).toContain(key)
+    const full = loadConfig({
+      ...base,
+      BOT_TOKEN: `123456:${'A'.repeat(35)}`,
+      PUBLIC_APP_URL: 'https://raffwin.example/',
+      ADMIN_APP_URL: 'https://admin.raffwin.example/',
+      ADMIN_DATA_KEY: Buffer.alloc(32).toString('base64url'),
+    })
+    expect(startupWarnings(full)).toEqual([])
   })
 
   it('refuses a plain-http Paystack address outside development and test', () => {

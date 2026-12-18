@@ -668,6 +668,20 @@ export async function sendPendingOnce(
   const finish = (id: string, set: Partial<typeof notifications.$inferInsert>) =>
     ctx.db.update(notifications).set({ lockedAt: null, ...set }).where(eq(notifications.id, id))
 
+  // Account links are minted only for a broadcast an admin made as one (claimLink, spec 8.3.1), never because
+  // the text happens to hold the placeholder: an ordinary announcement must not hand out links or skip claimed players
+  const placeholderFrom = [...new Set(claimed.filter((n) => n.broadcastId && n.text.includes(CLAIM_LINK_PLACEHOLDER)).map((n) => n.broadcastId!))]
+  const claimLinkBroadcasts = new Set(
+    placeholderFrom.length
+      ? (
+          await ctx.db
+            .select({ id: broadcasts.id })
+            .from(broadcasts)
+            .where(and(inArray(broadcasts.id, placeholderFrom), eq(broadcasts.claimLink, true)))
+        ).map((b) => b.id)
+      : [],
+  )
+
   // Read once, and only when a reminder or offer is in the pass
   let quiet: EngagementSettings | null = null
 
@@ -711,7 +725,7 @@ export async function sendPendingOnce(
     // An account link is minted now, for this send only (spec 8.3.1): the stored text keeps the placeholder
     let text = n.text
     let buttons = n.buttons ?? undefined
-    if (text.includes(CLAIM_LINK_PLACEHOLDER)) {
+    if (n.broadcastId && claimLinkBroadcasts.has(n.broadcastId) && text.includes(CLAIM_LINK_PLACEHOLDER)) {
       const link = await mintClaimLink(ctx, ctx.db, { userId: n.userId, source: 'broadcast', notificationId: n.id })
       if (!link) {
         await finish(n.id, { status: 'skipped', error: ctx.config.PUBLIC_APP_URL ? 'already claimed' : 'no app address' })

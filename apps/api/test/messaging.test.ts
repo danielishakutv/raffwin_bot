@@ -11,15 +11,17 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { and, eq } from 'drizzle-orm'
+import { and, desc, eq } from 'drizzle-orm'
 import type { Transformer } from 'grammy'
 import { pino } from 'pino'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+import { maskPhone } from '@raffwin/shared'
 import { CLAIM_LINK_PLACEHOLDER, DEFAULT_EMAIL_KINDS, DEFAULT_SMS_KINDS, type BroadcastPreview, type InboxPage } from '@raffwin/shared/messaging'
 import { hashPassword, issueTicket } from '../src/admin/session'
 import { createBot, MOVE_HEADLINE } from '../src/bot/bot'
 import { masterPrompt } from '../src/bot/admin-login'
-import { accountClaimTokens, adminUsers, notifications, outboundMessages, settings, users, type UserRow } from '../src/db/schema'
+import { TEST_SENDS_PER_HOUR } from '../src/admin/messages'
+import { accountClaimTokens, adminUsers, auditLog, notifications, outboundMessages, settings, users, type UserRow } from '../src/db/schema'
 import { newReferralCode } from '../src/lib/crypto'
 import { hashPlayerPassword } from '../src/lib/password-hash'
 import { paystackTestHooks } from '../src/providers/paystack'
@@ -29,7 +31,7 @@ import { claimLinkUrl, liveClaimLinks } from '../src/services/messaging/claim-li
 import { CHANNEL_PAUSE_KEYS, sendOutboundOnce } from '../src/services/messaging/outbound-loop'
 import { renderFor } from '../src/services/messaging/render'
 import { unsubscribeUserId } from '../src/services/messaging/unsubscribe'
-import { enqueue, fanOutOnce, sendPendingOnce } from '../src/services/notify'
+import { createBroadcast, enqueue, fanOutOnce, sendPendingOnce } from '../src/services/notify'
 import { getAllSettings, putSetting } from '../src/services/settings'
 import { BOT_TOKEN, initData, isolatedSchema, nigerianPhone, telegramId, testApp, uniqueUsername } from './helpers'
 
@@ -187,7 +189,7 @@ describe('enqueue: one row per channel that reaches the player', () => {
   })
 
   it('marketing: email only with contact_email on, never a text; a reminder never in the inbox', async () => {
-    await putSetting(db, 'messaging.email_kinds', [...DEFAULT_EMAIL_KINDS, 'comeback'], null)
+    await putSetting(db, 'messaging.email_kinds', [...new Set([...DEFAULT_EMAIL_KINDS, 'comeback' as const])], null)
     await putSetting(db, 'messaging.sms_kinds', ['raffle_won', 'comeback'], null)
     try {
       const off = await player({ email: true, phone: true })
@@ -208,9 +210,14 @@ describe('enqueue: one row per channel that reaches the player', () => {
     const r = key()
     await enqueue(db, { userId: legacy.id, kind: 'reminder', text: 'hi', dedupeKey: r })
     expect(await channelsOf(legacy.id, r)).toEqual(['telegram'])
-    // A web player has no channel a reminder goes on by default: nothing at all
+    // A web player gets a reminder by email when they allow news by email (the default kinds list it), never in the inbox
     const web = await player({ email: true, contactEmail: true })
-    expect(await enqueue(db, { userId: web.id, kind: 'reminder', text: 'hi', dedupeKey: key() })).toBe('unreachable')
+    const w = key()
+    expect(await enqueue(db, { userId: web.id, kind: 'reminder', text: 'hi', dedupeKey: w })).toBe('queued')
+    expect(await channelsOf(web.id, w)).toEqual(['email'])
+    // One who does not: nothing at all
+    const quiet = await player({ email: true })
+    expect(await enqueue(db, { userId: quiet.id, kind: 'reminder', text: 'hi', dedupeKey: key() })).toBe('unreachable')
   })
 
   it('blocked the bot: no Telegram row; no such player: unreachable', async () => {
@@ -389,7 +396,7 @@ describe('sendOutboundOnce: player texts and emails', () => {
 
   it('marketing email carries the unsubscribe link; an opted-out player and one who unsubscribed are skipped', async () => {
     const before = await getAllSettings(db)
-    await putSetting(db, 'messaging.email_kinds', [...DEFAULT_EMAIL_KINDS, 'comeback'], null)
+    await putSetting(db, 'messaging.email_kinds', [...new Set([...DEFAULT_EMAIL_KINDS, 'comeback' as const])], null)
     try {
       const keen = await player({ email: true, contactEmail: true })
       const optedOut = await player({ email: true, contactEmail: true, optedOut: true })
@@ -490,6 +497,50 @@ describe('broadcasts on several channels', () => {
     expect(wrongAudience.status).toBe(400)
   })
 
+  it('the placeholder is refused outside an account-link broadcast, and a row that holds it anyway mints nothing', async () => {
+    const boss = await admin()
+    const typed = await http
+      .post('/admin/v1/broadcasts')
+      .set(boss.auth)
+      .send({ text: `Our new web app: ${CLAIM_LINK_PLACEHOLDER}`, audience: { type: 'all' }, channels: ['telegram'] })
+    expect(typed.status).toBe(400)
+    expect(typed.body.error.message).toContain(`${CLAIM_LINK_PLACEHOLDER} works only in an account-link message`)
+    expect(typed.body.error.fields).toMatchObject({ text: expect.any(String) })
+    const preview = await http
+      .post('/admin/v1/broadcasts/preview')
+      .set(boss.auth)
+      .send({ text: 'News', audience: { type: 'all' }, channels: ['sms'], smsText: `Go to ${CLAIM_LINK_PLACEHOLDER}` })
+    expect(preview.status).toBe(400)
+
+    // Text from elsewhere (a raffle title, a system broadcast) can still hold it: sent as written, to everyone
+    const claimed = await player({ telegram: true, password: true })
+    const unclaimed = await player({ telegram: true })
+    const b = await createBroadcast(db, {
+      kind: 'announcement',
+      title: 'News',
+      text: `A raffle called ${CLAIM_LINK_PLACEHOLDER}`,
+      openButton: false,
+      audience: { type: 'users', userIds: [claimed.id, unclaimed.id] },
+      channels: ['telegram'],
+    })
+    await fanOutOnce(ctx, 5000, 100)
+    const sent = new Map<number, string>()
+    ctx.sendTelegram = async (chatId, text) => {
+      sent.set(chatId, text)
+      return { messageId: 1 }
+    }
+    try {
+      await sendPendingOnce(ctx, { max: 500, gapMs: 0 })
+    } finally {
+      ctx.sendTelegram = undefined
+    }
+    const rows = await db.select().from(notifications).where(and(eq(notifications.broadcastId, b.id), eq(notifications.channel, 'telegram')))
+    expect(rows.map((r) => r.status)).toEqual(['sent', 'sent'])
+    expect(sent.get(claimed.telegramId!)).toContain(`A raffle called ${CLAIM_LINK_PLACEHOLDER}`)
+    expect(sent.get(unclaimed.telegramId!)).not.toContain('/claim#t=')
+    expect(await liveClaimLinks(db, unclaimed.id, ctx.now())).toBe(0)
+  })
+
   it('the claim placeholder is never stored with a real link; each send, retries included, mints a fresh one', async () => {
     const boss = await admin()
     const unclaimed = await player({ telegram: true })
@@ -573,6 +624,23 @@ describe('broadcasts on several channels', () => {
     const recorded = await db.select().from(outboundMessages).where(and(eq(outboundMessages.adminId, boss.row.id), eq(outboundMessages.purpose, 'test')))
     expect(recorded.map((r) => r.channel).sort()).toEqual(['email', 'sms'])
     ctx.sendTelegram = undefined
+  })
+
+  it('paid test messages are capped per admin per hour, and the audit row names where each went, masked', async () => {
+    const boss = await admin('super_admin')
+    const test = (testPhone: string) =>
+      http.post('/admin/v1/broadcasts').set(boss.auth).send({ text: 'Test', audience: { type: 'all' }, channels: ['sms'], smsText: 'Test', test: true, testPhone })
+    const phones = Array.from({ length: TEST_SENDS_PER_HOUR + 1 }, () => nigerianPhone())
+    for (const p of phones.slice(0, TEST_SENDS_PER_HOUR)) expect((await test(p)).status).toBe(201)
+    const over = await test(phones[TEST_SENDS_PER_HOUR]!)
+    expect(over.status).toBe(429)
+    expect(over.body.error).toMatchObject({ code: 'RATE_LIMITED' })
+    expect(sms.last(phones[TEST_SENDS_PER_HOUR]!)).toBeNull()
+
+    const [row] = await db.select().from(auditLog).where(and(eq(auditLog.action, 'broadcast.test'), eq(auditLog.adminId, boss.row.id))).orderBy(desc(auditLog.seq)).limit(1)
+    const to = (row!.after as { to: { phone: string; email: string | null; typedIn: boolean } }).to
+    expect(to).toEqual({ phone: maskPhone(phones[TEST_SENDS_PER_HOUR - 1]!), email: null, typedIn: true })
+    expect(JSON.stringify(row!.after)).not.toContain(phones[TEST_SENDS_PER_HOUR - 1]!)
   })
 })
 

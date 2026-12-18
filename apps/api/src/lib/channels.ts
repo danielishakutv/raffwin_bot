@@ -33,11 +33,17 @@ export class ProviderError extends Error {
   readonly status: number | null
   /** rate_limited only: how long the provider asked us to wait */
   readonly retryAfterMs: number | null
+  /**
+   * unreachable only: the request was sent and the answer was lost (a timeout,
+   * a connection cut after sending, a body cut off). The provider may have
+   * delivered it, so a resend may be a second paid copy (outbound-loop.ts).
+   */
+  readonly outcomeUnknown: boolean
 
   constructor(
     kind: ProviderErrorKind,
     message: string,
-    opts: { provider?: ProviderName | null; status?: number | null; retryAfterMs?: number | null } = {},
+    opts: { provider?: ProviderName | null; status?: number | null; retryAfterMs?: number | null; outcomeUnknown?: boolean } = {},
   ) {
     super(message)
     this.name = 'ProviderError'
@@ -45,6 +51,7 @@ export class ProviderError extends Error {
     this.provider = opts.provider ?? null
     this.status = opts.status ?? null
     this.retryAfterMs = opts.retryAfterMs ?? null
+    this.outcomeUnknown = opts.outcomeUnknown ?? false
   }
 }
 
