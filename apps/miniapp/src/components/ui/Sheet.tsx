@@ -1,10 +1,13 @@
 import { AnimatePresence, motion, useDragControls } from 'framer-motion'
 import { X } from 'lucide-react'
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { cn } from './cn'
 import { haptics } from '@/services/haptics'
 import { liteMotion } from '@/services/perf'
 import { sound } from '@/services/sound'
+
+/** What Tab can land on inside the sheet */
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 interface SheetProps {
   open: boolean
@@ -22,6 +25,8 @@ interface SheetProps {
  */
 export function Sheet({ open, onClose, title, children, heightClass = 'max-h-[92dvh]', className }: SheetProps) {
   const controls = useDragControls()
+  const titleId = useId()
+  const panel = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!open) return
@@ -36,15 +41,42 @@ export function Sheet({ open, onClose, title, children, heightClass = 'max-h-[92
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
+      // Keyboard focus stays inside the open sheet (WCAG 2.4.3): Tab past the last control wraps to the first
+      if (e.key === 'Tab' && panel.current) {
+        const items = [...panel.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null)
+        if (items.length === 0) return
+        const first = items[0]
+        const last = items[items.length - 1]
+        if (e.shiftKey && (document.activeElement === first || document.activeElement === panel.current)) {
+          e.preventDefault()
+          last.focus()
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault()
+          first.focus()
+        }
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
+  // Focus moves into the sheet when it opens (unless a field inside took it already) and back to what opened it on close
+  useEffect(() => {
+    if (!open) return
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const frame = window.requestAnimationFrame(() => {
+      if (panel.current && !panel.current.contains(document.activeElement)) panel.current.focus({ preventScroll: true })
+    })
+    return () => {
+      window.cancelAnimationFrame(frame)
+      if (opener && document.contains(opener)) opener.focus({ preventScroll: true })
+    }
+  }, [open])
+
   return (
     <AnimatePresence>
       {open && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center" role="dialog" aria-modal="true">
+        <div className="fixed inset-0 z-50 flex items-end justify-center" role="dialog" aria-modal="true" aria-labelledby={title ? titleId : undefined}>
           <motion.button
             type="button"
             aria-label="Close"
@@ -58,6 +90,8 @@ export function Sheet({ open, onClose, title, children, heightClass = 'max-h-[92
             className={cn('absolute inset-0', liteMotion ? 'bg-ink/85' : 'bg-ink/70 backdrop-blur-sm')}
           />
           <motion.div
+            ref={panel}
+            tabIndex={-1}
             drag="y"
             dragControls={controls}
             dragListener={false}
@@ -74,7 +108,7 @@ export function Sheet({ open, onClose, title, children, heightClass = 'max-h-[92
             exit={{ y: '100%', transition: { type: 'tween', duration: 0.22, ease: [0.4, 0, 1, 1] } }}
             transition={{ type: 'spring', stiffness: 380, damping: 30, mass: 0.9 }}
             className={cn(
-              'relative flex w-full max-w-[520px] flex-col rounded-t-[28px] bg-ink-2 shadow-float',
+              'relative flex w-full max-w-[520px] flex-col rounded-t-[28px] bg-ink-2 shadow-float outline-none',
               'border-t border-white/10',
               heightClass,
               className,
@@ -91,7 +125,7 @@ export function Sheet({ open, onClose, title, children, heightClass = 'max-h-[92
               <span className="h-1.5 w-12 rounded-pill bg-white/25" />
             </div>
             <div className="flex items-center justify-between px-5 pb-2 pt-1">
-                <div className="font-display text-lg font-bold">{title}</div>
+                <div id={titleId} className="font-display text-lg font-bold">{title}</div>
                 <button
                   type="button"
                   onClick={onClose}

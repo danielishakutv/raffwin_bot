@@ -37,6 +37,3 @@ export const env = {
    */
   adminUrl: (import.meta.env.VITE_ADMIN_URL ?? '').trim(),
 } as const
-
-/** Retiring: the old bot's chat link, used only by screens not yet converted to the web. */
-export const botLink = `https://t.me/${env.botUsername}`

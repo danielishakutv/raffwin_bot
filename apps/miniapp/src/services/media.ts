@@ -6,13 +6,9 @@
  */
 import { MEDIA_MAX_BYTES } from '@raffwin/shared/admin-schemas'
 import { hasTransparency } from '@/components/ui/photoStyle'
-import { env } from './env'
 
-/** Turns a stored imageUrl into something an <img> can load. */
-export function imageSrc(url: string | null | undefined): string | null {
-  if (!url) return null
-  return url.startsWith('/') ? `${env.apiUrl}${url}` : url
-}
+/** Kept here for the admin screens that import it from this file; the code lives in mediaUrl.ts (no zod) */
+export { imageSrc } from './mediaUrl'
 
 /** Aim a little under the hard limit the API enforces */
 const TARGET_BYTES = Math.min(480_000, MEDIA_MAX_BYTES - 20_000)

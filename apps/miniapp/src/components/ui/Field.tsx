@@ -35,7 +35,7 @@ export function Field({ label, htmlFor, hint, error, success, children, classNam
           {success}
         </p>
       ) : hint ? (
-        <p key="hint" className="text-[13px] text-haze">
+        <p key="hint" className="text-[13px] text-mist">
           {hint}
         </p>
       ) : null}

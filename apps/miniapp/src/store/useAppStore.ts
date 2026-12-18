@@ -119,8 +119,6 @@ export interface AppState {
   /** Name and username only; phone and email change through the code flow (api/account.ts) */
   updateProfile: (patch: Partial<Pick<Profile, 'fullName' | 'username'>>) => Promise<void>
   updateContactPrefs: (prefs: ContactPrefs) => Promise<void>
-  /** Retiring: saves the phone from a Telegram contact share */
-  savePhone: (contactProof: string) => Promise<Profile>
   /** Re-reads the profile (after a contact change, a first password, and so on) */
   refreshProfile: () => Promise<Profile>
   /** Puts a profile the API answered with into the store (e.g. api.verifyContactChange) */
@@ -472,12 +470,6 @@ export const useAppStore = create<AppState>()(
       async updateContactPrefs(prefs) {
         const profile = await api.updateContactPrefs(prefs)
         set({ profile })
-      },
-
-      async savePhone(contactProof) {
-        const profile = await api.savePhone(contactProof)
-        set({ profile })
-        return profile
       },
 
       async refreshProfile() {
