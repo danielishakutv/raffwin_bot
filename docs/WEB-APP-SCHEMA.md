@@ -251,7 +251,7 @@ Fakes: `fakeSms()`, `fakeEmail()`, `fakeTelegram()` with `sent`, `last(to?)`,
 | `lib/crypto.ts` | adds `newOneTimeCode()`, `oneTimeCodeHash(challengeId, code)`, `sameHex(a, b)`, `newLinkToken()` |
 | `lib/password-hash.ts` | `hashPlayerPassword`, `verifyPlayerPassword(hash \| null, password)` (hashes a dummy when there is no account, so timing says nothing) |
 | `lib/signed-token.ts` | `signToken(secret, purpose, payload)`, `verifyToken(...)`; `UNSUBSCRIBE_PURPOSE` |
-| `lib/locks.ts` | `LOCK_KEYS`: every advisory lock key, old and new (7273xx, 7274xx) |
+| `lib/locks.ts` | `LOCK_KEYS`: every advisory lock key, old and new (7273xx, 7274xx); `tryLock`, `tryLockOrBusy` (429 when held) and `withTryLock`, and the pool rule: no request waits on a lock whose holder needs another pooled connection, or on one that anyone can reach without signing in (18 Dec 2026) |
 | `lib/logger.ts` | `loggerOptions(config)` with the spec 8.1.16 redact list (cookie, set-cookie, passwords, codes, recovery codes, tokens, secrets, Paystack signature) |
 | `lib/http-error.ts` | `new HttpError(code, message, fields?, { status })` overrides the status (e.g. `NOT_READY` with 502, spec 8.2.6); `statusOf(code)` |
 

@@ -51,7 +51,7 @@ import { readInitDataUser, verifyTelegramData } from '../lib/telegram-auth'
 import { requestMeta } from '../http/middleware'
 import { getZeptoMail } from '../services/integrations'
 import type { Tx } from '../services/ledger'
-import { appendAudit } from './audit'
+import { appendAudit, appendAuditAlone } from './audit'
 import { registerDevice } from './devices'
 import { can, permissionList, roleName, rolePermissions, type Permission } from './permissions'
 import { protectOf } from './totp'
@@ -113,16 +113,15 @@ export async function auditLogin(
   entry: { adminId: string | null; action: string; telegramId: number; details?: Record<string, unknown>; ipHash?: string | null },
 ): Promise<void> {
   try {
-    await ctx.db.transaction((tx) =>
-      appendAudit(tx, {
-        adminId: entry.adminId,
-        action: entry.action,
-        targetType: 'telegram',
-        targetId: String(entry.telegramId),
-        after: entry.details ?? null,
-        ipHash: entry.ipHash ?? null,
-      }),
-    )
+    // Standalone (appendAuditAlone): failed sign-ins need no session, so they must not each hold a connection on the audit lock
+    await appendAuditAlone(ctx.db, {
+      adminId: entry.adminId,
+      action: entry.action,
+      targetType: 'telegram',
+      targetId: String(entry.telegramId),
+      after: entry.details ?? null,
+      ipHash: entry.ipHash ?? null,
+    })
   } catch (error) {
     ctx.log.error({ err: error, entry }, 'could not write admin login to the audit log')
   }
@@ -583,18 +582,16 @@ export function auditEveryRequest(ctx: AppContext): RequestHandler {
     res.on('finish', () => {
       const admin = req.admin?.user
       const route = `${req.method} ${req.baseUrl}${req.route?.path ?? req.path}`
-      void ctx.db
-        .transaction((tx) =>
-          appendAudit(tx, {
-            adminId: admin?.id ?? null,
-            action: 'admin.request',
-            targetType: 'route',
-            targetId: route,
-            after: { status: res.statusCode, params: req.params, queryKeys: Object.keys(req.query) },
-            ipHash: requestMeta(ctx, req).ipHash,
-          }),
-        )
-        .catch((error: unknown) => ctx.log.error({ err: error, route }, 'could not audit admin request'))
+      // Standalone (appendAuditAlone): requests that never signed in are recorded too, and each must not
+      // hold a pooled connection waiting on the audit lock
+      void appendAuditAlone(ctx.db, {
+        adminId: admin?.id ?? null,
+        action: 'admin.request',
+        targetType: 'route',
+        targetId: route,
+        after: { status: res.statusCode, params: req.params, queryKeys: Object.keys(req.query) },
+        ipHash: requestMeta(ctx, req).ipHash,
+      }).catch((error: unknown) => ctx.log.error({ err: error, route }, 'could not audit admin request'))
     })
     next()
   }

@@ -45,6 +45,7 @@ import type { AdminResetInfo } from '@raffwin/shared/admin-types'
 import { resetCheckBody } from '@raffwin/shared/admin-schemas'
 import { adminEmailResetCheckBody, adminResetCompleteBody, adminResetRequestBody, telegramResetCompleteBody } from '@raffwin/shared/admin-web'
 import type { AppContext, RequestMeta } from '../context'
+import { lockNotAvailable } from '../db/client'
 import { adminLoginFlows, adminMasterSecret, adminPasswordResets, adminSessions, adminUsers, securityEvents, type AdminUserRow } from '../db/schema'
 import { newLinkToken, newRefreshToken, sha256Hex } from '../lib/crypto'
 import { HttpError } from '../lib/http-error'
@@ -108,6 +109,24 @@ const EXPIRED = 'This reset link has expired or was already used. Ask for a new 
 
 type Checked = { admin: AdminUserRow; resetId: string; telegramId: number }
 
+const LINK_BUSY = 'This reset link is already being used. Try again in a moment.'
+
+/**
+ * The link's row, locked for this transaction without waiting: 429 when
+ * another request holds it. These routes need no sign-in, and a refusal
+ * records its security event through another pooled connection (ctx.db), so
+ * a queue on one link as long as the pool would stall the holder and every
+ * other request with it (lib/locks.ts).
+ */
+async function lockedLink<T>(q: { for(strength: 'update', config: { noWait: true }): PromiseLike<T> }): Promise<T> {
+  try {
+    return await q.for('update', { noWait: true })
+  } catch (error) {
+    if (lockNotAvailable(error)) throw new HttpError('RATE_LIMITED', LINK_BUSY)
+    throw error
+  }
+}
+
 /** The link and the Telegram account opening it must both be right; anything else is refused the same way. */
 async function checkLink(ctx: AppContext, tx: Tx, req: Request, token: string, initData: string, lock: boolean): Promise<Checked> {
   const meta = requestMeta(ctx, req)
@@ -130,7 +149,7 @@ async function checkLink(ctx: AppContext, tx: Tx, req: Request, token: string, i
   if (!tg) return refuse(verified.ok ? 'initdata_no_user' : `initdata_${verified.reason}`)
 
   const q = tx.select().from(adminPasswordResets).where(eq(adminPasswordResets.tokenHash, sha256Hex(token)))
-  const [reset] = lock ? await q.for('update') : await q
+  const [reset] = lock ? await lockedLink(q) : await q
   if (!reset) return refuse('unknown_link')
   if (reset.usedAt) return refuse('link_used', { resetId: reset.id })
   if (reset.expiresAt.getTime() <= now) return refuse('link_expired', { resetId: reset.id })
@@ -387,7 +406,7 @@ async function checkEmailLink(ctx: AppContext, tx: Tx, meta: RequestMeta, token:
     throw new HttpError('AUTH_INVALID', EMAIL_EXPIRED)
   }
   const q = tx.select().from(adminPasswordResets).where(and(eq(adminPasswordResets.tokenHash, sha256Hex(token)), eq(adminPasswordResets.method, 'email')))
-  const [reset] = lock ? await q.for('update') : await q
+  const [reset] = lock ? await lockedLink(q) : await q
   if (!reset) return refuse('unknown_link')
   if (reset.usedAt) return refuse('link_used', { resetId: reset.id })
   if (reset.expiresAt.getTime() <= now) return refuse('link_expired', { resetId: reset.id })

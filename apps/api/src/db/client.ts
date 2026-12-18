@@ -63,3 +63,13 @@ export function uniqueViolation(error: unknown): string | null {
   if (code !== '23505') return null
   return (e as { constraint?: string }).constraint ?? 'unknown'
 }
+
+/**
+ * Postgres SQLSTATE 55P03: a row lock taken with NOWAIT (or a lock_timeout)
+ * found the row held by another transaction. Used where a waiter must not sit
+ * on a pooled connection (lib/locks.ts, the pool rule).
+ */
+export function lockNotAvailable(error: unknown): boolean {
+  const e = (error as { cause?: unknown })?.cause ?? error
+  return (e as { code?: string })?.code === '55P03'
+}

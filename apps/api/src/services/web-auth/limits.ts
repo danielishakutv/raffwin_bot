@@ -5,7 +5,7 @@
  *
  *   per destination   3 challenges an hour, 8 in 24 hours, under an advisory
  *                     lock on the destination so two requests cannot both
- *                     take the last place
+ *                     take the last place (the second is refused, 429)
  *   per IP hash       setting auth.ip_hourly_cap (default 30) an hour
  *   SMS per day       setting auth.sms_daily_cap for numbers on no account,
  *                     auth.sms_daily_cap_known for numbers on an account
@@ -26,7 +26,7 @@ import type { AppContext } from '../../context'
 import type { Db } from '../../db/client'
 import { authChallenges } from '../../db/schema'
 import { HttpError } from '../../lib/http-error'
-import { LOCK_KEYS } from '../../lib/locks'
+import { LOCK_KEYS, tryLockOrBusy } from '../../lib/locks'
 import { recordSecurityEvent } from '../../lib/security-events'
 import type { RequestMeta } from '../../context'
 import { raiseAdminAlert } from '../admin-alerts'
@@ -55,9 +55,18 @@ function lagosDayLabel(nowMs: number): string {
   return new Date(nowMs + LAGOS_OFFSET).toISOString().slice(0, 10)
 }
 
-/** Queues this transaction behind any other code request for the same destination, until commit */
+/** What a second code request for a destination hears while the first is still being made */
+export const CODE_BUSY = 'Another code for this number or email is still being prepared. Try again in a moment.'
+
+/**
+ * One code request per destination at a time, until commit; a second one
+ * meanwhile is answered 429 at once instead of queueing. These routes need no
+ * sign-in, and a queue would let a flood on one number park every pooled
+ * connection on this lock (lib/locks.ts). The answer is the same whether or
+ * not the destination has an account.
+ */
 export async function lockDestination(tx: Pick<Db, 'execute'>, destination: string): Promise<void> {
-  await tx.execute(sql`select pg_advisory_xact_lock(${LOCK_KEYS.codeDestinationSpace}, hashtext(${`code:${destination}`}))`)
+  await tryLockOrBusy(tx, LOCK_KEYS.codeDestinationSpace, `code:${destination}`, CODE_BUSY)
 }
 
 /** Why a code was refused, and whether the refusal is a day cap that should raise the admin alert */

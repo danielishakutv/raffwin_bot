@@ -2,7 +2,8 @@
  * The sign-in lock (spec 8.1.5). Failures are counted per identifier hash,
  * whether or not an account exists, from security_events rows written in the
  * attempt's own transaction under an advisory lock on that hash (as the admin
- * web sign-in does), so parallel guesses are counted one by one.
+ * web sign-in does), so parallel guesses are counted one by one: a guess made
+ * while another on the same identifier is being checked is refused (429).
  *
  *   5 failures from one IP hash within 15 minutes   that IP hash is locked out of that identifier for 15 minutes
  *   20 failures from anywhere within an hour         the identifier is locked for everyone for 15 minutes
@@ -20,7 +21,7 @@ import type { AppContext, RequestMeta } from '../../context'
 import type { Db } from '../../db/client'
 import { securityEvents, type UserRow } from '../../db/schema'
 import { sha256Hex } from '../../lib/crypto'
-import { LOCK_KEYS } from '../../lib/locks'
+import { LOCK_KEYS, tryLockOrBusy } from '../../lib/locks'
 
 type Writer = Pick<Db, 'insert' | 'select' | 'execute'>
 
@@ -43,9 +44,18 @@ export function accountKeys(user: Pick<UserRow, 'phone' | 'email'>): string[] {
   return [user.phone, user.email].filter((v): v is string => Boolean(v)).map(identifierKey)
 }
 
-/** Queues this transaction behind every other attempt on the same identifier, until commit */
-export async function lockKey(tx: Pick<Db, 'execute'>, key: string): Promise<void> {
-  await tx.execute(sql`select pg_advisory_xact_lock(${LOCK_KEYS.loginSpace}, hashtext(${key}))`)
+/** What a second attempt on an identifier hears while the first is still being checked */
+export const LOGIN_BUSY = 'Another sign-in with these details is still being checked. Try again in a moment.'
+
+/**
+ * One attempt per identifier at a time, until commit; a second one meanwhile
+ * is answered 429 at once (`busy`) instead of queueing. Anyone can send these
+ * requests: a queue would let a flood on one phone number or email park every
+ * pooled connection on this lock while each holder runs argon2 (lib/locks.ts).
+ * The busy answer is the same whether or not the identifier has an account.
+ */
+export async function lockKey(tx: Pick<Db, 'execute'>, key: string, busy = LOGIN_BUSY): Promise<void> {
+  await tryLockOrBusy(tx, LOCK_KEYS.loginSpace, key, busy)
 }
 
 /** When the newest run of `count` failures inside `windowMs` ends its lock (0 when there is none) */

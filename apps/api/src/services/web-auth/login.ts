@@ -6,7 +6,8 @@
  * every path runs exactly one argon2 verify (a dummy hash when there is no
  * password to check). The attempt holds an advisory lock on the identifier
  * hash, so the failure count it reads and the failure it writes cannot
- * interleave with a parallel guess.
+ * interleave with a parallel guess; a parallel attempt is refused with 429
+ * RATE_LIMITED (LOGIN_BUSY) rather than queued.
  */
 import { loginLockedMessage, LOGIN_FAILED_MESSAGE } from '@raffwin/shared'
 import type { LoginBody } from '@raffwin/shared/web-auth'

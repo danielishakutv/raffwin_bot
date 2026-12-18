@@ -39,11 +39,14 @@
  *
  * Each attempt runs in one transaction that first takes advisory locks on the
  * connection and on the username (always in that order), then reads the
- * counts, checks, and records the failure before committing. Concurrent
- * attempts therefore queue, and none is evaluated on counts that miss another.
- * Every write inside goes through that transaction, so a waiting attempt never
- * needs a second pool connection from the one holding the lock: whatever must
- * be read through ctx.db (whether email is set up) is read before it starts.
+ * counts, checks, and records the failure before committing, so none is
+ * evaluated on counts that miss another. The locks are try-locks: an attempt
+ * that finds either one held is answered 429 at once and checks nothing.
+ * Anyone can send these requests, and a queue would let a flood from one
+ * address or on one username park every pooled connection on one lock
+ * (lib/locks.ts). Every write inside goes through that transaction, and
+ * whatever must be read through ctx.db (whether email is set up) is read
+ * before it starts.
  */
 import { randomBytes, randomInt, randomUUID } from 'node:crypto'
 import { and, eq, gt, gte, isNull, like, sql } from 'drizzle-orm'
@@ -58,9 +61,10 @@ import { newTotpSecret, otpauthUri, verifyTotp } from '../lib/admin-crypto'
 import { isProviderError } from '../lib/channels'
 import { hashClientIp, ipv6Prefix64, sameHex, sha256Hex } from '../lib/crypto'
 import { HttpError } from '../lib/http-error'
+import { LOCK_KEYS, tryLockOrBusy } from '../lib/locks'
 import { requestMeta } from '../http/middleware'
 import type { Tx } from '../services/ledger'
-import { appendAudit } from './audit'
+import { appendAudit, appendAuditAlone } from './audit'
 import { registerDevice } from './devices'
 import { adminEmailReady, emailAdmin, hashPassword, openSession, telegramAdmin, verifyPassword, type AdminLogin } from './session'
 import { masterHashOf } from './password-reset'
@@ -78,8 +82,8 @@ export const IP_EVENTS_PER_HOUR = 10
 export const CODES_PER_ADMIN_PER_HOUR = 5
 /** Wrong codes for one admin in the last hour, across challenges, that close browser sign-in for the hour */
 export const WRONG_CODES_PER_ADMIN_PER_HOUR = 10
-/** Namespace of this file's pg_advisory_xact_lock keys (features-admin uses 727201) */
-const WEB_LOCK_SPACE = 727210
+/** Namespace of this file's advisory lock keys (lib/locks.ts) */
+const WEB_LOCK_SPACE = LOCK_KEYS.adminWebLoginSpace
 
 const GENERIC = 'Those details are not right.'
 const LOCKED = 'Too many failed sign-ins for this admin. Wait an hour and try again.'
@@ -87,6 +91,8 @@ const IP_LIMITED = 'Too many sign-in attempts from this connection. Wait an hour
 const CODES_LIMITED = 'Too many sign-in codes were asked for this admin in the last hour. Wait an hour and try again.'
 const CODE_LOCKED = 'Too many wrong codes for this admin. Sign-in is closed for an hour; change your password if this was not you.'
 const CODE_GONE = 'That code has expired or was already used. Sign in again for a new code.'
+const CONNECTION_BUSY = 'Another sign-in from this connection is still being checked. Try again in a moment.'
+const USERNAME_BUSY = 'Another sign-in for this username is still being checked. Try again in a moment.'
 /** Every secret was right but nothing can carry a second step to this admin (spec 8.4.3) */
 const NO_SECOND_STEP = {
   no_key: 'This server cannot store an authenticator yet (ADMIN_DATA_KEY is missing). Ask whoever runs the server to add it.',
@@ -137,13 +143,9 @@ interface WebMeta extends RequestMeta {
   ipKey: string | null
 }
 
-/** Queues this transaction behind any other attempt holding the same name, until commit */
-async function lockName(tx: Tx, name: string): Promise<void> {
-  await tx.execute(sql`select pg_advisory_xact_lock(${WEB_LOCK_SPACE}, hashtext(${name}))`)
-}
-
-const lockConnection = (tx: Tx, meta: WebMeta) => lockName(tx, `admin-web-ip:${meta.ipKey ?? 'none'}`)
-const lockUsername = (tx: Tx, key: string) => lockName(tx, `admin-web-user:${key}`)
+/** Holds the name until commit, or 429 at once when another attempt holds it (never a queue: see the top of this file) */
+const lockConnection = (tx: Tx, meta: WebMeta) => tryLockOrBusy(tx, WEB_LOCK_SPACE, `admin-web-ip:${meta.ipKey ?? 'none'}`, CONNECTION_BUSY)
+const lockUsername = (tx: Tx, key: string) => tryLockOrBusy(tx, WEB_LOCK_SPACE, `admin-web-user:${key}`, USERNAME_BUSY)
 
 /**
  * A security event written in the attempt's own transaction. Unlike
@@ -180,16 +182,15 @@ async function auditWeb(
   entry: { adminId: string | null; action: string; details: Record<string, unknown>; ipHash: string | null },
 ): Promise<void> {
   try {
-    await ctx.db.transaction((tx) =>
-      appendAudit(tx, {
-        adminId: entry.adminId,
-        action: entry.action,
-        targetType: 'admin',
-        targetId: entry.adminId ?? undefined,
-        after: entry.details,
-        ipHash: entry.ipHash,
-      }),
-    )
+    // Standalone, so a burst of failed sign-ins never parks more than one connection on the audit lock
+    await appendAuditAlone(ctx.db, {
+      adminId: entry.adminId,
+      action: entry.action,
+      targetType: 'admin',
+      targetId: entry.adminId ?? undefined,
+      after: entry.details,
+      ipHash: entry.ipHash,
+    })
   } catch (error) {
     ctx.log.error({ err: error, entry }, 'could not write browser admin sign-in to the audit log')
   }
