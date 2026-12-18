@@ -16,6 +16,12 @@
  * Idempotent on the payment reference (purchases_reference_key): the same
  * payment again answers "already credited" with the same figures; the same
  * reference with different figures is refused as a conflict.
+ *
+ * recordPurchase is the one way a purchases row is written: the relay credit
+ * here and the in-app top-up (services/topup/settle.ts, and an admin's
+ * resolve in admin/payments.ts) both go through it, so a purchase always has
+ * exactly one ledger row, one purchases row, the player's notice and the
+ * referrer's.
  */
 import { randomUUID } from 'node:crypto'
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
@@ -33,10 +39,10 @@ import {
 } from '@raffwin/relay'
 import type { AppContext } from '../context'
 import { uniqueViolation } from '../db/client'
-import { adminUsers, purchases, rateQuotes, securityEvents, users, type PurchaseRow } from '../db/schema'
+import { adminUsers, purchases, rateQuotes, securityEvents, users, type PurchaseRow, type UserRow } from '../db/schema'
 import { recordSecurityEvent } from '../lib/security-events'
 import { escapeHtml } from '../lib/html'
-import { post } from './ledger'
+import { post, type Tx } from './ledger'
 import { enqueue, openAppButton } from './notify'
 import { currentQuote } from './rates'
 import { getSetting, salesSettings } from './settings'
@@ -122,6 +128,89 @@ export async function flagPayment(ctx: AppContext, f: FlagRequest): Promise<{ re
   return { recorded: true }
 }
 
+/** One purchase as recordPurchase writes it. The figures are the ones fixed when the price was given, never recomputed here. */
+export interface PurchaseInput {
+  /** The payment reference: unique, so the same payment can never be written twice */
+  reference: string
+  origin: 'sales_site' | 'in_app'
+  /** The sales site's quote id, or the payment_orders id */
+  quoteId: string
+  nairaKobo: number
+  rateId: string
+  nairaPerRaffKobo: number
+  baseRaffs: number
+  bonusRaffs: number
+  /** Paystack's time of payment */
+  paidAt: Date
+}
+
+export interface RecordedPurchase {
+  /** The purchases row id (also the ledger row's referenceId) */
+  id: string
+  ledgerId: string
+  raffs: number
+  /** The player's balance after the credit */
+  balance: number
+}
+
+/**
+ * Credits one purchase inside the caller's transaction: ONE ledger row of
+ * type 'purchase' for base plus bonus (the bonus lives only in
+ * purchases.bonus_raffs), the purchases row, the player's notice and the
+ * referrer's (a purchase pays no commission). The caller has locked `user`
+ * FOR UPDATE and checked the reference is new; a race on the reference still
+ * ends in purchases_reference_key, which rolls the whole transaction back.
+ */
+export async function recordPurchase(ctx: AppContext, tx: Tx, user: UserRow, p: PurchaseInput): Promise<RecordedPurchase> {
+  const id = randomUUID()
+  const raffs = p.baseRaffs + p.bonusRaffs
+  const naira = (p.nairaKobo / 100).toLocaleString('en-NG', { maximumFractionDigits: 2 })
+  const entry = await post(tx, {
+    userId: user.id,
+    type: 'purchase',
+    raffs,
+    note: p.bonusRaffs ? `Bought for ₦${naira} (${p.bonusRaffs} bonus)` : `Bought for ₦${naira}`,
+    referenceType: 'purchase',
+    referenceId: id,
+  })
+  await tx.insert(purchases).values({
+    id,
+    reference: p.reference,
+    source: 'paystack',
+    origin: p.origin,
+    userId: user.id,
+    telegramId: user.telegramId,
+    quoteId: p.quoteId,
+    nairaKobo: p.nairaKobo,
+    rateId: p.rateId,
+    nairaPerRaffKobo: p.nairaPerRaffKobo,
+    baseRaffs: p.baseRaffs,
+    bonusRaffs: p.bonusRaffs,
+    raffs,
+    paidAt: p.paidAt,
+    ledgerId: entry.id,
+  })
+
+  // The player is told on every channel they have; no link anywhere but to their own wallet
+  const button = openAppButton(ctx, 'Open my wallet', 'wallet')
+  const n = (x: number) => x.toLocaleString('en-NG')
+  await enqueue(tx, {
+    userId: user.id,
+    kind: 'purchase',
+    title: `${n(raffs)} Raffs are in your balance`,
+    text: [
+      `<b>${n(raffs)} Raffs are in your balance</b>`,
+      '',
+      `Your payment of ₦${escapeHtml(naira)} went through${p.bonusRaffs ? `, with ${n(p.bonusRaffs)} bonus Raffs` : ''}. Your balance is now ${n(entry.balanceAfter)} Raffs.`,
+    ].join('\n'),
+    buttons: button ? [[button]] : null,
+    link: '/wallet',
+    dedupeKey: `purchase:${id}`,
+  })
+  await tellReferrerTopUp(ctx, tx, user, raffs, `purchase:${id}`)
+  return { id, ledgerId: entry.id, raffs, balance: entry.balanceAfter }
+}
+
 export type CreditOutcome = { ok: true; response: CreditResponse } | { ok: false; refusal: RelayRefusal; message: string }
 
 const refuse = (refusal: RelayRefusal, message: string): CreditOutcome => ({ ok: false, refusal, message })
@@ -180,50 +269,18 @@ export async function creditPurchase(ctx: AppContext, c: CreditRequest): Promise
         return { ok: true as const, response: { status: 'already_credited' as const, creditId: dup.id, raffs: dup.raffs, balance: user.balanceCache } }
       }
 
-      const id = randomUUID()
-      const raffs = c.baseRaffs + c.bonusRaffs
-      const naira = (c.nairaKobo / 100).toLocaleString('en-NG', { maximumFractionDigits: 2 })
-      const entry = await post(tx, {
-        userId: user.id,
-        type: 'purchase',
-        raffs,
-        note: c.bonusRaffs ? `Bought for ₦${naira} (${c.bonusRaffs} bonus)` : `Bought for ₦${naira}`,
-        referenceType: 'purchase',
-        referenceId: id,
-      })
-      await tx.insert(purchases).values({
-        id,
+      const done = await recordPurchase(ctx, tx, user, {
         reference: c.reference,
-        source: c.source,
-        userId: user.id,
-        telegramId: c.telegramId,
+        origin: 'sales_site',
         quoteId: c.quoteId,
         nairaKobo: c.nairaKobo,
         rateId: c.rateId,
         nairaPerRaffKobo: c.nairaPerRaffKobo,
         baseRaffs: c.baseRaffs,
         bonusRaffs: c.bonusRaffs,
-        raffs,
         paidAt: new Date(c.paidAt),
-        ledgerId: entry.id,
       })
-
-      // The bot tells the player. No link anywhere but to their own wallet in the Mini App.
-      const button = openAppButton(ctx, 'Open my wallet', 'wallet')
-      const n = (x: number) => x.toLocaleString('en-NG')
-      await enqueue(tx, {
-        userId: user.id,
-        kind: 'purchase',
-        text: [
-          `<b>${n(raffs)} Raffs are in your balance</b>`,
-          '',
-          `Your payment of ₦${escapeHtml(naira)} went through${c.bonusRaffs ? `, with ${n(c.bonusRaffs)} bonus Raffs` : ''}. Your balance is now ${n(entry.balanceAfter)} Raffs.`,
-        ].join('\n'),
-        buttons: button ? [[button]] : null,
-        dedupeKey: `purchase:${id}`,
-      })
-      await tellReferrerTopUp(ctx, tx, user, raffs, `purchase:${id}`)
-      return { ok: true as const, response: { status: 'credited' as const, creditId: id, raffs, balance: entry.balanceAfter } }
+      return { ok: true as const, response: { status: 'credited' as const, creditId: done.id, raffs: done.raffs, balance: done.balance } }
     })
   } catch (error) {
     // Two deliveries of one payment for different players at the same instant: the unique reference stops the second
