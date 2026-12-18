@@ -32,3 +32,6 @@ npm-debug.log*
 
 # vercel
 .vercel
+
+# TypeScript incremental build state
+*.tsbuildinfo
