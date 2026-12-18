@@ -78,11 +78,11 @@ describe('PUT /v1/kyc', () => {
     expect(res.body.delivery).toEqual({ state: 'Lagos', city: 'Yaba', motorPark: 'Yaba Bus Stop Park' })
   })
 
-  it('needs a phone share the first time', async () => {
+  it('needs a verified phone on the account first (PHONE_REQUIRED opens the add-phone flow, spec 8.1.14)', async () => {
     const m = await member(http)
     const res = await m.put('/v1/kyc', kyc(m, { contactProof: undefined }))
     expect(res.status).toBe(422)
-    expect(res.body.error.code).toBe('PHONE_NOT_VERIFIED')
+    expect(res.body.error).toMatchObject({ code: 'PHONE_REQUIRED', message: 'Add and verify your phone number first.' })
   })
 
   it('refuses a forged or stale share, and somebody else\'s', async () => {

@@ -1,11 +1,23 @@
 /**
- * Mini App authentication (docs/ARCHITECTURE.md section 5).
+ * Player sessions (docs/ARCHITECTURE.md section 5, spec 1.2, 1.5 and 8.1).
  *
- * initData -> verified -> user found or created by telegram_id -> a session
- * with a 30-day rotating refresh token and a 15-minute access token.
+ * A session is a 15-minute access token plus a 30-day rotating refresh token
+ * (only its sha256 is stored). Web sign-in lives in services/web-auth/; this
+ * file holds the session itself and the Telegram path:
+ *
+ *   loginWithInitData   initData -> verified -> the account by telegram_id.
+ *                       TELEGRAM_LOGIN decides what it may do (spec 1.5, 8.1.12):
+ *                         legacy (default)  only accounts that exist and have
+ *                                           no password yet; creates nothing
+ *                         full              the old behaviour: the first open
+ *                                           creates the account (tests)
+ *                         off               refused
+ *   refreshSession      rotation with the lost-response and 30-second grace
+ *                       rules of spec 8.1.3
+ *   logout             ends a session's family
  */
 import { and, eq, isNull, sql } from 'drizzle-orm'
-import { parseStartParam, USERNAME_RE } from '@raffwin/shared'
+import { AUTH_MESSAGES, parseStartParam, USERNAME_RE } from '@raffwin/shared'
 import type { AppContext, RequestMeta } from '../context'
 import { uniqueViolation } from '../db/client'
 import { initDataUses, referralHints, sessions, users, type UserRow } from '../db/schema'
@@ -17,6 +29,7 @@ import { noteUse } from './analytics'
 import { activityFields } from './engagement'
 import { tellReferrerJoined } from './referral-notices'
 import { giveDefaultTags } from './tags'
+import { deviceLabel } from './web-auth/device'
 
 export interface SessionTokens {
   accessToken: string
@@ -25,9 +38,28 @@ export interface SessionTokens {
   refreshTokenExpiresAt: number
 }
 
-const REOPEN = 'Close Raffle Win and open it again from the bot.'
+const REOPEN = 'Sign in again.'
+const SUSPENDED = 'This account is suspended. Contact Raffle Win support for help.'
 
-export async function loginWithInitData(ctx: AppContext, initData: string, meta: RequestMeta): Promise<SessionTokens> {
+/** POST /v1/auth/telegram: a session, and whether the account still has to choose a password */
+export interface TelegramLogin {
+  tokens: SessionTokens
+  needsPassword: boolean
+}
+
+export async function loginWithInitData(ctx: AppContext, initData: string, meta: RequestMeta): Promise<TelegramLogin> {
+  const mode = ctx.config.TELEGRAM_LOGIN
+  if (mode === 'off') {
+    await recordSecurityEvent(ctx.db, ctx.log, {
+      severity: 'low',
+      category: 'auth',
+      kind: 'telegram_login_off',
+      ipHash: meta.ipHash,
+      route: meta.route,
+      requestId: meta.requestId,
+    })
+    throw new HttpError('AUTH_INVALID', AUTH_MESSAGES.telegramHasPassword)
+  }
   const now = ctx.now()
   const verified = verifyTelegramData(initData, ctx.config.BOT_TOKEN, {
     maxAgeSeconds: ctx.config.INITDATA_MAX_AGE_SECONDS,
@@ -65,7 +97,25 @@ export async function loginWithInitData(ctx: AppContext, initData: string, meta:
 
   const start = parseStartParam(verified.fields.get('start_param'))
   // When they were last here, before this open moves it (analytics: a new visit or the same one)
-  const [before] = await ctx.db.select({ lastSeenAt: users.lastSeenAt }).from(users).where(eq(users.telegramId, tgUser.id))
+  const [before] = await ctx.db
+    .select({ lastSeenAt: users.lastSeenAt, passwordHash: users.passwordHash })
+    .from(users)
+    .where(eq(users.telegramId, tgUser.id))
+  if (mode === 'legacy') {
+    // Only the people who joined on Telegram and have not set a password yet (spec 1.5, 8.1.12)
+    const refusal = !before ? 'telegram_unknown_user' : before.passwordHash !== null ? 'telegram_has_password' : null
+    if (refusal) {
+      await recordSecurityEvent(ctx.db, ctx.log, {
+        severity: 'low',
+        category: 'auth',
+        kind: refusal,
+        ipHash: meta.ipHash,
+        route: meta.route,
+        requestId: meta.requestId,
+      })
+      throw new HttpError('AUTH_INVALID', refusal === 'telegram_unknown_user' ? AUTH_MESSAGES.telegramUnknown : AUTH_MESSAGES.telegramHasPassword)
+    }
+  }
   const user = await upsertTelegramUser(ctx, tgUser, start?.kind === 'referral' ? start.code : null, meta)
 
   if (user.status !== 'active') {
@@ -80,11 +130,12 @@ export async function loginWithInitData(ctx: AppContext, initData: string, meta:
       details: { status: user.status },
       actionTaken: 'blocked',
     })
-    throw new HttpError('ACCOUNT_SUSPENDED', 'This account is suspended. Send /paysupport to the bot for help.')
+    throw new HttpError('ACCOUNT_SUSPENDED', SUSPENDED)
   }
 
   await noteUse(ctx, user.id, before?.lastSeenAt ?? null)
-  return createSession(ctx, user.id, crypto.randomUUID(), meta)
+  const tokens = await createSession(ctx, user.id, crypto.randomUUID(), meta)
+  return { tokens, needsPassword: user.passwordHash === null }
 }
 
 /**
@@ -125,7 +176,7 @@ function usernameFromTelegram(tg: InitDataUser): string | null {
   return USERNAME_RE.test(u) ? u : null
 }
 
-function generatedUsername(): string {
+export function generatedUsername(): string {
   return `player_${newReferralCode().toLowerCase().slice(0, 6)}`
 }
 
@@ -242,7 +293,7 @@ async function referralHint(ctx: AppContext, telegramId: number): Promise<string
 }
 
 /** A referral code counts only if it belongs to an active account; otherwise it is recorded and ignored. */
-async function referrerFor(ctx: AppContext, code: string, meta: RequestMeta): Promise<string | null> {
+export async function referrerFor(ctx: AppContext, code: string, meta: RequestMeta): Promise<string | null> {
   const [referrer] = await ctx.db
     .select({ id: users.id, status: users.status })
     .from(users)
@@ -273,7 +324,9 @@ export async function createSession(ctx: AppContext, userId: string, familyId: s
       refreshTokenHash: sha256Hex(refreshToken),
       ipHash: meta.ipHash,
       userAgent: meta.userAgent?.slice(0, 400) ?? null,
+      deviceLabel: deviceLabel(meta.userAgent),
       expiresAt: new Date(refreshTokenExpiresAt),
+      createdAt: new Date(now),
     })
     .returning({ id: sessions.id })
   if (!session) throw new Error('session insert returned no row')
@@ -281,48 +334,112 @@ export async function createSession(ctx: AppContext, userId: string, familyId: s
   return { accessToken: access.token, accessTokenExpiresAt: access.expiresAt, refreshToken, refreshTokenExpiresAt }
 }
 
+/** What a refresh answers: a new access token, and a new refresh token for the cookie unless this was the grace case */
+export interface RefreshResult {
+  accessToken: string
+  accessTokenExpiresAt: number
+  /** Null in the 30-second grace: the cookie the browser holds is already the newest one */
+  refresh: { token: string; expiresAt: number } | null
+}
+
+/** Rotated less than this long ago, a token presented again is a second tab, not a thief (spec 1.2) */
+export const ROTATION_GRACE_MS = 30_000
+/** How far down a chain of rotations the grace looks for the live session */
+const MAX_CHAIN = 10
+
+type SessionRow = typeof sessions.$inferSelect
+type Tx = Parameters<Parameters<AppContext['db']['transaction']>[0]>[0]
+
+async function insertRotated(ctx: AppContext, tx: Tx, from: SessionRow, meta: RequestMeta) {
+  const next = newRefreshToken()
+  const now = ctx.now()
+  const nextExpiresAt = now + ctx.config.REFRESH_TOKEN_TTL_DAYS * 86_400_000
+  const [created] = await tx
+    .insert(sessions)
+    .values({
+      userId: from.userId,
+      familyId: from.familyId,
+      refreshTokenHash: sha256Hex(next),
+      ipHash: meta.ipHash,
+      userAgent: meta.userAgent?.slice(0, 400) ?? null,
+      deviceLabel: deviceLabel(meta.userAgent) ?? from.deviceLabel,
+      expiresAt: new Date(nextExpiresAt),
+      createdAt: new Date(now),
+    })
+    .returning({ id: sessions.id })
+  if (!created) throw new Error('session insert returned no row')
+  return { sessionId: created.id, refreshToken: next, refreshTokenExpiresAt: nextExpiresAt }
+}
+
+/** The live end of a chain of rotations starting at `id`, or null when the chain ends in a revoked or expired session */
+async function liveHead(ctx: AppContext, tx: Tx, id: string): Promise<SessionRow | null> {
+  let current = id
+  for (let i = 0; i < MAX_CHAIN; i += 1) {
+    const [row] = await tx.select().from(sessions).where(eq(sessions.id, current))
+    if (!row) return null
+    if (!row.replacedBySessionId) return row.revokedAt === null && row.expiresAt.getTime() > ctx.now() ? row : null
+    current = row.replacedBySessionId
+  }
+  return null
+}
+
 /**
- * Exchanges a refresh token for a new pair. The presented token is retired;
- * presenting a retired token again means a copy exists, so every session in
- * its family is revoked (the legitimate holder signs in again with initData).
+ * Exchanges the refresh token from the cookie for a new access token (spec 8.1.3):
+ *
+ *   live token              rotated: a new session in the same family, new cookie
+ *   rotated, successor
+ *   never used              the answer was lost on the way: the unused successor is
+ *                           revoked and the token rotated again (new cookie)
+ *   rotated under 30 s ago,
+ *   successor used          another tab refreshed first: an access token for the
+ *                           live session, no cookie
+ *   rotated longer ago      a copy of the token exists: the whole family is revoked
+ *                           (refresh_reused)
  */
-export async function refreshSession(ctx: AppContext, refreshToken: string, meta: RequestMeta): Promise<SessionTokens> {
+export async function refreshSession(ctx: AppContext, refreshToken: string, meta: RequestMeta): Promise<RefreshResult> {
   const hash = sha256Hex(refreshToken)
   const outcome = await ctx.db.transaction(async (tx) => {
     const [session] = await tx.select().from(sessions).where(eq(sessions.refreshTokenHash, hash)).for('update')
     if (!session) return { kind: 'unknown' as const }
+    const nowMs = ctx.now()
+
     if (session.replacedBySessionId) {
+      const [successor] = await tx.select().from(sessions).where(eq(sessions.id, session.replacedBySessionId)).for('update')
+      const [owner] = await tx.select({ status: users.status }).from(users).where(eq(users.id, session.userId))
+      if (successor && successor.revokedAt === null && successor.lastUsedAt === null && successor.expiresAt.getTime() > nowMs && session.expiresAt.getTime() > nowMs) {
+        if (!owner || owner.status !== 'active') return { kind: 'suspended' as const, session }
+        // Lost response: the client never got the successor's tokens
+        await tx.update(sessions).set({ revokedAt: new Date(nowMs), revokedReason: 'lost_response' }).where(eq(sessions.id, successor.id))
+        const rotated = await insertRotated(ctx, tx, session, meta)
+        await tx.update(sessions).set({ replacedBySessionId: rotated.sessionId }).where(eq(sessions.id, session.id))
+        return { kind: 'rotated' as const, userId: session.userId, ...rotated }
+      }
+      const rotatedAt = session.revokedAt?.getTime() ?? 0
+      if (nowMs - rotatedAt < ROTATION_GRACE_MS) {
+        const head = await liveHead(ctx, tx, session.replacedBySessionId)
+        if (head) {
+          if (!owner || owner.status !== 'active') return { kind: 'suspended' as const, session }
+          return { kind: 'grace' as const, userId: head.userId, sessionId: head.id }
+        }
+      }
       await tx
         .update(sessions)
-        .set({ revokedAt: sql`now()`, revokedReason: 'reuse_detected' })
+        .set({ revokedAt: new Date(nowMs), revokedReason: 'reuse_detected' })
         .where(and(eq(sessions.familyId, session.familyId), isNull(sessions.revokedAt)))
       return { kind: 'reused' as const, session }
     }
     if (session.revokedAt) return { kind: 'revoked' as const, session }
-    if (session.expiresAt.getTime() <= ctx.now()) return { kind: 'expired' as const, session }
+    if (session.expiresAt.getTime() <= nowMs) return { kind: 'expired' as const, session }
 
     const [user] = await tx.select({ status: users.status }).from(users).where(eq(users.id, session.userId))
     if (!user || user.status !== 'active') return { kind: 'suspended' as const, session }
 
-    const next = newRefreshToken()
-    const nextExpiresAt = ctx.now() + ctx.config.REFRESH_TOKEN_TTL_DAYS * 86_400_000
-    const [created] = await tx
-      .insert(sessions)
-      .values({
-        userId: session.userId,
-        familyId: session.familyId,
-        refreshTokenHash: sha256Hex(next),
-        ipHash: meta.ipHash,
-        userAgent: meta.userAgent?.slice(0, 400) ?? null,
-        expiresAt: new Date(nextExpiresAt),
-      })
-      .returning({ id: sessions.id })
-    if (!created) throw new Error('session insert returned no row')
+    const rotated = await insertRotated(ctx, tx, session, meta)
     await tx
       .update(sessions)
-      .set({ replacedBySessionId: created.id, revokedAt: sql`now()`, revokedReason: 'rotated', lastUsedAt: sql`now()` })
+      .set({ replacedBySessionId: rotated.sessionId, revokedAt: new Date(nowMs), revokedReason: 'rotated', lastUsedAt: new Date(nowMs) })
       .where(eq(sessions.id, session.id))
-    return { kind: 'rotated' as const, userId: session.userId, sessionId: created.id, refreshToken: next, refreshTokenExpiresAt: nextExpiresAt }
+    return { kind: 'rotated' as const, userId: session.userId, ...rotated }
   })
 
   if (outcome.kind === 'rotated') {
@@ -330,9 +447,12 @@ export async function refreshSession(ctx: AppContext, refreshToken: string, meta
     return {
       accessToken: access.token,
       accessTokenExpiresAt: access.expiresAt,
-      refreshToken: outcome.refreshToken,
-      refreshTokenExpiresAt: outcome.refreshTokenExpiresAt,
+      refresh: { token: outcome.refreshToken, expiresAt: outcome.refreshTokenExpiresAt },
     }
+  }
+  if (outcome.kind === 'grace') {
+    const access = await ctx.tokens.issue({ userId: outcome.userId, sessionId: outcome.sessionId }, ctx.now())
+    return { accessToken: access.token, accessTokenExpiresAt: access.expiresAt, refresh: null }
   }
 
   const userId = 'session' in outcome && outcome.session ? outcome.session.userId : null
@@ -348,9 +468,7 @@ export async function refreshSession(ctx: AppContext, refreshToken: string, meta
     actionTaken: outcome.kind === 'reused' ? 'blocked' : 'none',
   })
   if (outcome.kind === 'expired') throw new HttpError('AUTH_EXPIRED', `Your sign-in has expired. ${REOPEN}`)
-  if (outcome.kind === 'suspended') {
-    throw new HttpError('ACCOUNT_SUSPENDED', 'This account is suspended. Send /paysupport to the bot for help.')
-  }
+  if (outcome.kind === 'suspended') throw new HttpError('ACCOUNT_SUSPENDED', SUSPENDED)
   throw new HttpError('AUTH_INVALID', `Your sign-in is no longer valid. ${REOPEN}`)
 }
 
@@ -358,8 +476,19 @@ export async function refreshSession(ctx: AppContext, refreshToken: string, meta
 export async function logout(ctx: AppContext, sessionId: string): Promise<void> {
   const [session] = await ctx.db.select({ familyId: sessions.familyId }).from(sessions).where(eq(sessions.id, sessionId))
   if (!session) return
+  await revokeFamily(ctx, session.familyId, 'logout')
+}
+
+/** Ends the family of the session holding this refresh token (the cookie sent with a logout) */
+export async function logoutByRefreshToken(ctx: AppContext, refreshToken: string): Promise<void> {
+  const [session] = await ctx.db.select({ familyId: sessions.familyId }).from(sessions).where(eq(sessions.refreshTokenHash, sha256Hex(refreshToken)))
+  if (!session) return
+  await revokeFamily(ctx, session.familyId, 'logout')
+}
+
+async function revokeFamily(ctx: AppContext, familyId: string, reason: string): Promise<void> {
   await ctx.db
     .update(sessions)
-    .set({ revokedAt: sql`now()`, revokedReason: 'logout' })
-    .where(and(eq(sessions.familyId, session.familyId), isNull(sessions.revokedAt)))
+    .set({ revokedAt: new Date(ctx.now()), revokedReason: reason })
+    .where(and(eq(sessions.familyId, familyId), isNull(sessions.revokedAt)))
 }

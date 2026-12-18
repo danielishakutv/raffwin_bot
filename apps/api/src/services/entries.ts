@@ -1,7 +1,7 @@
 /**
  * Entering a raffle (docs/ARCHITECTURE.md section 8). One transaction:
  *
- *   0. (before it) the player has a phone, when require_phone_for_entry is on
+ *   0. (before it) the player has a verified phone, when require_phone_for_entry is on
  *   1. lock the raffle row          (serialises ticket numbers for this raffle)
  *   2. lock the player and referrer (in id order, so two transactions can never
  *                                    wait on each other's user rows)
@@ -13,13 +13,14 @@
  * locks both, so the lock order is global and deadlock-free.
  */
 import { and, asc, eq, gte, inArray, sql } from 'drizzle-orm'
-import { audienceOf, canEnter, ineligibleText, unmetRules, unmetText, referralEarning, sellOutDelayMinutes, type Entry, type Raffle, type Transaction } from '@raffwin/shared'
+import { AUTH_MESSAGES, audienceOf, canEnter, ineligibleText, unmetRules, unmetText, referralEarning, sellOutDelayMinutes, type Entry, type Raffle, type Transaction } from '@raffwin/shared'
 import type { EnterRaffleBody } from '@raffwin/shared/schemas'
 import type { AppContext } from '../context'
 import { uniqueViolation } from '../db/client'
 import { entries, ledger, raffles, referralEarnings, users, type UserRow } from '../db/schema'
 import { HttpError } from '../lib/http-error'
 import { isFeatureOn } from './features'
+import { phoneRequirementMet } from './phone'
 import { post, toTransaction, type Tx } from './ledger'
 import { getForPlayer, toEntry } from './raffles'
 import { getSetting } from './settings'
@@ -45,9 +46,9 @@ export async function enterRaffle(ctx: AppContext, player: UserRow, body: EnterR
   const replay = await findByKey(ctx, player.id, body.idempotencyKey)
   if (replay) return replay
 
-  // Winners must be reachable: with the switch on, no phone means no entry (nothing has moved yet)
-  if (!player.phone && (await isFeatureOn(ctx.db, 'require_phone_for_entry', player.id))) {
-    throw new HttpError('PHONE_REQUIRED', 'Share your phone number first, so we can reach you if you win.')
+  // Winners must be reachable: with the switch on, no verified phone means no entry (nothing has moved yet; spec 8.1.14)
+  if (!(await phoneRequirementMet(ctx, player)) && (await isFeatureOn(ctx.db, 'require_phone_for_entry', player.id))) {
+    throw new HttpError('PHONE_REQUIRED', AUTH_MESSAGES.phoneRequired)
   }
 
   const now = ctx.now()
