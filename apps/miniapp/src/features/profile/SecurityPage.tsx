@@ -86,16 +86,18 @@ function ContactRow({ icon, label, value, verified, empty, onEdit }: { icon: Rea
     <div className="flex items-center gap-3 py-3">
       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/8 text-mist">{icon}</span>
       <div className="min-w-0 flex-1">
-        <p className="text-[13px] font-semibold text-mist">{label}</p>
+        {/* The badge sits by the label, so the value has the whole line: at phone width a truncated
+            value hid the very phone number or email the player signs in with */}
+        <p className="flex items-center gap-1.5 text-[13px] font-semibold text-mist">
+          {label}
+          {value && verified && (
+            <span className="inline-flex shrink-0 items-center gap-0.5 text-[12px] font-bold text-mint">
+              <BadgeCheck size={15} aria-hidden /> Verified
+            </span>
+          )}
+        </p>
         {value ? (
-          <p className="flex min-w-0 items-center gap-1.5">
-            <span className="nums truncate text-[15px] font-bold">{value}</span>
-            {verified && (
-              <span className="inline-flex shrink-0 items-center gap-0.5 text-[12px] font-bold text-mint">
-                <BadgeCheck size={15} aria-hidden /> Verified
-              </span>
-            )}
-          </p>
+          <p className="nums text-[15px] font-bold [overflow-wrap:anywhere]">{value}</p>
         ) : (
           <p className="text-[13px] text-haze">{empty}</p>
         )}
