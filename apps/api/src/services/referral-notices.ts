@@ -32,15 +32,16 @@ interface Player {
   tgFirstName: string | null
 }
 
-/** The referrer, if the bot may message them and the switch is on for them */
-async function reachableReferrer(db: Db, referrerId: string): Promise<{ id: string; telegramId: number } | null> {
-  const [r] = await db
-    .select({ id: users.id, telegramId: users.telegramId, status: users.status, botBlockedAt: users.botBlockedAt })
-    .from(users)
-    .where(eq(users.id, referrerId))
-  if (!r || r.status !== 'active' || r.botBlockedAt || r.telegramId === null) return null
+/**
+ * The referrer, if active and the switch is on for them. Which channels reach
+ * them (the inbox always, the bot while unclaimed, email or SMS by the kind
+ * settings) is enqueue's decision (spec 3.3).
+ */
+async function reachableReferrer(db: Db, referrerId: string): Promise<{ id: string } | null> {
+  const [r] = await db.select({ id: users.id, status: users.status }).from(users).where(eq(users.id, referrerId))
+  if (!r || r.status !== 'active') return null
   if (!(await isFeatureOn(db, 'referral_alerts', r.id))) return null
-  return { id: r.id, telegramId: r.telegramId }
+  return { id: r.id }
 }
 
 /** "@ada joined with your link": once per referred player */

@@ -127,7 +127,7 @@ describe('the draw at the deadline', () => {
     const [board] = await db.select().from(broadcasts).where(and(eq(broadcasts.kind, 'raffle_drawn'), eq(broadcasts.refId, raffle.id)))
     expect(board).toMatchObject({ title: 'Winners: Tecno Spark 20', audience: { type: 'all' }, openButton: true })
     expect(board?.text).toContain(`1st: ${names.get(ownerOf(tickets[0]!))} (ticket ${tickets[0]}) wins Tecno Spark 20`)
-    const mine = await db.select().from(notifications).where(and(eq(notifications.kind, 'raffle_won'), sql`${notifications.dedupeKey} like ${`won:${raffle.id}:%`}`))
+    const mine = await db.select().from(notifications).where(and(eq(notifications.kind, 'raffle_won'), eq(notifications.channel, 'telegram'), sql`${notifications.dedupeKey} like ${`won:${raffle.id}:%`}`))
     expect(mine).toHaveLength(3)
     expect(mine.find((n) => n.dedupeKey === `won:${raffle.id}:1`)?.text).toMatch(/^<b>You won!<\/b> Tecno Spark 20 .*motor park/s)
 

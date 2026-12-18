@@ -84,8 +84,12 @@ function fakeBot() {
   return { calls, send, state }
 }
 
+/** This file is about the Telegram outbox: the inbox copy enqueue also writes (spec 3.3) is left out */
 async function rowsFor(userIds: string[]) {
-  return db.select().from(notifications).where(inArray(notifications.userId, userIds))
+  return db
+    .select()
+    .from(notifications)
+    .where(and(inArray(notifications.userId, userIds), eq(notifications.channel, 'telegram')))
 }
 
 async function rowById(id: string) {
@@ -103,7 +107,7 @@ async function queue(user: TelegramPlayer, kind: (typeof notifications.$inferIns
   const [row] = await db
     .select({ id: notifications.id })
     .from(notifications)
-    .where(and(eq(notifications.userId, user.id), eq(notifications.dedupeKey, dedupeKey)))
+    .where(and(eq(notifications.userId, user.id), eq(notifications.dedupeKey, dedupeKey), eq(notifications.channel, 'telegram')))
   return row!.id
 }
 
@@ -254,7 +258,8 @@ describe('enqueue', () => {
 
 describe('fanOutOnce', () => {
   async function cast(audience: StoredAudience, kind: (typeof broadcasts.$inferInsert)['kind'] = 'announcement') {
-    return createBroadcast(db, { kind, title: 'Notice', text: 'Hello <all>', openButton: true, audience })
+    // Telegram only: these tests are about the bot's outbox (the other channels are in messaging.test.ts)
+    return createBroadcast(db, { kind, title: 'Notice', text: 'Hello <all>', openButton: true, audience, channels: ['telegram'] })
   }
   async function broadcastRow(id: string) {
     const [row] = await db.select().from(broadcasts).where(eq(broadcasts.id, id))
@@ -264,7 +269,16 @@ describe('fanOutOnce', () => {
     const rows = await db
       .select({ userId: notifications.userId })
       .from(notifications)
-      .where(and(eq(notifications.broadcastId, broadcastId), inArray(notifications.userId, mine.map((u) => u.id))))
+      .where(
+        and(
+          eq(notifications.broadcastId, broadcastId),
+          eq(notifications.channel, 'telegram'),
+          inArray(
+            notifications.userId,
+            mine.map((u) => u.id),
+          ),
+        ),
+      )
     const ids = new Set(rows.map((r) => r.userId))
     return mine.filter((u) => ids.has(u.id))
   }
@@ -599,10 +613,17 @@ describe('sendPendingOnce', () => {
       const [u] = await db.select({ botBlockedAt: users.botBlockedAt }).from(users).where(eq(users.id, user.id))
       expect(u?.botBlockedAt).not.toBeNull()
     }
-    // The next message to a blocked player is skipped without calling Telegram
-    const later = await queue(a)
+    // The next message to a blocked player gets no Telegram row at all (only the inbox copy), so Telegram is not called
+    const dedupeKey = `t:${randomBytes(6).toString('hex')}`
+    expect(await enqueue(db, { userId: a.id, kind: 'announcement', text: 'later', dedupeKey })).toBe('queued')
+    expect((await rowsFor([a.id])).filter((r) => r.dedupeKey === dedupeKey)).toEqual([])
+    // A row queued before the block is skipped without calling Telegram
+    const [early] = await db
+      .insert(notifications)
+      .values({ userId: a.id, telegramId: a.telegramId, kind: 'announcement', text: 'queued before the block' })
+      .returning({ id: notifications.id })
     expect(await send()).toMatchObject({ skipped: 1 })
-    expect(await rowById(later)).toMatchObject({ status: 'skipped', error: 'blocked' })
+    expect(await rowById(early!.id)).toMatchObject({ status: 'skipped', error: 'blocked' })
     expect(bot.calls).toHaveLength(2)
   })
 

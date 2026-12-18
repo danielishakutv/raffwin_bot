@@ -23,13 +23,14 @@ const app = testApp()
 const { http, db, ctx, clock } = app
 
 describe('enqueue(db, { userId, ... })', () => {
-  it('writes one Telegram row, taking the Telegram id from the player row', async () => {
+  it('writes one Telegram row, taking the Telegram id from the player row (and the inbox copy, spec 3.3)', async () => {
     const m = await member(http)
     const key = `seam:${randomUUID()}`
     const notBefore = new Date(Date.now() + 3_600_000)
     expect(await enqueue(db, { userId: m.userId, kind: 'system', text: '<b>hi</b>', title: 'Hi', link: '/wallet', dedupeKey: key, notBefore })).toBe('queued')
-    const rows = await db.select().from(notifications).where(and(eq(notifications.userId, m.userId), eq(notifications.dedupeKey, key)))
-    expect(rows).toHaveLength(1)
+    const all = await db.select().from(notifications).where(and(eq(notifications.userId, m.userId), eq(notifications.dedupeKey, key)))
+    expect(all.map((r) => r.channel).sort()).toEqual(['inapp', 'telegram'])
+    const rows = all.filter((r) => r.channel === 'telegram')
     expect(rows[0]).toMatchObject({ channel: 'telegram', telegramId: m.telegramId, kind: 'system', text: '<b>hi</b>', title: 'Hi', link: '/wallet', status: 'pending', buttons: null })
     expect(rows[0]?.notBefore.toISOString()).toBe(notBefore.toISOString())
     expect(await enqueue(db, { userId: m.userId, kind: 'system', text: 'again', dedupeKey: key })).toBe('duplicate')
@@ -40,15 +41,18 @@ describe('enqueue(db, { userId, ... })', () => {
     const before = Date.now() - 5_000
     const buttons = [[{ text: 'Open', webApp: 'https://app.example/#/wallet' }]]
     expect(await enqueue(db, { userId: m.userId, kind: 'credit', text: 'x', buttons })).toBe('queued')
-    const [row] = await db.select().from(notifications).where(and(eq(notifications.userId, m.userId), eq(notifications.kind, 'credit')))
+    const [row] = await db.select().from(notifications).where(and(eq(notifications.userId, m.userId), eq(notifications.kind, 'credit'), eq(notifications.channel, 'telegram')))
     expect(row?.buttons).toEqual(buttons)
     expect(row?.notBefore.getTime()).toBeGreaterThan(before)
   })
 
-  it('writes nothing for a player without a Telegram id, or no player at all', async () => {
+  it('writes no Telegram row for a player without a Telegram id, and nothing for no player at all', async () => {
     const w = await webMember(app)
-    expect(await enqueue(db, { userId: w.userId, kind: 'credit', text: 'x', dedupeKey: 'k' })).toBe('unreachable')
-    expect(await db.select().from(notifications).where(eq(notifications.userId, w.userId))).toHaveLength(0)
+    // A web account is reached in its inbox (and by text or email where the kind takes them), never by the bot
+    expect(await enqueue(db, { userId: w.userId, kind: 'credit', text: 'x', dedupeKey: 'k' })).toBe('queued')
+    const rows = await db.select().from(notifications).where(eq(notifications.userId, w.userId))
+    expect(rows.map((r) => r.channel)).toContain('inapp')
+    expect(rows.map((r) => r.channel)).not.toContain('telegram')
     expect(await enqueue(db, { userId: randomUUID(), kind: 'credit', text: 'x' })).toBe('unreachable')
   })
 
@@ -138,7 +142,9 @@ describe('admin router files', () => {
 
   it('the empty package routers answer like paths that do not exist', async () => {
     const a = await signedInAdmin('super_admin')
-    for (const path of ['/admin/v1/roles', '/admin/v1/books/accounts', '/admin/v1/payments', '/admin/v1/integrations']) {
+    // /admin/v1/integrations is filled in by the messaging package (A2)
+    expect((await http.get('/admin/v1/integrations').set('authorization', `Bearer ${a.token}`)).status).toBe(200)
+    for (const path of ['/admin/v1/roles', '/admin/v1/books/accounts', '/admin/v1/payments']) {
       const res = await http.get(path).set('authorization', `Bearer ${a.token}`)
       expect(res.status, path).toBe(404)
       expect(res.body.error.code).toBe('NOT_FOUND')
@@ -157,8 +163,10 @@ describe('player router files', () => {
 
   it('the empty package routers answer like paths that do not exist', async () => {
     const w = await webMember(app)
-    // /v1/account and /v1/public are filled in by the player auth package
-    for (const path of ['/v1/inbox', '/v1/topup/options']) {
+    // /v1/account and /v1/public are filled in by the player auth package (A1),
+    // /v1/inbox by the messaging package (A2)
+    expect((await w.get('/v1/inbox')).status).toBe(200)
+    for (const path of ['/v1/topup/options']) {
       expect((await w.get(path)).status, path).toBe(404)
     }
     const hook = await http.post('/paystack/webhook').set('content-type', 'application/json').send('{"event":"charge.success"}')
@@ -220,11 +228,15 @@ describe('requireAuth marks the session used (spec 8.1.3)', () => {
 })
 
 describe('worker hook loops', () => {
-  it('each has its own lock key, none shared with the older loops, and does nothing yet', async () => {
+  it('each has its own lock key, none shared with the older loops; the outbound one reports its counts', async () => {
     expect(HOOK_LOOPS.map((h) => h.name)).toEqual(['outbound', 'reconcile'])
     expect(HOOK_LOOPS.map((h) => h.lockKey)).toEqual([LOCK_KEYS.outboundSender, LOCK_KEYS.paymentReconcile])
     const old: number[] = [LOCK_KEYS.outboxSender, LOCK_KEYS.scheduler, LOCK_KEYS.draws]
     expect(HOOK_LOOPS.some((h) => old.includes(h.lockKey))).toBe(false)
-    for (const hook of HOOK_LOOPS) expect(await hook.tick(ctx)).toEqual({})
+    const [outbound, reconcile] = HOOK_LOOPS
+    const counts = await outbound!.tick(ctx)
+    for (const value of Object.values(counts)) expect(typeof value).toBe('number')
+    expect(counts).toHaveProperty('sent')
+    expect(await reconcile!.tick(ctx)).toEqual({})
   })
 })

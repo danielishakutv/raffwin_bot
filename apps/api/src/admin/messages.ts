@@ -7,7 +7,9 @@
  */
 import { randomUUID } from 'node:crypto'
 import { and, desc, eq, gte, inArray, isNotNull, ne, or, sql } from 'drizzle-orm'
+import { normalizeEmail, normalizeNigerianPhone } from '@raffwin/shared'
 import type { BroadcastBody, EngagementBody } from '@raffwin/shared/admin-schemas'
+import { CHANNEL_LABELS, CLAIM_LINK_PLACEHOLDER, smsInfo, type BroadcastChannel, type BroadcastPreview } from '@raffwin/shared/messaging'
 import type { AdminBroadcast, AdminEngagement, AdminNotification } from '@raffwin/shared/admin-types'
 import type { Page } from '@raffwin/shared'
 import type { AppContext } from '../context'
@@ -23,10 +25,14 @@ import {
   type RaffleRow,
   type UserRow,
 } from '../db/schema'
+import { escapeHtml } from '../lib/html'
 import { HttpError } from '../lib/http-error'
 import { REMINDER_TEXTS } from '../services/engagement-messages'
 import type { Tx } from '../services/ledger'
-import { broadcastText, createBroadcast, enqueue, openAppButton, type StoredAudience } from '../services/notify'
+import { getTermii, getZeptoMail } from '../services/integrations'
+import { sendDirect } from '../services/messaging/outbound'
+import { renderEmail, renderSms } from '../services/messaging/render'
+import { broadcastTelegramText, broadcastText, countRecipients, createBroadcast, openAppButton, type StoredAudience } from '../services/notify'
 import { getAllSettings, putSetting } from '../services/settings'
 import { appendAudit } from './audit'
 
@@ -35,33 +41,56 @@ type BroadcastKind = BroadcastRow['kind']
 
 /* Players by handle ---------------------------------------------------------- */
 
-/** "@Ada_Obi" -> "ada_obi"; Telegram ids stay digits */
+/** "@Ada_Obi" -> "ada_obi"; Telegram ids stay digits; emails lower-case */
 export function normaliseHandle(handle: string): string {
   return handle.trim().replace(/^@/, '').toLowerCase()
 }
 
 const TELEGRAM_ID = /^[0-9]{5,15}$/
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+/** What kind of handle an admin typed: a player id, a phone, an email, a Telegram id or a username */
+function handleKind(h: string): { kind: 'id' | 'phone' | 'email' | 'telegram' | 'name'; value: string } {
+  if (UUID.test(h)) return { kind: 'id', value: h }
+  if (h.includes('@')) return { kind: 'email', value: h }
+  // A phone: +234... or a leading 0 (spec 8.4.6); a bare string of digits is a Telegram id as before
+  if (/^\+?234\d{10}$/.test(h) || /^0[789][01]\d{8}$/.test(h)) {
+    const phone = normalizeNigerianPhone(h)
+    if (phone) return { kind: 'phone', value: phone }
+  }
+  if (TELEGRAM_ID.test(h)) return { kind: 'telegram', value: h }
+  return { kind: 'name', value: h }
+}
 
 /**
- * Resolves what an admin typed (Raffle Win username, Telegram username, with
- * or without @, or a Telegram id) to players. Raffle Win usernames win over
- * Telegram usernames; a Telegram username two accounts share (one of them
- * stale) resolves to nobody rather than to a guess.
+ * Resolves what an admin typed (player id, Raffle Win username, phone with
+ * +234 or a leading 0, email, Telegram username with or without @, or a
+ * Telegram id) to players. Raffle Win usernames win over Telegram usernames;
+ * a Telegram username two accounts share (one of them stale) resolves to
+ * nobody rather than to a guess.
  */
 export async function resolvePlayers(
   db: Reader,
   handles: string[],
 ): Promise<{ found: Map<string, UserRow>; missing: string[] }> {
   const wanted = [...new Set(handles.map(normaliseHandle).filter(Boolean))]
-  const ids = wanted.filter((h) => TELEGRAM_ID.test(h)).map(Number)
-  const names = wanted.filter((h) => !TELEGRAM_ID.test(h))
+  const kinds = wanted.map((h) => ({ h, ...handleKind(h) }))
+  const of = (k: string) => kinds.filter((x) => x.kind === k).map((x) => x.value)
+  const ids = of('id')
+  const phones = of('phone')
+  const emails = of('email')
+  const tgIds = of('telegram').map(Number)
+  const names = of('name')
   const rows = wanted.length
     ? await db
         .select()
         .from(users)
         .where(
           or(
-            ids.length ? inArray(users.telegramId, ids) : undefined,
+            ids.length ? inArray(users.id, ids) : undefined,
+            phones.length ? inArray(users.phone, phones) : undefined,
+            emails.length ? inArray(sql`lower(${users.email})`, emails) : undefined,
+            tgIds.length ? inArray(users.telegramId, tgIds) : undefined,
             names.length ? inArray(users.username, names) : undefined,
             names.length ? inArray(sql`lower(${users.tgUsername})`, names) : undefined,
           ),
@@ -69,16 +98,22 @@ export async function resolvePlayers(
     : []
   const found = new Map<string, UserRow>()
   const missing: string[] = []
-  for (const h of wanted) {
-    const match = TELEGRAM_ID.test(h)
-      ? rows.find((u) => u.telegramId === Number(h))
-      : (rows.find((u) => u.username === h) ??
+  for (const k of kinds) {
+    let match: UserRow | undefined
+    if (k.kind === 'id') match = rows.find((u) => u.id === k.value)
+    else if (k.kind === 'phone') match = rows.find((u) => u.phone === k.value)
+    else if (k.kind === 'email') match = rows.find((u) => u.email?.toLowerCase() === k.value)
+    else if (k.kind === 'telegram') match = rows.find((u) => u.telegramId === Number(k.value))
+    else {
+      match =
+        rows.find((u) => u.username === k.value) ??
         (() => {
-          const byTg = rows.filter((u) => u.tgUsername?.toLowerCase() === h)
+          const byTg = rows.filter((u) => u.tgUsername?.toLowerCase() === k.value)
           return byTg.length === 1 ? byTg[0] : undefined
-        })())
-    if (match) found.set(h, match)
-    else missing.push(h)
+        })()
+    }
+    if (match) found.set(k.h, match)
+    else missing.push(k.h)
   }
   return { found, missing }
 }
@@ -102,9 +137,11 @@ export function toAdminNotification(n: NotificationRow, username: string | null)
   }
 }
 
-function audienceLabel(b: Pick<BroadcastRow, 'audience' | 'refType' | 'kind'>): string {
+const TEST_LABEL = 'Test: only to you'
+
+export function audienceLabel(b: Pick<BroadcastRow, 'audience' | 'refType' | 'kind'>): string {
   const a = b.audience as StoredAudience
-  if (b.refType === 'test') return 'Test: your own Telegram'
+  if (b.refType === 'test') return TEST_LABEL
   switch (a.type) {
     case 'all':
       return b.kind === 'raffle_new' ? 'Everyone with new raffle alerts on' : 'Everyone'
@@ -126,11 +163,15 @@ function audienceLabel(b: Pick<BroadcastRow, 'audience' | 'refType' | 'kind'>): 
   }
 }
 
+type ChannelCounts = { total: number; sent: number; failed: number; skipped: number; pending: number }
+
 async function toAdminBroadcasts(ctx: AppContext, rows: { b: BroadcastRow; createdBy: string | null }[]): Promise<AdminBroadcast[]> {
   if (rows.length === 0) return []
   const counts = await ctx.db
     .select({
       id: notifications.broadcastId,
+      channel: notifications.channel,
+      total: sql<number>`count(*)::int`,
       sent: sql<number>`count(*) filter (where ${notifications.status} = 'sent')::int`,
       failed: sql<number>`count(*) filter (where ${notifications.status} = 'failed')::int`,
       // Not attempted: stopped by an admin, blocked the bot, suspended. Not a failure.
@@ -139,8 +180,15 @@ async function toAdminBroadcasts(ctx: AppContext, rows: { b: BroadcastRow; creat
     })
     .from(notifications)
     .where(inArray(notifications.broadcastId, rows.map((r) => r.b.id)))
-    .groupBy(notifications.broadcastId)
-  const byId = new Map(counts.map((c) => [c.id, c]))
+    .groupBy(notifications.broadcastId, notifications.channel)
+  const byId = new Map<string, { all: ChannelCounts; byChannel: NonNullable<AdminBroadcast['byChannel']> }>()
+  for (const c of counts) {
+    if (!c.id) continue
+    const entry = byId.get(c.id) ?? { all: { total: 0, sent: 0, failed: 0, skipped: 0, pending: 0 }, byChannel: {} }
+    entry.byChannel[c.channel] = { total: c.total, sent: c.sent, failed: c.failed, skipped: c.skipped, pending: c.pending }
+    for (const k of ['total', 'sent', 'failed', 'skipped', 'pending'] as const) entry.all[k] += c[k]
+    byId.set(c.id, entry)
+  }
   return rows.map(({ b, createdBy }) => {
     const c = byId.get(b.id)
     return {
@@ -156,10 +204,11 @@ async function toAdminBroadcasts(ctx: AppContext, rows: { b: BroadcastRow; creat
       audienceLabel: audienceLabel(b),
       status: b.status,
       total: b.total,
-      sent: c?.sent ?? 0,
-      failed: c?.failed ?? 0,
-      skipped: c?.skipped ?? 0,
-      pending: c?.pending ?? 0,
+      sent: c?.all.sent ?? 0,
+      failed: c?.all.failed ?? 0,
+      skipped: c?.all.skipped ?? 0,
+      pending: c?.all.pending ?? 0,
+      byChannel: c?.byChannel ?? {},
       createdBy,
       createdAt: b.createdAt.toISOString(),
       finishedAt: b.finishedAt?.toISOString() ?? null,
@@ -186,27 +235,41 @@ export async function getBroadcast(ctx: AppContext, id: string): Promise<AdminBr
 
 /* Sending --------------------------------------------------------------------- */
 
-/**
- * A notice or announcement from an admin. test = only to the admin's own
- * Telegram: queued to their player account when they have one (so it shows in
- * history like any broadcast), otherwise sent at once by the bot.
- */
-export async function createAdminBroadcast(ctx: AppContext, admin: AdminUserRow, body: BroadcastBody): Promise<AdminBroadcast> {
-  if (body.test) return sendTest(ctx, admin, body)
+/** The audience as stored: named players resolved to ids (every handle must match, or nothing is sent) */
+async function storedAudience(ctx: AppContext, body: BroadcastBody): Promise<StoredAudience> {
+  if (body.audience.type !== 'users') return body.audience
+  const { found, missing } = await resolvePlayers(ctx.db, body.audience.users)
+  if (missing.length) {
+    const list = missing.map((h) => (TELEGRAM_ID.test(h) || h.includes('@') || UUID.test(h) ? h : `@${h}`)).join(', ')
+    throw new HttpError('INVALID_INPUT', `No Raffle Win player found for: ${list}. Check the spelling, or use their phone, email or player id.`, {
+      'audience.users': `Not found: ${list}`,
+    })
+  }
+  return { type: 'users', userIds: [...new Set([...found.values()].map((u) => u.id))] }
+}
 
-  let audience: StoredAudience
-  if (body.audience.type === 'users') {
-    const { found, missing } = await resolvePlayers(ctx.db, body.audience.users)
-    if (missing.length) {
-      const list = missing.map((h) => (TELEGRAM_ID.test(h) ? h : `@${h}`)).join(', ')
-      throw new HttpError('INVALID_INPUT', `No Raffle Win player found for: ${list}. Check the spelling, or use their Telegram id.`, {
-        'audience.users': `Not found: ${list}`,
+/** The refusals the body schema cannot see (spec 3.5, 8.3.1) */
+function checkBroadcast(body: BroadcastBody): void {
+  if (body.claimLink) {
+    if (!(body.channels.length === 1 && body.channels[0] === 'telegram')) {
+      throw new HttpError('INVALID_INPUT', 'Account links can only go by Telegram, on its own.', { claimLink: 'Telegram only' })
+    }
+    if (body.audience.type !== 'telegram_unclaimed') {
+      throw new HttpError('INVALID_INPUT', 'Account links go only to Telegram players without a password yet. Choose that audience.', {
+        claimLink: 'Needs the audience "Telegram players without a password yet"',
       })
     }
-    audience = { type: 'users', userIds: [...new Set([...found.values()].map((u) => u.id))] }
-  } else {
-    audience = body.audience
   }
+}
+
+/**
+ * A notice or announcement from an admin, on exactly the channels ticked
+ * (spec 3.5, 8.3.3). test = only to the admin (sendTest).
+ */
+export async function createAdminBroadcast(ctx: AppContext, admin: AdminUserRow, body: BroadcastBody): Promise<AdminBroadcast> {
+  checkBroadcast(body)
+  if (body.test) return sendTest(ctx, admin, body)
+  const audience = await storedAudience(ctx, body)
 
   const id = await ctx.db.transaction(async (tx) => {
     const b = await createBroadcast(tx, {
@@ -216,86 +279,206 @@ export async function createAdminBroadcast(ctx: AppContext, admin: AdminUserRow,
       openButton: body.openButton,
       audience,
       adminId: admin.id,
+      channels: [...body.channels],
+      smsText: body.channels.includes('sms') ? (body.smsText ?? null) : null,
+      emailSubject: body.channels.includes('email') ? (body.emailSubject ?? null) : null,
+      claimLink: body.claimLink,
     })
     await appendAudit(tx, {
       adminId: admin.id,
       action: 'broadcast.create',
       targetType: 'broadcast',
       targetId: b.id,
-      after: { title: body.title, text: body.text, openButton: body.openButton, audience: audienceLabel(b), userIds: audience.type === 'users' ? audience.userIds : undefined },
+      // The placeholder, never a link: links are minted only as each message goes out
+      after: {
+        title: body.title,
+        text: body.text,
+        openButton: body.openButton,
+        audience: audienceLabel(b),
+        userIds: audience.type === 'users' ? audience.userIds : undefined,
+        channels: body.channels,
+        smsText: b.smsText,
+        emailSubject: b.emailSubject,
+        claimLink: body.claimLink,
+      },
     })
     return b.id
   })
   return getBroadcast(ctx, id)
 }
 
-async function sendTest(ctx: AppContext, admin: AdminUserRow, body: BroadcastBody): Promise<AdminBroadcast> {
-  const chatId = admin.telegramId
-  if (chatId === null) throw new HttpError('INVALID_INPUT', 'Your admin account has no Telegram account bound yet.')
-  const [player] = await ctx.db.select().from(users).where(eq(users.telegramId, chatId))
-  const button = body.openButton ? openAppButton(ctx) : null
+/* Preview (spec 3.5) ------------------------------------------------------------------ */
 
-  if (!player) {
-    // No player account to queue it to: the bot sends it now, and nothing is stored but the audit row
-    const send = ctx.sendTelegram
-    if (!send) throw new HttpError('NOT_READY', 'This server cannot message Telegram right now, so the test was not sent.')
-    try {
-      await send(chatId, broadcastText(body), { html: true, buttons: button ? [[button]] : undefined })
-    } catch (error) {
-      ctx.log.error({ err: error, adminId: admin.id }, 'test broadcast: the bot could not message the admin')
-      throw new HttpError('SERVER_ERROR', 'The bot could not message your Telegram account. Open the bot, press Start, then try again.')
+/** The SMS each recipient would get: the admin's text plus the app link when the button is on */
+function smsPreviewText(ctx: AppContext, body: BroadcastBody): string {
+  const button = body.openButton ? openAppButton(ctx) : null
+  return renderSms({ html: escapeHtml(body.smsText ?? ''), buttons: button ? [[button]] : null }, { appUrl: ctx.config.PUBLIC_APP_URL }).text
+}
+
+/**
+ * POST /admin/v1/broadcasts/preview: how many players each ticked channel
+ * reaches now, the SMS pages and units, and what deserves a second look.
+ */
+export async function previewBroadcast(ctx: AppContext, body: BroadcastBody): Promise<BroadcastPreview> {
+  checkBroadcast(body)
+  const audience = await storedAudience(ctx, body)
+  const counted = await countRecipients(ctx, { audience, kind: 'announcement', refType: null, refId: null, channels: [...body.channels] })
+  const recipients: BroadcastPreview['recipients'] = { inapp: 0, telegram: 0, sms: 0, email: 0 }
+  for (const c of body.channels) recipients[c] = counted[c]
+
+  const warnings: string[] = []
+  let sms = { pages: 0, units: 0 }
+  if (body.channels.includes('sms')) {
+    const text = smsPreviewText(ctx, body)
+    const info = smsInfo(text)
+    sms = { pages: info.pages, units: info.pages * recipients.sms }
+    if (!(await getTermii(ctx))) warnings.push('SMS is not set up (Settings > Integrations > Termii), so no text message would be sent.')
+    if (recipients.sms > 0) {
+      warnings.push(
+        `This sends ${recipients.sms.toLocaleString('en-NG')} text message${recipients.sms === 1 ? '' : 's'} of ${info.pages} page${info.pages === 1 ? '' : 's'}: ${sms.units.toLocaleString('en-NG')} unit${sms.units === 1 ? '' : 's'} in all, each paid for.`,
+      )
     }
-    await ctx.db.transaction((tx) =>
-      appendAudit(tx, { adminId: admin.id, action: 'broadcast.test', targetType: 'admin', targetId: admin.id, after: { title: body.title, direct: true } }),
+    if (info.nonGsm) warnings.push(`The character "${info.nonGsm}" makes every page of the text hold 70 characters instead of 160. Replace it to pay for fewer pages.`)
+  }
+  if (body.channels.includes('email') && !(await getZeptoMail(ctx))) {
+    warnings.push('Email is not set up (Settings > Integrations > ZeptoMail), so no email would be sent.')
+  }
+  if (body.channels.includes('telegram') && !ctx.config.BOT_TOKEN) {
+    warnings.push('This server has no Telegram bot, so nothing would go by Telegram.')
+  }
+  if (body.claimLink && !ctx.config.PUBLIC_APP_URL) {
+    warnings.push('This server has no public address (PUBLIC_APP_URL), so account links cannot be made and those messages would be skipped.')
+  }
+  for (const c of body.channels) {
+    if (recipients[c] === 0) warnings.push(`Nobody in this audience can be reached by ${CHANNEL_LABELS[c]}.`)
+  }
+  return { recipients, sms, warnings }
+}
+
+/* Test send ---------------------------------------------------------------------------- */
+
+/** Where the admin's own test goes on each channel; null = nowhere to send it */
+async function testDestinations(ctx: AppContext, admin: AdminUserRow, body: BroadcastBody) {
+  const phone = body.testPhone ? normalizeNigerianPhone(body.testPhone) : admin.phone
+  if (body.testPhone && !phone) throw new HttpError('INVALID_INPUT', 'That is not a Nigerian mobile number.', { testPhone: 'Not a Nigerian mobile number' })
+  const email = body.testEmail ? normalizeEmail(body.testEmail) : admin.email
+  if (body.testEmail && !email) throw new HttpError('INVALID_INPUT', 'That email does not look right.', { testEmail: 'Check the address' })
+  // The admin's own player account, for the inbox: bound by Telegram, or the same verified email
+  const [player] = await ctx.db
+    .select({ id: users.id })
+    .from(users)
+    .where(
+      or(
+        admin.telegramId !== null ? eq(users.telegramId, admin.telegramId) : undefined,
+        admin.email ? eq(sql`lower(${users.email})`, admin.email.toLowerCase()) : undefined,
+      ),
     )
-    const now = new Date(ctx.now()).toISOString()
-    return {
-      id: randomUUID(),
-      kind: 'announcement',
-      title: body.title,
-      text: body.text,
-      openButton: body.openButton,
-      channels: ['telegram'],
-      smsText: null,
-      emailSubject: null,
-      claimLink: false,
-      audienceLabel: 'Test: your own Telegram',
-      status: 'done',
-      total: 1,
-      sent: 1,
-      failed: 0,
-      skipped: 0,
-      pending: 0,
-      createdBy: admin.name,
-      createdAt: now,
-      finishedAt: now,
+    .limit(1)
+  return { phone, email, telegramId: admin.telegramId, playerId: admin.telegramId !== null || admin.email ? (player?.id ?? null) : null }
+}
+
+/**
+ * A test goes only to the admin, at once, on each ticked channel: the inbox
+ * of their own player account, their Telegram, their phone or testPhone,
+ * their email or testEmail. Sent directly (recorded in outbound_messages), so
+ * the answer already says what happened. An account link is never minted for
+ * a test: the message shows where it would go.
+ */
+async function sendTest(ctx: AppContext, admin: AdminUserRow, body: BroadcastBody): Promise<AdminBroadcast> {
+  const to = await testDestinations(ctx, admin, body)
+  const button = body.openButton ? openAppButton(ctx) : null
+  const buttons = button ? [[button]] : null
+  const html = broadcastTelegramText({ title: body.title, text: body.text, claimLink: body.claimLink }).split(CLAIM_LINK_PLACEHOLDER).join('(each person gets their own account link here)')
+  const byChannel: NonNullable<AdminBroadcast['byChannel']> = {}
+  const outcome: Record<string, string> = {}
+  const tally = (channel: BroadcastChannel, result: 'sent' | 'failed' | 'skipped', note: string) => {
+    byChannel[channel] = { total: 1, sent: result === 'sent' ? 1 : 0, failed: result === 'failed' ? 1 : 0, skipped: result === 'skipped' ? 1 : 0, pending: 0 }
+    outcome[channel] = note
+  }
+  const common = { purpose: 'test' as const, adminId: admin.id, refType: 'broadcast_test', toName: admin.name }
+
+  for (const channel of body.channels) {
+    if (channel === 'inapp') {
+      if (!to.playerId) {
+        tally(channel, 'skipped', 'You have no player account to show it in.')
+        continue
+      }
+      await ctx.db.insert(notifications).values({
+        userId: to.playerId,
+        channel: 'inapp',
+        kind: 'announcement',
+        title: body.title.trim() || null,
+        text: broadcastText(body),
+        buttons,
+        status: 'sent',
+        sentAt: new Date(ctx.now()),
+        dedupeKey: `test:${randomUUID()}`,
+      })
+      tally(channel, 'sent', 'In your inbox.')
+    } else if (channel === 'telegram') {
+      if (to.telegramId === null) {
+        tally(channel, 'skipped', 'Your admin account has no Telegram account bound.')
+        continue
+      }
+      const send = ctx.channels.telegram
+      if (!send) {
+        tally(channel, 'skipped', 'This server has no Telegram bot.')
+        continue
+      }
+      try {
+        await send(to.telegramId, html, { html: true, buttons: buttons ?? undefined })
+        tally(channel, 'sent', 'Sent to your Telegram.')
+      } catch (error) {
+        ctx.log.warn({ err: error, adminId: admin.id }, 'test broadcast: the bot could not message the admin')
+        tally(channel, 'failed', 'The bot could not message your Telegram account. Open the bot, press Start, then try again.')
+      }
+    } else if (channel === 'sms') {
+      if (!to.phone) {
+        tally(channel, 'skipped', 'No phone to send it to: add one to your admin account or type one in.')
+        continue
+      }
+      const r = await sendDirect(ctx, { ...common, channel: 'sms', destination: to.phone, body: smsPreviewText(ctx, body) })
+      tally(channel, r.ok ? 'sent' : 'failed', r.ok ? 'Text message sent.' : r.error.message)
+    } else {
+      if (!to.email) {
+        tally(channel, 'skipped', 'No email to send it to: add one to your admin account or type one in.')
+        continue
+      }
+      const mail = renderEmail({ html: broadcastText(body), buttons, subject: body.emailSubject ?? body.title }, { appUrl: ctx.config.PUBLIC_APP_URL })
+      const r = await sendDirect(ctx, { ...common, channel: 'email', destination: to.email, subject: mail.subject, body: mail.text, email: mail })
+      tally(channel, r.ok ? 'sent' : 'failed', r.ok ? 'Email sent.' : r.error.message)
     }
   }
-
-  const id = await ctx.db.transaction(async (tx) => {
-    const b = await createBroadcast(tx, {
-      kind: 'announcement',
-      title: body.title,
-      text: body.text,
-      openButton: body.openButton,
-      audience: { type: 'users', userIds: [player.id] },
-      refType: 'test',
-      adminId: admin.id,
-    })
-    // Queued straight away (no waiting for the scheduler's fan-out): the sender picks it up within seconds
-    await enqueue(tx, {
-      userId: player.id,
-      kind: 'announcement',
-      text: broadcastText(b),
-      buttons: button ? [[button]] : null,
-      broadcastId: b.id,
-      dedupeKey: `b:${b.id}`,
-    })
-    await tx.update(broadcasts).set({ status: 'sending', total: 1, cursorUserId: player.id }).where(eq(broadcasts.id, b.id))
-    await appendAudit(tx, { adminId: admin.id, action: 'broadcast.test', targetType: 'broadcast', targetId: b.id, after: { title: body.title } })
-    return b.id
-  })
-  return getBroadcast(ctx, id)
+  if (Object.values(byChannel).every((c) => c.skipped === 1)) {
+    throw new HttpError('INVALID_INPUT', `The test could not go anywhere. ${Object.values(outcome).join(' ')}`)
+  }
+  await ctx.db.transaction((tx) =>
+    appendAudit(tx, { adminId: admin.id, action: 'broadcast.test', targetType: 'admin', targetId: admin.id, after: { title: body.title, channels: body.channels, outcome } }),
+  )
+  const now = new Date(ctx.now()).toISOString()
+  const sum = (k: keyof ChannelCounts) => Object.values(byChannel).reduce((n, c) => n + c[k], 0)
+  return {
+    id: randomUUID(),
+    kind: 'announcement',
+    title: body.title,
+    text: body.text,
+    openButton: body.openButton,
+    channels: [...body.channels],
+    smsText: body.smsText ?? null,
+    emailSubject: body.emailSubject ?? null,
+    claimLink: body.claimLink,
+    audienceLabel: `${TEST_LABEL}. ${Object.values(outcome).join(' ')}`,
+    status: 'done',
+    total: sum('total'),
+    sent: sum('sent'),
+    failed: sum('failed'),
+    skipped: sum('skipped'),
+    pending: 0,
+    byChannel,
+    createdBy: admin.name,
+    createdAt: now,
+    finishedAt: now,
+  }
 }
 
 /** Stops a broadcast: no more players are queued, and messages not yet sent are skipped ('cancelled'). */
@@ -450,7 +633,7 @@ export const NOTIFICATION_STATUSES = ['pending', 'sending', 'sent', 'failed', 's
 
 export async function listNotifications(
   ctx: AppContext,
-  q: { cursor?: string; limit: number; kind?: NotificationRow['kind']; status?: NotificationRow['status']; userId?: string },
+  q: { cursor?: string; limit: number; kind?: NotificationRow['kind']; status?: NotificationRow['status']; userId?: string; channel?: NotificationRow['channel'] },
 ): Promise<Page<AdminNotification>> {
   // Cursor "<iso ms>|<id>", newest first; created_at has microseconds, so compare at milliseconds with the id as tie-break
   const [iso, id] = (q.cursor ?? '').split('|')
@@ -469,6 +652,7 @@ export async function listNotifications(
         q.kind ? eq(notifications.kind, q.kind) : undefined,
         q.status ? eq(notifications.status, q.status) : undefined,
         q.userId ? eq(notifications.userId, q.userId) : undefined,
+        q.channel ? eq(notifications.channel, q.channel) : undefined,
       ),
     )
     .orderBy(desc(at), desc(notifications.id))

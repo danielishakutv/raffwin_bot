@@ -616,7 +616,7 @@ describe('broadcasts and the outbox', () => {
     expect(rows.find((n) => n.userId === refuses.userId)?.status).toBe('failed')
   })
 
-  it('a test goes to the admin only: queued to their player account, or sent directly without one', async () => {
+  it('a test goes to the admin only, sent at once on each ticked channel, with no broadcast row (spec 3.5)', async () => {
     const boss = await session('super_admin')
     const bot = fakeBot()
     const direct = await post(boss, '/admin/v1/broadcasts', { text: 'How does this look?', audience: { type: 'all' }, test: true })
@@ -624,14 +624,17 @@ describe('broadcasts and the outbox', () => {
     expect(direct.body).toMatchObject({ status: 'done', total: 1, sent: 1 })
     expect(bot.calls).toEqual([expect.objectContaining({ chatId: boss.telegramId, text: 'How does this look?' })])
 
-    // The same admin opens the app as a player: tests now go through the outbox like everything else
+    // The same admin opens the app as a player: the inbox copy lands in their own inbox, Telegram is sent directly again
     await http.post('/v1/auth/telegram').send({ initData: initData({ id: boss.telegramId }) })
-    const queued = await post(boss, '/admin/v1/broadcasts', { title: 'Hi', text: 'How does this look?', audience: { type: 'all' }, test: true })
-    expect(queued.body).toMatchObject({ status: 'sending', total: 1, pending: 1, audienceLabel: 'Test: your own Telegram' })
-    await sendPendingOnce(ctx, { max: 100, gapMs: 0 })
+    const both = await post(boss, '/admin/v1/broadcasts', { title: 'Hi', text: 'How does this look?', audience: { type: 'all' }, channels: ['inapp', 'telegram'], test: true })
+    expect(both.status, JSON.stringify(both.body)).toBe(201)
+    expect(both.body).toMatchObject({ status: 'done', total: 2, sent: 2, pending: 0, audienceLabel: expect.stringMatching(/^Test: only to you\./) })
     expect(bot.calls.filter((c) => c.chatId === boss.telegramId)).toHaveLength(2)
-    const [row] = await db.select().from(broadcasts).where(eq(broadcasts.id, queued.body.id))
-    expect(row?.refType).toBe('test')
+    // Nothing for the sender loop or the broadcast list
+    expect(await db.select().from(broadcasts).where(eq(broadcasts.id, both.body.id))).toEqual([])
+    const [me] = await db.select({ id: users.id }).from(users).where(eq(users.telegramId, boss.telegramId))
+    const inbox = await db.select().from(notifications).where(and(eq(notifications.userId, me!.id), eq(notifications.channel, 'inapp')))
+    expect(inbox.map((n) => [n.title, n.status])).toEqual([['Hi', 'sent']])
   })
 
   it('only a super admin sends; every role reads', async () => {
@@ -719,7 +722,7 @@ describe('raffle alerts', () => {
     const queued = await db
       .select({ userId: notifications.userId })
       .from(notifications)
-      .where(and(eq(notifications.kind, 'raffle_new'), inArray(notifications.userId, [keen.userId, quiet.userId]), sql`${notifications.broadcastId} in (select id from broadcasts where ref_id = ${raffle.id})`))
+      .where(and(eq(notifications.kind, 'raffle_new'), eq(notifications.channel, 'telegram'), inArray(notifications.userId, [keen.userId, quiet.userId]), sql`${notifications.broadcastId} in (select id from broadcasts where ref_id = ${raffle.id})`))
     expect(queued.map((q) => q.userId)).toEqual([keen.userId])
   })
 

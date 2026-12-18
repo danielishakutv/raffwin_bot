@@ -50,7 +50,7 @@ async function admin(role: 'super_admin' | 'finance') {
   return { id: a!.id, post: (path: string, body: object = {}) => http.post(`/admin/v1${path}`).set(headers).send(body) }
 }
 
-const alertsFor = (userId: string) => db.select().from(notifications).where(and(eq(notifications.userId, userId), eq(notifications.kind, 'referral')))
+const alertsFor = (userId: string) => db.select().from(notifications).where(and(eq(notifications.userId, userId), eq(notifications.channel, 'telegram'), eq(notifications.kind, 'referral')))
 
 describe('referral alerts', () => {
   it('the referrer hears when someone joins with their link, once, with what they can earn', async () => {

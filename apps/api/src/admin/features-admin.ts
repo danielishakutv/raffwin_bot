@@ -155,8 +155,8 @@ export async function addOverride(ctx: AppContext, adminId: string, key: Feature
   const row = await ctx.db.transaction(async (tx) => {
     const o = await setOverride(tx, key, player.id, body.enabled, body.note, adminId)
     let notified: EnqueueResult | null = null
-    // Only a player with a Telegram account can be told by the bot
-    if (body.notify && body.enabled && player.telegramId !== null) {
+    // Told on every channel that reaches them (the inbox at least); notified says whether anything was queued
+    if (body.notify && body.enabled) {
       const button = openAppButton(ctx)
       notified = await enqueue(tx, {
         userId: player.id,

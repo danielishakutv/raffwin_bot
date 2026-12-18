@@ -32,7 +32,7 @@ async function signIn(role: AdminRole) {
   return { authorization: `Bearer ${res.body.token as string}` }
 }
 
-const creditsFor = (userId: string) => db.select().from(notifications).where(and(eq(notifications.userId, userId), eq(notifications.kind, 'credit')))
+const creditsFor = (userId: string) => db.select().from(notifications).where(and(eq(notifications.userId, userId), eq(notifications.channel, 'telegram'), eq(notifications.kind, 'credit')))
 
 describe('a credit from an admin', () => {
   it('a super admin credit lands at once and the bot tells the player; a debit says nothing', async () => {
