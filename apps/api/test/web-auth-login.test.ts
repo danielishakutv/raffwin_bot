@@ -7,6 +7,7 @@ import { and, eq, gte } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
 import { LOGIN_FAILED_MESSAGE, loginLockedMessage } from '@raffwin/shared'
 import { securityEvents, users } from '../src/db/schema'
+import { LOGIN_BUSY } from '../src/services/web-auth/login-lock'
 import { webMember } from './fixtures'
 import { nigerianPhone } from './helpers'
 import { codeSentTo, enableCodeProviders, legacyAccount, newPassword, refreshCookieOf, uniqueEmail, webAuthApp } from './web-auth-helpers'
@@ -117,11 +118,15 @@ describe('the sign-in lock (spec 8.1.5)', () => {
   it('counts parallel guesses one by one', async () => {
     const m = await webMember(app)
     const a = ip()
-    const guesses = await Promise.all(Array.from({ length: 8 }, (_, i) => login(m.phone!, `parallel-${i}-guess`, a)))
-    expect(guesses.every((g) => g.status === 401)).toBe(true)
-    const locked = guesses.filter((g) => g.body.error.message !== LOGIN_FAILED_MESSAGE)
-    // The 5th failure locks; the guesses queued behind it are not even checked
-    expect(locked.length).toBe(4)
+    let locked = false
+    for (let burst = 0; burst < 20 && !locked; burst += 1) {
+      const guesses = await Promise.all(Array.from({ length: 8 }, (_, i) => login(m.phone!, `parallel-${burst}-${i}-guess`, a)))
+      // A guess made while another on this identifier is being checked is refused unchecked (429, never queued)
+      for (const g of guesses) expect(g.status === 401 || (g.status === 429 && g.body.error.message === LOGIN_BUSY), JSON.stringify(g.body)).toBe(true)
+      locked = guesses.some((g) => g.status === 401 && g.body.error.message !== LOGIN_FAILED_MESSAGE)
+    }
+    // The 5th failure locks; nothing after it is even checked
+    expect(locked).toBe(true)
     const failures = await db.select().from(securityEvents).where(eq(securityEvents.kind, 'login_failed'))
     expect(failures.filter((e) => e.userId === m.userId)).toHaveLength(5)
   })

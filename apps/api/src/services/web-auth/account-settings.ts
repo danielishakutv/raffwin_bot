@@ -28,6 +28,8 @@ import { contactDayRefusal } from './limits'
 import { accountKeys, lockedUntil, lockKey, minutesLeft, recordFailure, recordLocked } from './login-lock'
 import { contactColumns } from './signup'
 
+const PASSWORD_CHECK_BUSY = 'Another check of your password is still running. Try again in a moment.'
+
 function noPasswordYet(): HttpError {
   return new HttpError('NOT_READY', 'Choose a password for your account first.')
 }
@@ -40,7 +42,7 @@ function noPasswordYet(): HttpError {
 async function checkOwnPassword(ctx: AppContext, user: UserRow, password: string, field: string, meta: RequestMeta): Promise<void> {
   const keys = accountKeys(user)
   const outcome = await ctx.db.transaction(async (tx) => {
-    for (const key of [...keys].sort()) await lockKey(tx, key)
+    for (const key of [...keys].sort()) await lockKey(tx, key, PASSWORD_CHECK_BUSY)
     const nowMs = ctx.now()
     let until = 0
     for (const key of keys) until = Math.max(until, (await lockedUntil(tx, key, meta.ipHash, nowMs)) ?? 0)

@@ -55,8 +55,11 @@ export async function isolatedSchema(label: string): Promise<string> {
  *   for the one-time code a flow sent, or script a failure with failNext.
  * ctx.sendTelegram and ctx.channels.telegram are one slot (withChannels).
  */
+/** Connections in each testApp's pool: the lock tests (pool-locks.test.ts) send more parallel requests than this */
+export const TEST_POOL_SIZE = 4
+
 export function testApp(overrides: Partial<Record<keyof Config, string>> = {}, opts: { schema?: string } = {}) {
-  const handle = createDb(inject('testDatabaseUrl'), { searchPath: opts.schema ?? inject('testSchema'), max: 4 })
+  const handle = createDb(inject('testDatabaseUrl'), { searchPath: opts.schema ?? inject('testSchema'), max: TEST_POOL_SIZE })
   afterAll(() => handle.close())
   // A staging or production app refuses TELEGRAM_LOGIN=full and http origins (config.ts), so it gets what a server would have
   const serverLike = overrides.NODE_ENV === 'staging' || overrides.NODE_ENV === 'production'

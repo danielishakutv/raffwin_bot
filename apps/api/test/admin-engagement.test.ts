@@ -331,32 +331,44 @@ describe('browser admin sign-in', () => {
     expect((await start(clientIp(), { master: MASTER, username: a.username, password: a.password })).status).toBe(200)
   })
 
-  it('concurrent wrong passwords from many IPs: at most 5 are evaluated, and the right one after them is locked out', async () => {
+  it('concurrent wrong passwords from many IPs: exactly 5 are evaluated, and the right one after them is locked out', async () => {
     const bot = fakeBot()
     const a = await adminAccount()
-    // Each attempt checks the lock and records its failure in one transaction, so these queue rather than all reading "4 failures"
-    const burst = Promise.all(Array.from({ length: 8 }, (_, i) => start(clientIp(), { master: MASTER, username: a.username, password: `wrong-${i}` })))
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    const right = start(clientIp(), { master: MASTER, username: a.username, password: a.password })
-    const [wrong, last] = await Promise.all([burst, right])
-    const statuses = wrong.map((r) => r.status)
-    expect(statuses.filter((s) => s === 401)).toHaveLength(5)
-    expect(statuses.filter((s) => s === 429)).toHaveLength(3)
+    const LOCKED = 'Too many failed sign-ins for this admin. Wait an hour and try again.'
+    // Each attempt checks the lock and records its failure in one transaction, under a try-lock on the username:
+    // a guess made while another is being checked is refused (429) unchecked, so none reads a stale "4 failures"
+    let evaluated = 0
+    let locked = false
+    for (let burst = 0; burst < 20 && !locked; burst += 1) {
+      const wrong = await Promise.all(Array.from({ length: 8 }, (_, i) => start(clientIp(), { master: MASTER, username: a.username, password: `wrong-${burst}-${i}` })))
+      for (const r of wrong) expect([401, 429], JSON.stringify(r.body)).toContain(r.status)
+      expect(wrong.filter((r) => r.status === 429).every((r) => r.body.error.message === LOCKED || /Another sign-in for this username/.test(r.body.error.message))).toBe(true)
+      evaluated += wrong.filter((r) => r.status === 401).length
+      locked = wrong.some((r) => r.body.error?.message === LOCKED)
+    }
+    expect(evaluated).toBe(5)
+    const last = await start(clientIp(), { master: MASTER, username: a.username, password: a.password })
     expect(last.status, JSON.stringify(last.body)).toBe(429)
-    expect(last.body.error.message).toBe('Too many failed sign-ins for this admin. Wait an hour and try again.')
+    expect(last.body.error.message).toBe(LOCKED)
     expect(bot.calls).toHaveLength(0)
   })
 
-  it('30 concurrent attempts from one IP: at most 10 are evaluated', async () => {
+  it('30 concurrent attempts from one IP, again and again: exactly 10 are evaluated', async () => {
     fakeBot()
     const ip = clientIp()
-    const res = await Promise.all(
-      Array.from({ length: 30 }, () => start(ip, { master: MASTER, username: `ghost_${telegramId()}`, password: 'x' })),
-    )
-    expect(res.filter((r) => r.status === 401)).toHaveLength(10)
-    const limited = res.filter((r) => r.status === 429)
-    expect(limited).toHaveLength(20)
-    expect(limited.every((r) => /from this connection/.test(r.body.error.message))).toBe(true)
+    let evaluated = 0
+    let limited = false
+    for (let burst = 0; burst < 20 && !limited; burst += 1) {
+      const res = await Promise.all(Array.from({ length: 30 }, () => start(ip, { master: MASTER, username: `ghost_${telegramId()}`, password: 'x' })))
+      evaluated += res.filter((r) => r.status === 401).length
+      const refused = res.filter((r) => r.status === 429)
+      expect(refused.length + res.filter((r) => r.status === 401).length).toBe(30)
+      // Busy (another attempt from here is being checked) or over the hour's limit: both name the connection
+      expect(refused.every((r) => /from this connection/.test(r.body.error.message))).toBe(true)
+      limited = refused.some((r) => /Too many sign-in attempts from this connection/.test(r.body.error.message))
+    }
+    expect(limited).toBe(true)
+    expect(evaluated).toBe(10)
   })
 
   it('counts an IPv6 /64 as one connection', async () => {

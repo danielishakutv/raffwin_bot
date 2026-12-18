@@ -24,7 +24,7 @@ import { randomUUID } from 'node:crypto'
 import { and, eq, isNull, lt, sql } from 'drizzle-orm'
 import { AUTH_MESSAGES, CODE_INVALID_MESSAGE, CODE_MAX_ATTEMPTS, CODE_MAX_SENDS, CODE_RESEND_SECONDS, CODE_TTL_MINUTES, maskIdentifier, type Challenge, type Identifier } from '@raffwin/shared'
 import type { AppContext, RequestMeta } from '../../context'
-import type { Db } from '../../db/client'
+import { lockNotAvailable, type Db } from '../../db/client'
 import { authChallenges, type AuthChallengePayload, type AuthChallengePurpose } from '../../db/schema'
 import { newOneTimeCode, oneTimeCodeHash, sameHex } from '../../lib/crypto'
 import { HttpError } from '../../lib/http-error'
@@ -197,6 +197,19 @@ export async function startChallenge(
   }
 }
 
+const RESEND_BUSY = 'This code is already being sent again. Try again in a moment.'
+
+/** The challenge row, locked for this transaction without waiting: 429 when another resend holds it */
+async function challengeForResend(tx: Tx, challengeId: string): Promise<ChallengeRow | undefined> {
+  try {
+    const [current] = await tx.select().from(authChallenges).where(eq(authChallenges.id, challengeId)).for('update', { noWait: true })
+    return current
+  } catch (error) {
+    if (lockNotAvailable(error)) throw new HttpError('RATE_LIMITED', RESEND_BUSY)
+    throw error
+  }
+}
+
 /**
  * POST /v1/auth/code/resend. A new code for the same challenge (a decoy gets
  * its message again, or nothing, like the first time). Refused while the
@@ -206,7 +219,10 @@ export async function startChallenge(
 export async function resendChallenge(ctx: AppContext, challengeId: string, meta: RequestMeta): Promise<StartedChallenge> {
   const code = newOneTimeCode()
   const outcome = await ctx.db.transaction(async (tx) => {
-    const [current] = await tx.select().from(authChallenges).where(eq(authChallenges.id, challengeId)).for('update')
+    // NOWAIT: a second resend of the same challenge meanwhile is answered 429 instead of queueing. The route
+    // needs no sign-in, and the holder reads the provider settings through another pooled connection
+    // (providerReady), so a queue as long as the pool would stall it and every other request (lib/locks.ts)
+    const current = await challengeForResend(tx, challengeId)
     const nowMs = ctx.now()
     if (!current || current.usedAt || current.attempts >= CODE_MAX_ATTEMPTS || current.expiresAt.getTime() <= nowMs || current.purpose === 'admin_email') {
       return { kind: 'invalid' as const }

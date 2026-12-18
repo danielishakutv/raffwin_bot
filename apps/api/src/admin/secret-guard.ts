@@ -11,12 +11,18 @@
  * of the hour, from any session, with the same rule as the sign-in's
  * WRONG_CODES_PER_ADMIN_PER_HOUR. Checks for one admin run one at a time
  * (advisory lock), so parallel guesses cannot all slip in under the count.
+ *
+ * The lock is a try-lock: a second check for the same admin while one runs is
+ * answered 429 at once rather than queued. The check itself reads and writes
+ * through other pooled connections, so a queue of waiters (each holding a
+ * connection) as long as the pool would leave the holder without one, and
+ * every request on the server would stall behind it (18 Dec 2026).
  */
 import { and, eq, gte, inArray, isNull, sql } from 'drizzle-orm'
 import type { AppContext, RequestMeta } from '../context'
 import { adminSessions, securityEvents } from '../db/schema'
 import { HttpError } from '../lib/http-error'
-import { LOCK_KEYS } from '../lib/locks'
+import { LOCK_KEYS, withTryLock } from '../lib/locks'
 import { recordSecurityEvent } from '../lib/security-events'
 
 /** Wrong passwords and codes per admin per hour before the checks close */
@@ -33,6 +39,7 @@ export const WRONG_ANSWER_KINDS = [
 ] as const
 
 const CLOSED = 'Too many wrong passwords or codes on this account in the last hour. Sign in again later.'
+const BUSY = 'Another check on this account is still running. Try again in a moment.'
 
 async function wrongAnswers(ctx: AppContext, adminId: string): Promise<number> {
   const [row] = await ctx.db
@@ -71,9 +78,8 @@ async function endSession(ctx: AppContext, adminId: string, sessionId: string, m
  * While the limit is reached nothing is checked: 429, and this session ends.
  */
 export async function guardSecretCheck<T>(ctx: AppContext, who: { adminId: string; sessionId: string }, meta: RequestMeta, check: () => Promise<T>): Promise<T> {
-  // A transaction only to hold the advisory lock: `check` writes through its own connections
-  return ctx.db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(${LOCK_KEYS.adminSecretChecksSpace}, hashtext(${who.adminId}))`)
+  // A transaction only to hold the lock: `check` writes through its own connections, hence a try-lock (see above)
+  return withTryLock(ctx.db, LOCK_KEYS.adminSecretChecksSpace, who.adminId, BUSY, async () => {
     if ((await wrongAnswers(ctx, who.adminId)) >= WRONG_SECRETS_PER_ADMIN_PER_HOUR) {
       await endSession(ctx, who.adminId, who.sessionId, meta)
       throw new HttpError('RATE_LIMITED', CLOSED)

@@ -28,6 +28,7 @@ import {
 } from '../db/schema'
 import { escapeHtml } from '../lib/html'
 import { HttpError } from '../lib/http-error'
+import { LOCK_KEYS, withTryLock } from '../lib/locks'
 import { REMINDER_TEXTS } from '../services/engagement-messages'
 import type { Tx } from '../services/ledger'
 import { getTermii, getZeptoMail } from '../services/integrations'
@@ -428,7 +429,19 @@ async function refuseTooManyTests(ctx: AppContext, adminId: string, paid: number
  */
 async function sendTest(ctx: AppContext, admin: AdminUserRow, body: BroadcastBody): Promise<AdminBroadcast> {
   const to = await testDestinations(ctx, admin, body)
-  await refuseTooManyTests(ctx, admin.id, (body.channels.includes('sms') && to.phone ? 1 : 0) + (body.channels.includes('email') && to.email ? 1 : 0))
+  const paid = (body.channels.includes('sms') && to.phone ? 1 : 0) + (body.channels.includes('email') && to.email ? 1 : 0)
+  if (paid === 0) return sendTestNow(ctx, admin, body, to)
+  // The count and the sends it allows happen under one lock per admin, or parallel tests would all read
+  // the same count and all send. A try-lock: the sends go through other pooled connections (lib/locks.ts)
+  return withTryLock(ctx.db, LOCK_KEYS.adminTestSendsSpace, admin.id, TEST_BUSY, async () => {
+    await refuseTooManyTests(ctx, admin.id, paid)
+    return sendTestNow(ctx, admin, body, to)
+  })
+}
+
+const TEST_BUSY = 'Another test of yours is still being sent. Try again in a moment.'
+
+async function sendTestNow(ctx: AppContext, admin: AdminUserRow, body: BroadcastBody, to: Awaited<ReturnType<typeof testDestinations>>): Promise<AdminBroadcast> {
   const button = body.openButton ? openAppButton(ctx) : null
   const buttons = button ? [[button]] : null
   const html = broadcastTelegramText({ title: body.title, text: body.text, claimLink: body.claimLink }).split(CLAIM_LINK_PLACEHOLDER).join('(each person gets their own account link here)')
