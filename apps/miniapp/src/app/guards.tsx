@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { Navigate, useLocation, useSearchParams } from 'react-router-dom'
+import { BootProblem } from '@/components/ui/BootProblem'
 import { Spinner } from '@/components/ui/Spinner'
 import { useAppStore } from '@/store/useAppStore'
 import { safeNext } from './navigation'
@@ -7,22 +8,10 @@ import { safeNext } from './navigation'
 /** While boot decides, or the account loads on a deep link; says why if loading failed (boot retries by itself) */
 function Booting() {
   const bootError = useAppStore((s) => s.bootError)
-  const booting = useAppStore((s) => s.booting)
-  const boot = useAppStore((s) => s.boot)
   return (
     <div className="flex min-h-dvh flex-col items-center justify-center gap-3 px-6 text-center" aria-busy={!bootError}>
       {bootError ? (
-        <div role="alert" className="flex flex-col items-center gap-3">
-          <p className="max-w-[320px] text-[14px] text-coral">{bootError}</p>
-          <button
-            type="button"
-            disabled={booting}
-            onClick={() => void boot()}
-            className="tap rounded-field surface-2 px-5 font-display font-bold text-cloud disabled:opacity-60"
-          >
-            Try again
-          </button>
-        </div>
+        <BootProblem message={bootError} />
       ) : (
         <Spinner className="h-8 w-8 text-grape-2" />
       )}

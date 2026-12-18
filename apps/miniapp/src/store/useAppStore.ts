@@ -30,7 +30,7 @@ import type {
   TransferResult,
   WinnerSlot,
 } from '@/data/types'
-import { hasTelegramInitData, prepareLaunchUrl, takeTelegramInitData } from '@/services/launch'
+import { prepareLaunchUrl, takeTelegramInitData, telegramNameOf } from '@/services/launch'
 import { isRateValid, type RateQuote } from '@/services/rates'
 import { sound } from '@/services/sound'
 import { useToast } from '@/components/ui/toastStore'
@@ -41,6 +41,14 @@ export type RateStatus = 'idle' | 'loading' | 'ready' | 'expired' | 'error'
 export type AuthStatus = 'unknown' | 'signed_in' | 'signed_out'
 /** Why the player is signed out: they pressed Sign out, or the server ended the session */
 export type SignOutReason = 'user' | 'expired'
+
+/** "Continue as <name>?" for a page opened inside Telegram (see AppState.telegramOffer) */
+export interface TelegramOffer {
+  /** From Telegram's signed launch data: "@ada" or "Ada Obi"; null when it carries none */
+  name: string | null
+  /** The server's sentence when it refused (no account for this Telegram user, or the account has a password) */
+  refused: string | null
+}
 
 export interface Settings {
   muted: boolean
@@ -60,11 +68,24 @@ export interface AppState {
    * password). The screen shows it once and clears it (clearAuthNotice).
    */
   authNotice: string | null
+  /**
+   * The page was opened inside Telegram and this browser has no session of
+   * its own: the app asks "Continue as <name>?" before signing in with
+   * Telegram (TelegramOffer). Never offered while a session exists, so a
+   * crafted link cannot replace the player already signed in here.
+   */
+  telegramOffer: TelegramOffer | null
   /** True once the signed-in player's data (bootstrap) is loaded */
   booted: boolean
   booting: boolean
   /** Why boot could not finish (offline, server trouble); boot retries by itself */
   bootError: string | null
+  /**
+   * Boot keeps being refused in a way a retry will not fix (the account is
+   * suspended, or the server refused the session request twice running):
+   * the boot screens then also offer to sign out on this device.
+   */
+  bootCanSignOut: boolean
   /** Why live updates are paused (shown in the app), or null while they flow */
   liveError: string | null
   profile: Profile | null
@@ -92,6 +113,10 @@ export interface AppState {
   /** The server ended the session (refresh refused): forget the player, go to sign-in */
   sessionEnded: () => void
   clearAuthNotice: () => void
+  /** The player confirmed "Continue as <name>?": sign in with Telegram's launch data. Throws ApiError on a network or server problem. */
+  acceptTelegramSignIn: () => Promise<void>
+  /** "Not now": forget Telegram's launch data for this page load */
+  declineTelegramSignIn: () => void
   /** The inbox screen read messages: the bell follows at once, without waiting for the next poll */
   setUnreadInbox: (unread: number) => void
   /** Merges a polled snapshot; fetches full data only for what it shows has changed */
@@ -165,19 +190,36 @@ const BOOT_RETRY_FIRST_MS = 2000
 const BOOT_RETRY_MAX_MS = 60_000
 let bootRetryTimer: number | undefined
 let bootFailures = 0
-/** Telegram's initData from the address, held until /auth/telegram has given a definite answer */
+/** Boot refusals in a row that a retry will not cure (403 FORBIDDEN from the session request) */
+let bootRefusals = 0
+const BOOT_REFUSALS_BEFORE_SIGN_OUT = 2
+/** Telegram's initData from the address, held until the player has answered "Continue as <name>?" */
 let telegramInitData: string | null | undefined
 /** While the player's own sign-out runs, a refused refresh is not "the session ended" */
 let signingOut = false
 
 /**
- * Signed out from the first render when there is nothing to try (no signed-in
- * flag, not opened inside Telegram), so the landing page paints at once instead
- * of a splash. The address is read first: the store can load before main.tsx runs.
+ * Signed out from the first render when there is no session to try (no
+ * signed-in flag), so the landing page paints at once instead of a splash.
+ * Telegram's launch data alone does not make it 'unknown': it only leads to a
+ * question, which boot raises once it has run. The address is read first: the
+ * store can load before main.tsx runs.
  */
 function initialAuth(): AuthStatus {
   prepareLaunchUrl()
-  return hasTelegramInitData() || refreshWorthTrying() ? 'unknown' : 'signed_out'
+  return refreshWorthTrying() ? 'unknown' : 'signed_out'
+}
+
+/** Takes Telegram's launch data from launch.ts once per page load */
+function heldTelegramInitData(): string | null {
+  if (telegramInitData === undefined) telegramInitData = takeTelegramInitData()
+  return telegramInitData
+}
+
+/** The "Continue as <name>?" question for a signed-out browser opened inside Telegram, or null */
+function telegramOfferNow(): AppState['telegramOffer'] {
+  const data = heldTelegramInitData()
+  return data ? { name: telegramNameOf(data), refused: null } : null
 }
 
 /** Everything a signed-out visitor must not see from the previous player */
@@ -188,6 +230,7 @@ function signedOutData() {
     booted: false,
     booting: false,
     bootError: null,
+    bootCanSignOut: false,
     liveError: null,
     profile: null,
     onboardingComplete: false,
@@ -210,9 +253,11 @@ export const useAppStore = create<AppState>()(
       auth: initialAuth(),
       signOutReason: null,
       authNotice: null,
+      telegramOffer: null,
       booted: false,
       booting: false,
       bootError: null,
+      bootCanSignOut: false,
       liveError: null,
       profile: null,
       onboardingComplete: false,
@@ -306,47 +351,78 @@ export const useAppStore = create<AppState>()(
         if (get().booting) return
         window.clearTimeout(bootRetryTimer)
         set({ booting: true, bootError: null })
+        // Read now, so Telegram's launch data is held for the whole page load whatever boot decides
+        heldTelegramInitData()
         try {
-          // Opened inside Telegram (#tgWebAppData): legacy accounts sign in with it (spec 1.5.3)
-          if (telegramInitData === undefined) telegramInitData = takeTelegramInitData()
-          if (telegramInitData) {
-            try {
-              await api.signInWithTelegram(telegramInitData)
-              telegramInitData = null
-            } catch (error) {
-              if (!(error instanceof ApiError) || error.code === 'SERVER_ERROR' || error.code === 'RATE_LIMITED') throw error
-              // A definite no (unknown Telegram user, or the account has a password): say why on the sign-in screens
-              telegramInitData = null
-              set({ authNotice: error.message })
-            }
-          }
-          // Never signed in on this browser: nothing to ask the server
+          // Never signed in on this browser: nothing to ask the server. Opened inside Telegram, the
+          // player is asked "Continue as <name>?" first (spec 1.5.3; carry-forward 7: never silently)
           if (!refreshWorthTrying()) {
-            set({ ...signedOutData(), signOutReason: get().signOutReason })
+            set({ ...signedOutData(), signOutReason: get().signOutReason, telegramOffer: telegramOfferNow() })
             return
           }
           // call() refreshes the access token from the cookie first
           const data = await api.getBootstrap()
           bootFailures = 0
-          set({ ...fromBootstrap(data, get()), auth: 'signed_in', booted: true, booting: false, bootError: null })
+          bootRefusals = 0
+          if (telegramInitData) {
+            // A session already lives here: it is kept. Telegram's data could come from a link someone else made.
+            console.info('[boot] opened from Telegram while signed in; keeping the session already on this device')
+            telegramInitData = null
+          }
+          set({ ...fromBootstrap(data, get()), auth: 'signed_in', booted: true, booting: false, bootError: null, bootCanSignOut: false, telegramOffer: null })
         } catch (error) {
           if (isSignedOutError(error)) {
-            set({ ...signedOutData(), signOutReason: get().auth === 'signed_in' ? 'expired' : get().signOutReason })
+            bootRefusals = 0
+            set({ ...signedOutData(), signOutReason: get().auth === 'signed_in' ? 'expired' : get().signOutReason, telegramOffer: telegramOfferNow() })
             return
           }
-          // Offline, 429, 403 or 5xx: keep the session, say so, try again later (spec 8.1.4)
-          console.warn('[boot] could not load; retrying', error)
+          // Offline, 429, 403 or 5xx: keep the session, say so, try again later (spec 8.1.4).
+          // A suspended account or a repeated 403 will not cure itself: also offer to sign out here.
+          const suspended = error instanceof ApiError && error.code === 'ACCOUNT_SUSPENDED'
+          bootRefusals = error instanceof ApiError && error.code === 'FORBIDDEN' ? bootRefusals + 1 : 0
+          const canSignOut = suspended || bootRefusals >= BOOT_REFUSALS_BEFORE_SIGN_OUT
+          console.warn(suspended ? '[boot] the account is suspended' : '[boot] could not load; retrying', error instanceof ApiError ? error.code : 'network', error)
           bootFailures += 1
           const wait = Math.min(BOOT_RETRY_MAX_MS, BOOT_RETRY_FIRST_MS * 2 ** (bootFailures - 1))
-          set({ booting: false, bootError: error instanceof Error ? error.message : 'Could not load Raffle Win.' })
-          bootRetryTimer = window.setTimeout(() => void get().boot(), wait)
+          set({ booting: false, bootError: error instanceof Error ? error.message : 'Could not load Raffle Win.', bootCanSignOut: canSignOut })
+          // A suspension is a decision, not a fault: asking again every minute would change nothing
+          if (!suspended) bootRetryTimer = window.setTimeout(() => void get().boot(), wait)
         }
       },
 
       async afterSignIn() {
-        set({ auth: 'signed_in', signOutReason: null, authNotice: null, booted: false })
+        // Whatever signed in, Telegram's launch data is no longer a question to ask
+        telegramInitData = null
+        set({ auth: 'signed_in', signOutReason: null, authNotice: null, telegramOffer: null, booted: false })
         bootFailures = 0
+        bootRefusals = 0
         await get().boot()
+      },
+
+      async acceptTelegramSignIn() {
+        const data = telegramInitData
+        if (!data) {
+          set({ telegramOffer: null })
+          return
+        }
+        try {
+          await api.signInWithTelegram(data)
+        } catch (error) {
+          // A network or server problem: keep the question open so the player can try again
+          if (!(error instanceof ApiError) || error.code === 'SERVER_ERROR' || error.code === 'RATE_LIMITED') throw error
+          // A definite no (unknown Telegram user, or the account has a password): say why, here and on
+          // the sign-in screen, and stop asking
+          telegramInitData = null
+          const offer = get().telegramOffer
+          set({ telegramOffer: { name: offer?.name ?? null, refused: error.message }, authNotice: error.message })
+          return
+        }
+        await get().afterSignIn()
+      },
+
+      declineTelegramSignIn() {
+        telegramInitData = null
+        set({ telegramOffer: null })
       },
 
       sessionEnded() {
@@ -501,7 +577,7 @@ export const useAppStore = create<AppState>()(
           await api.signOut()
         } finally {
           signingOut = false
-          set({ ...signedOutData(), signOutReason: 'user', authNotice: null })
+          set({ ...signedOutData(), signOutReason: 'user', authNotice: null, telegramOffer: null })
         }
       },
 

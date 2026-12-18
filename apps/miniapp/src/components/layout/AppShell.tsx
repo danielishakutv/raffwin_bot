@@ -6,6 +6,7 @@ import { cn } from '@/components/ui/cn'
 import { pageVariants } from '@/components/motion'
 import { LiveDrawShow } from '@/features/raffles/LiveDrawShow'
 import { WelcomeBack } from '@/features/welcome/WelcomeBack'
+import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { Spinner } from '@/components/ui/Spinner'
 import { trackScreen } from '@/services/track'
 
@@ -38,10 +39,14 @@ export function AppShell() {
 
   return (
     <div className="relative mx-auto min-h-dvh w-full max-w-[520px] overflow-x-clip md:border-x md:border-white/5">
-      <main className={cn('safe-top px-4 pt-4', showTabs ? 'pb-tabbar' : 'pb-8')}>
+      {/* One padding rule: 16 px below the notch. The safe-top utility alongside pt-4 would win and leave 0 px. */}
+      <main className={cn('px-4 pt-[calc(var(--safe-top)+1rem)]', showTabs ? 'pb-tabbar' : 'pb-8')}>
         <AnimatePresence mode="wait" initial={false}>
           <motion.div key={root} variants={pageVariants} initial="initial" animate="animate" exit="exit">
-            <Suspense fallback={screenLoading}>{outlet}</Suspense>
+            {/* A screen that crashes shows "Something went wrong" in place; the tab bar stays, and leaving the page clears it */}
+            <ErrorBoundary name="screen" resetKey={pathname}>
+              <Suspense fallback={screenLoading}>{outlet}</Suspense>
+            </ErrorBoundary>
           </motion.div>
         </AnimatePresence>
       </main>

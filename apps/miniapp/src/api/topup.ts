@@ -1,7 +1,7 @@
 /**
  * Buying Raffs inside the app with Paystack (docs/WEB-APP-SPEC.md 2, 5.3 and
  * 8.2). Money paths: the caller makes one idempotencyKey per press of Pay
- * (crypto.randomUUID()), reuses it on a retry of the same press, and makes a new
+ * (services/ids.ts newKey()), reuses it on a retry of the same press, and makes a new
  * one after a failure or a RATE_EXPIRED (which also means: reload the options).
  */
 import type { TopupBody, TopupOptions, TopupStarted, TopupStatus } from '@raffwin/shared/topup'

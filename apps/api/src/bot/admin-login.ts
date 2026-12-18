@@ -14,7 +14,7 @@ import type { AppContext } from '../context'
 import { adminLoginFlows, adminUsers } from '../db/schema'
 import { recordSecurityEvent } from '../lib/security-events'
 import { auditLogin, issueTicket, TICKET_MINUTES, verifyPassword } from '../admin/session'
-import { masterHashOf, RESET_MINUTES, startPasswordReset } from '../admin/password-reset'
+import { masterHashOf } from '../admin/password-reset'
 
 const STEP_MINUTES = 5
 const MAX_FAILED = 5
@@ -55,39 +55,35 @@ export function installAdminLogin(bot: Bot, app: AppContext, appUrl: string): vo
 }
 
 /**
- * "Forgot a password?" under an admin sign-in prompt already in a chat: a
- * one-time reset link for the admin bound to this Telegram account. Retired
- * (review E2E-4): bot/bot.ts no longer installs it, because the web app does
- * not read the ?admin_reset= link it makes and the token would sit in the web
- * server's access log. Kept with installAdminLogin so it can be read.
+ * "Forgot a password?" under an admin sign-in prompt still in an old chat.
+ * Resets go by email now (spec 4.1): the web admin cannot open the old
+ * Telegram reset page (it needed the Telegram script, which the web app no
+ * longer loads), the old link carried its token in the query string, where
+ * the web server's access log keeps it, and that path never asked for the
+ * authenticator code. So the button mints nothing and says where to go.
+ * Links minted before this change still expire on their own (RESET_MINUTES).
+ * bot/bot.ts still installs this one handler (not the rest of the bot
+ * sign-in), so an admin who presses an old button is told where to go rather
+ * than getting the generic move notice (review E2E-4 and WEB-10).
  */
-export function installAdminResetButton(bot: Bot, app: AppContext, appUrl: string): void {
-  // Forgotten master or admin password: a one-time link for the admin bound to this Telegram account
+export function installAdminResetButton(bot: Bot, app: AppContext, _appUrl: string): void {
   bot.callbackQuery(ADMIN_RESET_CALLBACK, async (ctx) => {
     await ctx.answerCallbackQuery()
     if (ctx.chat?.type !== 'private' || !ctx.from) return
-    const started = await startPasswordReset(app, ctx.from.id)
-    if (started.kind !== 'ok') {
-      await ctx.reply(
-        started.kind === 'not_admin'
-          ? 'This Telegram account is not an admin here, so there is no password to reset.'
-          : started.kind === 'at_risk'
-            ? 'This admin account is marked at risk. Two other admins must clear it before a reset.'
-            : started.kind === 'signin_off'
-              ? 'Admin sign-in is switched off on this server.'
-              : 'Too many reset links in the last hour. Try again later.',
-      )
-      return
-    }
-    const url = new URL(appUrl)
-    url.searchParams.set('admin_reset', started.token)
-    const env = app.config.NODE_ENV === 'production' ? 'LIVE' : 'TEST'
+    const admin = adminSiteUrl(app.config)
+    const where = admin ? `Open ${admin} on a computer` : 'Open the admin site on a computer'
     await ctx.reply(
-      `${env} password reset for ${started.admin.name}. The button works once, for ${RESET_MINUTES} minutes, and only in this Telegram account. If you did not ask for it, ignore it and tell another super admin.`,
-      { reply_markup: new InlineKeyboard().webApp('Reset password', url.toString()) },
+      `Admin password resets now go by email. ${where}, press "Forgot password?" and enter your admin username. The link goes to the email on your admin account; if it has none, ask a super admin.`,
+      admin ? { reply_markup: new InlineKeyboard().url('Open the admin', admin) } : undefined,
     )
   })
+}
 
+/** The admin site: ADMIN_APP_URL, else <PUBLIC_APP_URL>/admin; null when neither is set */
+function adminSiteUrl(config: AppContext['config']): string | null {
+  if (config.ADMIN_APP_URL) return config.ADMIN_APP_URL
+  if (!config.PUBLIC_APP_URL) return null
+  return new URL('admin', config.PUBLIC_APP_URL.replace(/\/*$/, '/')).toString()
 }
 
 /** The master password, username and password typed into the chat after the command (retired with it) */

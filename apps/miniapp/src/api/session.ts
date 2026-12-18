@@ -19,6 +19,7 @@
 import { CSRF_HEADER, CSRF_HEADER_VALUE, isApiErrorCode, SIGNED_IN_FLAG, type ApiErrorBody, type AuthSession } from '@raffwin/shared'
 import { env } from '@/services/env'
 import { ApiError } from './errors'
+import { localExpiry } from './tokenExpiry'
 
 /** A request that has not answered in this long is given up on, so a button never spins for ever */
 const REQUEST_TIMEOUT_MS = 20_000
@@ -26,6 +27,7 @@ const REQUEST_TIMEOUT_MS = 20_000
 const RENEW_MARGIN_MS = 15_000
 const REFRESH_LOCK = 'raffwin-refresh'
 
+/** expiresAt is on this device's clock (tokenExpiry.ts), never the server's */
 let access: { token: string; expiresAt: number } | null = null
 let renewing: Promise<string> | null = null
 
@@ -88,7 +90,7 @@ export function hasAccessToken(): boolean {
 
 /** Takes the session a sign-in route answered with. The refresh token came in the same response's Set-Cookie. */
 export function adoptSession(session: AuthSession): void {
-  access = { token: session.accessToken, expiresAt: session.accessTokenExpiresAt }
+  access = { token: session.accessToken, expiresAt: localExpiry(session, Date.now()) }
   writeFlag(true)
 }
 

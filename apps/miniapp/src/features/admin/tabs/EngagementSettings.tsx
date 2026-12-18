@@ -4,6 +4,7 @@
  * same schema as the server), plus outbox health and the rotating reminder
  * texts, read-only.
  */
+import { AlertTriangle } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { AdminEngagement, NotificationKind } from '@raffwin/shared/admin-types'
 import { engagementBody } from '@raffwin/shared/admin-schemas'
@@ -239,7 +240,7 @@ export function EngagementSettings({ canWrite }: { canWrite: boolean }) {
                   Discard changes
                 </Button>
               )}
-              {problems[''] && <span className="text-[12.5px] font-semibold">⚠ {problems['']}</span>}
+              {problems[''] && <span className="text-[12.5px] font-semibold"><AlertTriangle size={13} aria-hidden className="mr-1 inline-block -translate-y-px" />{problems['']}</span>}
             </div>
           )}
 

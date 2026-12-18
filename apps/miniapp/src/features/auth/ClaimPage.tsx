@@ -1,14 +1,16 @@
 import { Phone, ShieldCheck } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { isChallenge, validateEmail, validatePassword, validatePhone, type Challenge, type ClaimCheck } from '@raffwin/shared'
 import { checkClaim, completeClaim, verifySignup } from '@/api/auth'
+import { BootProblem } from '@/components/ui/BootProblem'
 import { BouncyButton } from '@/components/ui/BouncyButton'
 import { RaffsCoin } from '@/components/ui/RaffsCoin'
 import { Spinner } from '@/components/ui/Spinner'
 import { toast } from '@/components/ui/toastStore'
 import { formatInt } from '@/services/format'
 import { takeLinkToken } from '@/services/launch'
+import { useAppStore } from '@/store/useAppStore'
 import { CodeStep } from './CodeStep'
 import { useBusy, useFinishSignIn, usePublicConfig } from './form'
 import { NO_PROBLEM, readProblem, type Problem } from './problems'
@@ -42,6 +44,8 @@ type View =
  */
 export function ClaimPage() {
   const [view, setView] = useState<View>({ kind: 'loading' })
+  const auth = useAppStore((s) => s.auth)
+  const bootError = useAppStore((s) => s.bootError)
 
   const load = useCallback(async () => {
     const token = claimToken()
@@ -67,11 +71,13 @@ export function ClaimPage() {
     void load()
   }, [load])
 
-  if (view.kind === 'loading') {
+  // Boot is still deciding whether someone is signed in here: wait, so the form never shows over a session
+  if (view.kind === 'loading' || (auth === 'unknown' && (view.kind === 'ready' || view.kind === 'code'))) {
     return (
       <AuthFrame title="Your Raffle Win account" intro="Checking your link...">
         <div className="flex justify-center py-10">
-          <Spinner className="h-8 w-8 text-grape-2" />
+          {/* Boot could not reach the server: say why, with its retry, instead of spinning with no end */}
+          {view.kind !== 'loading' && bootError ? <BootProblem message={bootError} /> : <Spinner className="h-8 w-8 text-grape-2" />}
         </div>
       </AuthFrame>
     )
@@ -106,11 +112,45 @@ export function ClaimPage() {
     )
   }
 
+  // A session already lives in this browser: finishing the claim would silently replace it with the
+  // link's account (and a link can be sent by anyone who has one). Ask first.
+  if (auth === 'signed_in' && (view.kind === 'ready' || view.kind === 'code')) {
+    return <SignedInElsewhere check={view.check} />
+  }
+
   if (view.kind === 'code') {
     return <ClaimCode challenge={view.challenge} onChallenge={(challenge) => setView({ ...view, challenge })} onBack={() => setView({ kind: 'ready', check: view.check })} />
   }
 
   return <ClaimForm check={view.check} onChallenge={(challenge) => setView({ kind: 'code', check: view.check, challenge })} />
+}
+
+/**
+ * This browser is signed in, and the link is for an account from the Telegram
+ * days. Claiming it would sign this browser into that account instead, so the
+ * player chooses: sign out and carry on, or keep the account they are in.
+ */
+function SignedInElsewhere({ check }: { check: ClaimCheck }) {
+  const navigate = useNavigate()
+  const me = useAppStore((s) => s.profile?.username ?? null)
+  const signOut = useAppStore((s) => s.signOut)
+  const { busy, run } = useBusy()
+  const owner = check.name.trim() || 'another player'
+  return (
+    <AuthFrame title="You are already signed in" intro={`This browser is signed in${me ? ` as @${me}` : ''}. The link is for the account of ${owner}.`}>
+      <div className="flex flex-col gap-4">
+        <FormNotice tone="info">
+          To set up that account here, sign out first. If you did not expect this link, keep your own account and ignore it.
+        </FormNotice>
+        <BouncyButton size="lg" block loading={busy} onClick={() => void run(signOut)}>
+          Sign out and continue
+        </BouncyButton>
+        <BouncyButton variant="secondary" size="lg" block disabled={busy} onClick={() => navigate('/', { replace: true })}>
+          Keep my account
+        </BouncyButton>
+      </div>
+    </AuthFrame>
+  )
 }
 
 /** Whose account, what it holds, and the password (plus a contact when it has none) */

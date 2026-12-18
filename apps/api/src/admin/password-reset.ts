@@ -14,9 +14,9 @@
  *      only with one of them. Five wrong codes burn the link.
  *
  * Through Telegram (owner, 15 Dec): reset through the Telegram account that
- * is already bound to the admin. Retired with the web app (review E2E-4): the
- * bot no longer answers "Forgot a password?" (an old button gets the move
- * notice), because the web app cannot open the link it made. The completion
+ * is already bound to the admin. Retired with the web app (review E2E-4,
+ * WEB-10): "Forgot a password?" in the bot mints nothing now and points to the
+ * email reset, because the web app cannot open the link it made. The completion
  * below stays only for a link already sent, which works for 15 minutes.
  *
  *   1. (retired) In the bot, "Forgot a password?" sent a one-time button
@@ -104,7 +104,7 @@ export async function startPasswordReset(ctx: AppContext, telegramId: number): P
   return { kind: 'ok', token, admin }
 }
 
-const EXPIRED = 'This reset link has expired or was already used. In the bot, start the admin sign-in again and press "Forgot a password?".'
+const EXPIRED = 'This reset link has expired or was already used. Ask for a new one by email from "Forgot password?" on the admin site.'
 
 type Checked = { admin: AdminUserRow; resetId: string; telegramId: number }
 

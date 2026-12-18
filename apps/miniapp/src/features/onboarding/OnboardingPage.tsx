@@ -12,6 +12,7 @@ import { RaffsCoin } from '@/components/ui/RaffsCoin'
 import { toast } from '@/components/ui/toastStore'
 import { usePublicConfig } from '@/features/auth/form'
 import { ContactFlow } from '@/features/phone/ContactFlow'
+import { env } from '@/services/env'
 import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
 import { useAppStore } from '@/store/useAppStore'
@@ -302,9 +303,13 @@ function RulesSlide({ agreed, onAgree }: { agreed: boolean; onAgree: (next: bool
       <div className="flex items-center justify-between gap-3">
         <h1 className="text-[30px] font-bold leading-tight">Rules and regulations</h1>
       </div>
-      <Chip tone="sun" className="mt-3 self-start">
-        Demo terms. Final terms to be provided.
-      </Chip>
+      {/* The rules text still waits for the owner's sign-off (rules.ts). Test builds say so; players on the
+          live build are not asked to agree to terms that call themselves a demo. */}
+      {!env.isProduction && (
+        <Chip tone="sun" className="mt-3 self-start">
+          Demo terms. Final terms to be provided.
+        </Chip>
+      )}
       <div className="surface mt-4 min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-card p-4" style={{ maxHeight: '46dvh' }}>
         {RULES_SECTIONS.map((section) => (
           <section key={section.title} className="mb-4 last:mb-0">

@@ -24,6 +24,7 @@ import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
 import { useAppStore } from '@/store/useAppStore'
 import { amountCovering, readPendingTopup, rememberPendingTopup, rememberTopupOptions, safeReturn, termsOf } from './topupState'
+import { newKey } from '@/services/ids'
 
 /** "Other amount" is its own choice beside the package tiles */
 const OTHER = 'other' as const
@@ -70,7 +71,7 @@ export function TopupPage() {
   const { busy, run } = useBusy()
   // Preselect once per visit (the first options), never over a choice the player made
   const preselected = useRef(false)
-  const pending = useMemo(() => readPendingTopup(), [])
+  const [pending, setPending] = useState(readPendingTopup)
 
   const fetchOptions = useCallback(async () => {
     try {
@@ -87,6 +88,20 @@ export function TopupPage() {
 
   useEffect(() => {
     void fetchOptions()
+  }, [fetchOptions])
+
+  // Back from Paystack: browsers restore this page from the back/forward cache exactly as it was left,
+  // with the Pay button still "Opening Paystack". Make it usable again, show the payment just started,
+  // and fetch the price again (the hour may have turned meanwhile).
+  useEffect(() => {
+    const onShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return
+      setLeaving(false)
+      setPending(readPendingTopup())
+      void fetchOptions()
+    }
+    window.addEventListener('pageshow', onShow)
+    return () => window.removeEventListener('pageshow', onShow)
   }, [fetchOptions])
 
   const options = load.state === 'ready' ? load.options : null
@@ -136,7 +151,7 @@ export function TopupPage() {
       setPriceNotice(null)
       try {
         // A new key for every press (8.2.6): a failed start never blocks the next try
-        const started = await startTopup({ naira: quote.naira, method, idempotencyKey: crypto.randomUUID(), rateId: options.rate.id })
+        const started = await startTopup({ naira: quote.naira, method, idempotencyKey: newKey(), rateId: options.rate.id })
         rememberPendingTopup({ reference: started.reference, naira: started.naira, raffs: started.raffs, returnTo, startedAt: Date.now() })
         setLeaving(true)
         sound.play('whoosh')

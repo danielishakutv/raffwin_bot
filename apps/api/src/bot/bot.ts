@@ -12,10 +12,10 @@
  *                                             referral code of /start ref_<code>
  *
  * Still registered, because they keep state right or answer buttons already
- * in chats: the reminders on/off button, and blocking and unblocking the bot.
- * Retired (no longer registered): /phone and shared contacts, the hidden
- * admin sign-in command with its chat flow, and the admin "Forgot a
- * password?" button (an old one gets the move notice).
+ * in chats: the reminders on/off button, blocking and unblocking the bot, and
+ * the admin "Forgot a password?" button, which now mints nothing and points
+ * to the email reset on the admin site. Retired (no longer registered): /phone
+ * and shared contacts, and the hidden admin sign-in command with its chat flow.
  */
 import { Bot, InlineKeyboard, type Context, type Transformer } from 'grammy'
 import type { UserFromGetMe } from 'grammy/types'
@@ -25,6 +25,7 @@ import { parseStartParam } from '@raffwin/shared'
 import type { AppContext } from '../context'
 import { users } from '../db/schema'
 import { mintClaimLink } from '../services/messaging/claim-links'
+import { installAdminResetButton } from './admin-login'
 import { botStarted, installEngagement } from './engagement-bot'
 
 export interface BotOptions {
@@ -108,10 +109,13 @@ export function createBot(opts: BotOptions): Bot {
     await reply(ctx, ctx.match)
   })
 
-  // The old "Forgot a password?" button is no longer answered here (review E2E-4): its link opened the
-  // player app, which cannot use it, and put a live token in a logged query string. Pressing it now gets
-  // the move notice below like any other old button; admins reset by email on the admin host.
-  if (opts.app) installEngagement(bot, opts.app)
+  if (opts.app) {
+    // The old "Forgot a password?" button mints no link any more (review E2E-4, WEB-10): its link opened the
+    // player app, which cannot use it, and put a live token in a logged query string. A press is told that
+    // admin resets go by email on the admin site, with a button to it.
+    installAdminResetButton(bot, opts.app, opts.appUrl)
+    installEngagement(bot, opts.app)
+  }
 
   // Every other command (/help, /phone, /rules, the old admin command, ...) and every message
   bot.on('message', async (ctx) => {

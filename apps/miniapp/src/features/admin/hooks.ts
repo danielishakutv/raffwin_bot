@@ -83,6 +83,8 @@ export function usePaged<T>(path: string) {
 
 export const fmt = (n: number) => n.toLocaleString('en-NG')
 export const naira = (n: number) => `₦${Math.round(n).toLocaleString('en-NG')}`
+/** The price of one Raff, to the kobo (₦8.66), as the player app and the Adjust balance dialog show it; naira() would round it to ₦9 */
+export const nairaPerRaff = (n: number) => `₦${n.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 export const when = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString('en-NG', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '-'
 export const day = (iso: string) => new Date(iso).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' })

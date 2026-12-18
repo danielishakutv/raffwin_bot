@@ -21,6 +21,7 @@ import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
 import { useAppStore } from '@/store/useAppStore'
 import { playerUnmetText, useRuleStats } from './eligibility'
+import { newKey } from '@/services/ids'
 
 type Step = 'pick' | 'confirm' | 'processing' | 'success' | 'error'
 
@@ -47,7 +48,7 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
   const [step, setStep] = useState<Step>('pick')
   const [error, setError] = useState<string | null>(null)
   // One key per confirmation: kept across a retry, replaced when the quantity changes or after success
-  const [attemptKey, setAttemptKey] = useState(() => crypto.randomUUID())
+  const [attemptKey, setAttemptKey] = useState(() => newKey())
   const [result, setResult] = useState<{ qty: number; raffs: number; entries: number; ticketFrom: number; ticketTo: number } | null>(null)
   // The key of the confirmation waiting on a phone number. Set only when the player tapped Confirm
   // (or the server asked for the number mid-confirm); saving a number with nothing pending places nothing.
@@ -62,12 +63,12 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
       setStep('pick')
       setError(null)
       setResult(null)
-      setAttemptKey(crypto.randomUUID())
+      setAttemptKey(newKey())
     }
   }, [open, raffle?.id])
 
   useEffect(() => {
-    setAttemptKey(crypto.randomUUID())
+    setAttemptKey(newKey())
   }, [qty])
 
   // One count each time the Enter sheet opens, for the admin Analytics tab
@@ -99,7 +100,7 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
     setError(null)
     try {
       const res = await enterRaffle(raffle.id, qty, key, unit)
-      setAttemptKey(crypto.randomUUID())
+      setAttemptKey(newKey())
       setResult({ qty, raffs: res.entry.raffsSpent, entries: res.raffle.entriesCount, ticketFrom: res.entry.ticketFrom, ticketTo: res.entry.ticketTo })
       setStep('success')
       sound.play('chime')
@@ -109,7 +110,7 @@ export function EnterRaffleSheet({ raffle, open, onClose }: EnterRaffleSheetProp
       setError(errorMessage(err))
       if (isApiError(err, 'PRICE_CHANGED')) {
         // Show the new price before anything is charged
-        setAttemptKey(crypto.randomUUID())
+        setAttemptKey(newKey())
         refreshRaffles().catch((e: unknown) => console.warn('[enter] could not reload raffles after a price change', e))
       }
       if (isApiError(err, 'NOT_ELIGIBLE')) {
