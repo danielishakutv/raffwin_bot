@@ -4,6 +4,7 @@
  * smallest and largest purchase). Both change what players pay or get, so a
  * second admin approves them (a super admin's change applies at once).
  */
+import { AlertTriangle } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { AdminApproval, AdminSettings } from '@raffwin/shared/admin-types'
 import { adminCall } from '../adminSession'
@@ -122,7 +123,7 @@ export function RateAndSales({ s, canChange, superAdmin, onDone }: { s: AdminSet
           <Equiv naira={limits.max} />
         </Field>
       </div>
-      {!packsOk && <p className="mt-2 text-[12px] font-semibold">⚠ Every package must be between the smallest and largest purchase, with a bonus of at most 15%.</p>}
+      {!packsOk && <p className="mt-2 text-[12px] font-semibold"><AlertTriangle size={13} aria-hidden className="mr-1 inline-block -translate-y-px" />Every package must be between the smallest and largest purchase, with a bonus of at most 15%.</p>}
       {canChange ? (
         <Button className="mt-3" disabled={!salesOk || action.busy} onClick={() => void saveSales()}>
           {superAdmin ? 'Save sales options' : 'Ask to change sales options'}

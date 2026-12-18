@@ -3,7 +3,7 @@
  * places, named in order: 1st, 2nd, 3rd ... nth. Places can be moved and,
  * where allowed, removed; numbering always follows the order on screen.
  */
-import { ArrowDown, ArrowUp, Gift, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowDown, ArrowUp, Gift, Plus, Trash2 } from 'lucide-react'
 import { MAX_PRIZES, ordinal, prizeLabel } from '@raffwin/shared'
 import { cn } from '@/components/ui/cn'
 import { digits, fmt } from '../hooks'
@@ -112,7 +112,7 @@ export function PrizeEditor({ prizes, onChange, raffleName, locked, problems }: 
         })}
       </ol>
 
-      {problems.prizes && <p className="text-[12px] font-semibold">⚠ {problems.prizes}</p>}
+      {problems.prizes && <p className="text-[12px] font-semibold"><AlertTriangle size={13} aria-hidden className="mr-1 inline-block -translate-y-px" />{problems.prizes}</p>}
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <Button icon={<Plus size={15} />} disabled={total >= MAX_PRIZES} onClick={add}>

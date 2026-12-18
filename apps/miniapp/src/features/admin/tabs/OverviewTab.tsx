@@ -1,6 +1,6 @@
 import type { AdminOverview } from '@raffwin/shared/admin-types'
 import { RefreshCw } from 'lucide-react'
-import { fmt, naira, when, useLoad } from '../hooks'
+import { fmt, naira, nairaPerRaff, when, useLoad } from '../hooks'
 import { Badge, Button, Card, Err, KeyValues, Loading, Stat, TabHeading } from '../ui'
 import { AlertsPanel } from './AlertsPanel'
 
@@ -30,7 +30,7 @@ export function OverviewTab({ can }: { can: string[] }) {
         <div className="grid gap-4">
           <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
             <Stat label="Players" value={fmt(o.users.total)} sub={`${fmt(o.users.signedUpToday)} new today · ${fmt(o.users.activeLast7Days)} active in 7 days`} />
-            <Stat label="Raised (all time)" value={naira(o.raised.naira)} sub={`${fmt(o.raised.raffs)} Raffs at ${naira(o.raised.nairaPerRaff)} each`} />
+            <Stat label="Raised (all time)" value={naira(o.raised.naira)} sub={`${fmt(o.raised.raffs)} Raffs at ${nairaPerRaff(o.raised.nairaPerRaff)} each`} />
             <Stat label="Entries today" value={fmt(o.entries.today)} sub={`${fmt(o.entries.raffsToday)} Raffs`} />
             <Stat label="Raffles" value={`${o.raffles.open} live`} sub={`${o.raffles.drafts} draft${o.raffles.drafts === 1 ? '' : 's'}`} />
           </div>
@@ -76,8 +76,8 @@ export function OverviewTab({ can }: { can: string[] }) {
           <Card title="Rate now" subtitle="The price of one Raff on the sales site this hour, moved from the base set in Settings.">
             <KeyValues
               rows={[
-                ['1 Raff', naira(o.rate.nairaPerRaff), 'strong'],
-                ['Base', naira(o.rate.baseNairaPerRaff)],
+                ['1 Raff', nairaPerRaff(o.rate.nairaPerRaff), 'strong'],
+                ['Base', nairaPerRaff(o.rate.baseNairaPerRaff)],
                 ['Move this hour', `${o.rate.movePct > 0 ? '+' : ''}${o.rate.movePct}%`],
                 ['Until', when(o.rate.expiresAt)],
               ]}

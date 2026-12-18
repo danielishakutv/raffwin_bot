@@ -64,7 +64,9 @@ function Dots() {
 export function TabHeading({ title, sub, aside }: { title: string; sub?: ReactNode; aside?: ReactNode }) {
   return (
     <div className="mb-4 flex flex-wrap items-center gap-3">
-      <div className="min-w-0 flex-1">
+      {/* A real basis: with flex-1 alone (basis 0) the row never wraps, and a wide aside squeezes the title
+          into one word a line. Now the aside drops below on a narrow screen. */}
+      <div className="min-w-0 flex-[1_1_16rem]">
         <h2 className="text-[20px] font-extrabold tracking-tight">{title}</h2>
         {sub && <p className="text-[12.5px] leading-snug text-neutral-600">{sub}</p>}
       </div>
