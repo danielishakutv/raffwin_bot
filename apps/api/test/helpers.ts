@@ -47,7 +47,8 @@ export async function isolatedSchema(label: string): Promise<string> {
 
 /**
  * The app on the run's schema (or opts.schema), with:
- *   TELEGRAM_LOGIN=full, so the Telegram sign-in tests keep working;
+ *   TELEGRAM_LOGIN=full, so the Telegram sign-in tests keep working (legacy,
+ *   with an https CORS origin, when NODE_ENV is staging or production);
  *   recording fakes on ctx.channels.sms and ctx.channels.email (also returned
  *   as `sms` and `email`): read sms.codeFor(phone) / email.codeFor(address)
  *   for the one-time code a flow sent, or script a failure with failNext.
@@ -56,6 +57,8 @@ export async function isolatedSchema(label: string): Promise<string> {
 export function testApp(overrides: Partial<Record<keyof Config, string>> = {}, opts: { schema?: string } = {}) {
   const handle = createDb(inject('testDatabaseUrl'), { searchPath: opts.schema ?? inject('testSchema'), max: 4 })
   afterAll(() => handle.close())
+  // A staging or production app refuses TELEGRAM_LOGIN=full and http origins (config.ts), so it gets what a server would have
+  const serverLike = overrides.NODE_ENV === 'staging' || overrides.NODE_ENV === 'production'
   const config = loadConfig({
     NODE_ENV: 'test',
     DATABASE_URL: inject('testDatabaseUrl'),
@@ -64,7 +67,8 @@ export function testApp(overrides: Partial<Record<keyof Config, string>> = {}, o
     JWT_SECRET: 'x'.repeat(48),
     IP_HASH_SALT: 'test-salt-test-salt',
     ADMIN_DATA_KEY: TEST_ADMIN_DATA_KEY,
-    TELEGRAM_LOGIN: 'full',
+    TELEGRAM_LOGIN: serverLike ? 'legacy' : 'full',
+    ...(serverLike ? { CORS_ORIGINS: 'https://app.raffwin.test' } : {}),
     ...overrides,
   })
   const clock = new Clock()
