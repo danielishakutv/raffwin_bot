@@ -272,6 +272,10 @@ describe('lib helpers', () => {
     )
     expect(out).toContain('request')
     expect(out).not.toMatch(/SECRET|987654/)
+    // Wildcards: the same names in any object one level down
+    log.warn({ body: { master: 'SECRET-MASTER', newPassword: 'SECRET-NEW' }, call: { api_key: 'SECRET-TERMII', secretKey: 'SECRET-PAYSTACK', apiKey: 'SECRET-KEY', token: 'SECRET-TOKEN' } }, 'wildcards')
+    expect(out).toContain('wildcards')
+    expect(out).not.toMatch(/SECRET|987654/)
   })
 })
 

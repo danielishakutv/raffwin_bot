@@ -27,6 +27,15 @@ export const REDACT_PATHS: readonly string[] = [
   'req.body.token',
   'req.body.secrets',
   'req.query.token',
+  // Spec 8.1.16: the same names one level down in any logged object (a body, a provider call, an error's details)
+  '*.password',
+  '*.newPassword',
+  '*.master',
+  '*.code',
+  '*.token',
+  '*.apiKey',
+  '*.api_key',
+  '*.secretKey',
 ]
 
 export function loggerOptions(config: Pick<Config, 'LOG_LEVEL' | 'NODE_ENV'>): LoggerOptions {

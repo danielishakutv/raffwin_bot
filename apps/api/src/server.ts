@@ -19,22 +19,10 @@ import { termiiSender } from './providers/termii'
 import { zeptoMailSender } from './providers/zeptomail'
 import { startWorkers } from './services/worker'
 
-/**
- * Spec 8.1.16: secrets never reach a log line. lib/logger.ts redacts the
- * request headers, the Set-Cookie answer and the known request body fields;
- * these wildcards add the same field names one level deep in anything the
- * code itself logs (a provider answer, a parsed body, a settings object).
- */
-const SECRET_FIELD_PATHS = ['*.password', '*.newPassword', '*.code', '*.token', '*.apiKey', '*.api_key', '*.secretKey'] as const
-
 const config = loadConfig()
-const baseLogOptions = loggerOptions(config)
-const baseRedact = baseLogOptions.redact
-const redactPaths = Array.isArray(baseRedact) ? baseRedact : (baseRedact?.paths ?? [])
-const log = pino({
-  ...baseLogOptions,
-  redact: { paths: [...new Set([...redactPaths, ...SECRET_FIELD_PATHS])], censor: '[redacted]' },
-})
+// Spec 8.1.16: the redact list (headers, Set-Cookie, body fields and the one-level wildcards) lives in
+// lib/logger.ts, so the test that checks it checks exactly what this process uses
+const log = pino(loggerOptions(config))
 
 const handle = createDb(config.DATABASE_URL, {
   // A PostgreSQL restart ends idle connections; without this the process exited (8 Dec 2026)
