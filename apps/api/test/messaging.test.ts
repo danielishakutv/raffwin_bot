@@ -11,15 +11,17 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { and, eq } from 'drizzle-orm'
+import { and, desc, eq } from 'drizzle-orm'
 import type { Transformer } from 'grammy'
 import { pino } from 'pino'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+import { maskPhone } from '@raffwin/shared'
 import { CLAIM_LINK_PLACEHOLDER, DEFAULT_EMAIL_KINDS, DEFAULT_SMS_KINDS, type BroadcastPreview, type InboxPage } from '@raffwin/shared/messaging'
 import { hashPassword, issueTicket } from '../src/admin/session'
 import { createBot, MOVE_HEADLINE } from '../src/bot/bot'
 import { masterPrompt } from '../src/bot/admin-login'
-import { accountClaimTokens, adminUsers, notifications, outboundMessages, settings, users, type UserRow } from '../src/db/schema'
+import { TEST_SENDS_PER_HOUR } from '../src/admin/messages'
+import { accountClaimTokens, adminUsers, auditLog, notifications, outboundMessages, settings, users, type UserRow } from '../src/db/schema'
 import { newReferralCode } from '../src/lib/crypto'
 import { hashPlayerPassword } from '../src/lib/password-hash'
 import { paystackTestHooks } from '../src/providers/paystack'
@@ -617,6 +619,23 @@ describe('broadcasts on several channels', () => {
     const recorded = await db.select().from(outboundMessages).where(and(eq(outboundMessages.adminId, boss.row.id), eq(outboundMessages.purpose, 'test')))
     expect(recorded.map((r) => r.channel).sort()).toEqual(['email', 'sms'])
     ctx.sendTelegram = undefined
+  })
+
+  it('paid test messages are capped per admin per hour, and the audit row names where each went, masked', async () => {
+    const boss = await admin('super_admin')
+    const test = (testPhone: string) =>
+      http.post('/admin/v1/broadcasts').set(boss.auth).send({ text: 'Test', audience: { type: 'all' }, channels: ['sms'], smsText: 'Test', test: true, testPhone })
+    const phones = Array.from({ length: TEST_SENDS_PER_HOUR + 1 }, () => nigerianPhone())
+    for (const p of phones.slice(0, TEST_SENDS_PER_HOUR)) expect((await test(p)).status).toBe(201)
+    const over = await test(phones[TEST_SENDS_PER_HOUR]!)
+    expect(over.status).toBe(429)
+    expect(over.body.error).toMatchObject({ code: 'RATE_LIMITED' })
+    expect(sms.last(phones[TEST_SENDS_PER_HOUR]!)).toBeNull()
+
+    const [row] = await db.select().from(auditLog).where(and(eq(auditLog.action, 'broadcast.test'), eq(auditLog.adminId, boss.row.id))).orderBy(desc(auditLog.seq)).limit(1)
+    const to = (row!.after as { to: { phone: string; email: string | null; typedIn: boolean } }).to
+    expect(to).toEqual({ phone: maskPhone(phones[TEST_SENDS_PER_HOUR - 1]!), email: null, typedIn: true })
+    expect(JSON.stringify(row!.after)).not.toContain(phones[TEST_SENDS_PER_HOUR - 1]!)
   })
 })
 
