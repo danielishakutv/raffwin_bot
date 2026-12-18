@@ -4,16 +4,27 @@
  * admin approves (approvals.ts).
  *
  * The catalogue (key, label, group, description) is PERMISSION_CATALOGUE in
- * @raffwin/shared/admin-web, spec 4.2 and 8.4.6. A caller is checked with
- * can(caller, permission), where the caller carries its role key and the
- * set that role holds. rolePermissions is the one place that set comes
- * from: today the five built-in roles as migration 0028 seeded them
- * (DEFAULT_ROLES); the roles package makes it read admin_roles (cached),
- * which is why it is async already. super_admin always holds everything.
+ * @raffwin/shared/admin-web, spec 4.2 and 8.4.5. Roles live in the database
+ * (admin_roles, seeded with the five built-in roles by migration 0028) and are
+ * edited in Settings > Roles (admin/roles.ts). A caller is checked with
+ * can(caller, permission), where the caller carries its role key and the set
+ * that role holds.
+ *
+ * rolePermissions is the one place that set comes from. It reads every role
+ * in one query and keeps the result for 10 seconds per database handle; a role
+ * write on this process clears it at once (invalidateRoles), and another
+ * process sees the change within those 10 seconds.
+ *
+ * Fail closed: a role key with no live row (never created, or archived) holds
+ * nothing, and a stored permission the code no longer knows is ignored.
+ * super_admin is the system role and always holds every permission, whatever
+ * its row says.
  */
-import { ADMIN_PERMISSIONS, DEFAULT_ROLES, SUPER_ADMIN_ROLE, type AdminPermission } from '@raffwin/shared/admin-web'
+import { asc } from 'drizzle-orm'
+import { ADMIN_PERMISSIONS, SUPER_ADMIN_ROLE, isAdminPermission, type AdminPermission } from '@raffwin/shared/admin-web'
 import type { AppContext } from '../context'
-import type { AdminRole } from '../db/schema'
+import type { Db } from '../db/client'
+import { adminRoles, type AdminRole, type AdminRoleRow } from '../db/schema'
 
 export type Permission = AdminPermission
 
@@ -29,22 +40,86 @@ export interface PermissionCaller {
 const ALL: ReadonlySet<Permission> = new Set(PERMISSIONS)
 const NONE: ReadonlySet<Permission> = new Set()
 
-/**
- * The five built-in roles. Any other role key (one made in Settings > Roles)
- * holds no permission at all until the roles package reads admin_roles,
- * which fails closed.
- */
-const BUILT_IN: ReadonlyMap<string, ReadonlySet<Permission>> = new Map(DEFAULT_ROLES.map((r) => [r.key, new Set(r.permissions)]))
+/** How long one read of admin_roles is reused (spec 4.2) */
+export const ROLES_CACHE_MS = 10_000
 
-/** The permissions a role holds now */
-export async function rolePermissions(_ctx: Pick<AppContext, 'db'>, role: AdminRole): Promise<ReadonlySet<Permission>> {
+/** One role as the permission checks see it */
+export interface RoleEntry {
+  key: string
+  name: string
+  /** Only keys the catalogue knows; every permission for super_admin */
+  permissions: ReadonlySet<Permission>
+  /** Has a row that is not archived */
+  live: boolean
+  row: AdminRoleRow
+}
+
+const cache = new WeakMap<Db, { at: number; value: Promise<Map<string, RoleEntry>> }>()
+
+function toEntry(row: AdminRoleRow): RoleEntry {
+  const isSuper = row.key === SUPER_ADMIN_ROLE
+  return {
+    key: row.key,
+    name: row.name,
+    permissions: isSuper ? ALL : new Set(row.permissions.filter(isAdminPermission)),
+    live: row.archivedAt === null,
+    row,
+  }
+}
+
+async function loadRoles(db: Db): Promise<Map<string, RoleEntry>> {
+  const rows = await db.select().from(adminRoles).orderBy(asc(adminRoles.createdAt))
+  return new Map(rows.map((r) => [r.key, toEntry(r)]))
+}
+
+/**
+ * Every role, keyed by role key, at most ROLES_CACHE_MS old. A failed read is
+ * not kept, so the next request tries again instead of serving an error for
+ * ten seconds.
+ */
+export function allRoles(ctx: Pick<AppContext, 'db' | 'now'>): Promise<Map<string, RoleEntry>> {
+  const now = ctx.now()
+  const hit = cache.get(ctx.db)
+  if (hit && now - hit.at < ROLES_CACHE_MS && now >= hit.at) return hit.value
+  const value = loadRoles(ctx.db)
+  cache.set(ctx.db, { at: now, value })
+  value.catch(() => {
+    // Forget the failed read so the next call goes to the database again; the caller still gets the rejection
+    if (cache.get(ctx.db)?.value === value) cache.delete(ctx.db)
+  })
+  return value
+}
+
+/** After any write to admin_roles or to an admin's role: the next check reads the database */
+export function invalidateRoles(ctx: Pick<AppContext, 'db'>): void {
+  cache.delete(ctx.db)
+}
+
+/** The role's row as the checks see it, or null when the key has no row at all */
+export async function roleEntry(ctx: Pick<AppContext, 'db' | 'now'>, role: AdminRole): Promise<RoleEntry | null> {
+  return (await allRoles(ctx)).get(role) ?? null
+}
+
+/** The permissions a role holds now: none without a live row; super_admin always everything */
+export async function rolePermissions(ctx: Pick<AppContext, 'db'> & Partial<Pick<AppContext, 'now'>>, role: AdminRole): Promise<ReadonlySet<Permission>> {
   if (role === SUPER_ADMIN_ROLE) return ALL
-  return BUILT_IN.get(role) ?? NONE
+  const entry = await roleEntry({ db: ctx.db, now: ctx.now ?? Date.now }, role)
+  return entry?.live ? entry.permissions : NONE
+}
+
+/** The role's name as it reads now; the key itself when it has no row */
+export async function roleName(ctx: Pick<AppContext, 'db' | 'now'>, role: AdminRole): Promise<string> {
+  return (await roleEntry(ctx, role))?.name ?? role
 }
 
 /** A caller for an admin row loaded outside a request (approvals, workers) */
-export async function callerForRole(ctx: Pick<AppContext, 'db'>, role: AdminRole): Promise<PermissionCaller> {
+export async function callerForRole(ctx: Pick<AppContext, 'db'> & Partial<Pick<AppContext, 'now'>>, role: AdminRole): Promise<PermissionCaller> {
   return { role, permissions: await rolePermissions(ctx, role) }
+}
+
+/** The system role: every permission, and the only one that may touch super admin accounts */
+export function isSuperRole(role: AdminRole): boolean {
+  return role === SUPER_ADMIN_ROLE
 }
 
 export function can(caller: PermissionCaller, permission: Permission): boolean {

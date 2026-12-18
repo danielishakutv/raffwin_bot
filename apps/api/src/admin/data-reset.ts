@@ -10,6 +10,15 @@
  *   delete player  removes one player and everything that is theirs, so the
  *                  same Telegram account can sign up again as brand new.
  *
+ * Web platform tables (spec 8.4.8): the players and finance parts and Delete
+ * player also remove top-up orders and their payment events (events, then
+ * orders, then the purchases they point at); test_money removes only the
+ * orders that never became a purchase, because it keeps every purchase. The
+ * players part and Delete player also remove the player's sign-in challenges,
+ * account links and the record of messages sent to them. Delete player is
+ * refused while one of the player's orders is pending or flagged (money may
+ * still arrive or be in question). The Books are never cleared by any part.
+ *
  * Both take a pg_dump first (RESET_BACKUP_DIR) and refuse to run without it,
  * so a wrong tap can be undone by restoring that file. The rows really go: the
  * guard triggers (migration 0018) let them through only inside a transaction
@@ -206,6 +215,15 @@ export async function resetData(ctx: AppContext, adminId: string, input: ResetIn
 
     // Money records, children before the ledger lines they point at
     if (P || R || F || T) deleted.referral_earnings = await rows(tx, sql`delete from referral_earnings`)
+    // Top-up orders point at purchases and their events at the orders: both go first
+    if (P || F) {
+      deleted.payment_events = await rows(tx, sql`delete from payment_events`)
+      deleted.payment_orders = await rows(tx, sql`delete from payment_orders`)
+    } else if (T) {
+      // test_money keeps every purchase, so only the orders that never became one go
+      deleted.payment_events = await rows(tx, sql`delete from payment_events where order_id in (select id from payment_orders where purchase_id is null)`)
+      deleted.payment_orders = await rows(tx, sql`delete from payment_orders where purchase_id is null`)
+    }
     if (P || F || T) {
       deleted.raffs_transfers = await rows(tx, sql`delete from raffs_transfers`)
       if (!T) deleted.purchases = await rows(tx, sql`delete from purchases`)
@@ -264,6 +282,10 @@ export async function resetData(ctx: AppContext, adminId: string, input: ResetIn
       deleted.addresses = await rows(tx, sql`delete from addresses`)
       deleted.delivery_points = await rows(tx, sql`delete from delivery_points`)
       deleted.referral_hints = await rows(tx, sql`delete from referral_hints`)
+      // Players' sign-in codes and account links; an admin's own-email codes stay with the admins
+      deleted.auth_challenges = await rows(tx, sql`delete from auth_challenges where admin_id is null`)
+      deleted.account_claim_tokens = await rows(tx, sql`delete from account_claim_tokens`)
+      deleted.outbound_messages = await rows(tx, sql`delete from outbound_messages where user_id is not null`)
       await tx.execute(sql`update users set referred_by_user_id = null where referred_by_user_id is not null`)
       deleted.users = await rows(tx, sql`delete from users`)
     } else if (F) {
@@ -311,25 +333,30 @@ export interface DeletePlayerInput {
   reason: string
 }
 
-/** What must be typed to delete this player: the username, or the Telegram id when they never chose one */
-export const playerConfirmation = (u: { username: string | null; telegramId: number }) => u.username ?? String(u.telegramId)
+/** What must be typed to delete this player: the username, else the Telegram id, else the player id */
+export const playerConfirmation = (u: { id: string; username: string | null; telegramId: number | null }) =>
+  u.username ?? (u.telegramId !== null ? String(u.telegramId) : u.id)
+
+/** Orders whose money may still arrive or is in question: a player with one cannot be deleted */
+const OPEN_ORDER_STATUSES = sql`('pending', 'flagged')`
 
 export async function deletePlayer(ctx: AppContext, adminId: string, userId: string, input: DeletePlayerInput, ipHash: string | null): Promise<AdminResetResult> {
   const found = (await ctx.db.execute(sql`select id, telegram_id, username, tg_username, balance_cache from users where id = ${userId}`)).rows[0] as
     | {
         id: string
-        telegram_id: string | number
+        telegram_id: string | number | null
         username: string | null
         tg_username: string | null
         balance_cache: number
       }
     | undefined
   if (!found) throw new HttpError('NOT_FOUND', 'No such player.')
-  const telegramId = Number(found.telegram_id)
-  const expected = playerConfirmation({ username: found.username, telegramId })
-  if (input.confirm.replace(/^@/, '').toLowerCase() !== expected.toLowerCase()) {
+  const telegramId = found.telegram_id === null ? null : Number(found.telegram_id)
+  const expected = playerConfirmation({ id: found.id, username: found.username, telegramId })
+  if (input.confirm.trim().replace(/^@/, '').toLowerCase() !== expected.toLowerCase()) {
     throw new HttpError('INVALID_INPUT', `Type ${expected} exactly to confirm.`, { confirm: `Type ${expected}` })
   }
+  await refuseOpenOrders(ctx.db, userId)
   const backupFile = await takeBackup(ctx, 'player-delete')
   const at = new Date(ctx.now())
   const deleted: Record<string, number> = {}
@@ -339,6 +366,8 @@ export async function deletePlayer(ctx: AppContext, adminId: string, userId: str
     await openGuards(tx)
     const locked = await rows(tx, sql`select 1 from users where id = ${userId} for update`)
     if (!locked) throw new HttpError('NOT_FOUND', 'No such player.')
+    // Again under the lock: an order may have been started while the backup ran
+    await refuseOpenOrders(tx, userId)
     // Raffles they hold tickets in and that are not drawn yet: locked like an entry would, then renumbered
     const open = (
       await tx.execute(
@@ -355,6 +384,9 @@ export async function deletePlayer(ctx: AppContext, adminId: string, userId: str
     deleted.notifications = await rows(tx, sql`delete from notifications where user_id = ${userId}`)
     deleted.referral_earnings = await rows(tx, sql`delete from referral_earnings where referrer_user_id = ${userId} or referred_user_id = ${userId}`)
     deleted.raffs_transfers = await rows(tx, sql`delete from raffs_transfers where from_user_id = ${userId} or to_user_id = ${userId}`)
+    // Their top-up orders (events first) point at their purchases
+    deleted.payment_events = await rows(tx, sql`delete from payment_events where order_id in (select id from payment_orders where user_id = ${userId})`)
+    deleted.payment_orders = await rows(tx, sql`delete from payment_orders where user_id = ${userId}`)
     deleted.purchases = await rows(tx, sql`delete from purchases where user_id = ${userId}`)
     updated.vouchers = await rows(tx, sql`update vouchers set redeemed_by_user_id = null, ledger_id = null where redeemed_by_user_id = ${userId}`)
     deleted.comeback_offers = await rows(tx, sql`delete from comeback_offers where user_id = ${userId}`)
@@ -372,7 +404,10 @@ export async function deletePlayer(ctx: AppContext, adminId: string, userId: str
     deleted.sessions = await rows(tx, sql`delete from sessions where user_id = ${userId}`)
     deleted.addresses = await rows(tx, sql`delete from addresses where user_id = ${userId}`)
     deleted.delivery_points = await rows(tx, sql`delete from delivery_points where user_id = ${userId}`)
-    deleted.referral_hints = await rows(tx, sql`delete from referral_hints where telegram_id = ${telegramId}`)
+    deleted.referral_hints = telegramId === null ? 0 : await rows(tx, sql`delete from referral_hints where telegram_id = ${telegramId}`)
+    deleted.auth_challenges = await rows(tx, sql`delete from auth_challenges where user_id = ${userId}`)
+    deleted.account_claim_tokens = await rows(tx, sql`delete from account_claim_tokens where user_id = ${userId}`)
+    deleted.outbound_messages = await rows(tx, sql`delete from outbound_messages where user_id = ${userId}`)
     updated.referred_players = await rows(tx, sql`update users set referred_by_user_id = null, referred_at = null where referred_by_user_id = ${userId}`)
     deleted.users = await rows(tx, sql`delete from users where id = ${userId}`)
 
@@ -397,6 +432,13 @@ export async function deletePlayer(ctx: AppContext, adminId: string, userId: str
   forgetRaffles(ctx.cache)
   ctx.log.warn({ adminId, userId, backupFile, deleted }, 'player deleted')
   return { backupFile, deleted, updated }
+}
+
+async function refuseOpenOrders(db: Pick<Tx, 'execute'>, userId: string): Promise<void> {
+  const open = (await db.execute(sql`select count(*)::int as n from payment_orders where user_id = ${userId} and status in ${OPEN_ORDER_STATUSES}`)).rows[0] as { n: number } | undefined
+  if ((open?.n ?? 0) > 0) {
+    throw new HttpError('INVALID_INPUT', 'This player has a top-up that is still pending or flagged. Resolve it in Payments first, then delete the player.')
+  }
 }
 
 /**

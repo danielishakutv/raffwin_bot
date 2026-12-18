@@ -1,12 +1,26 @@
 /**
- * Browser (desktop) admin sign-in, decision of 17 Oct. The same three secrets
- * as the bot sign-in (master password, admin username, admin password), and
- * possession proved by a 6-digit code the bot sends to the Telegram account
- * bound to that admin (bound on their first bot sign-in; an unbound admin
- * cannot use the browser at all).
+ * Admin sign-in in a browser: the decision of 17 Oct, made independent of
+ * Telegram on 17 Dec (spec 4.1, 8.4.1 and 8.4.3). The same three secrets
+ * (master password, admin username, admin password), then a second step that
+ * depends on what the admin has, strongest first:
  *
- *   POST /auth/web/start   secrets -> challenge (code DM'd, 5 minutes)
- *   POST /auth/web/verify  challenge + code -> bearer token, channel 'browser'
+ *   totp      an authenticator app is confirmed: its 6-digit code (replay-
+ *             protected by totp_last_step), or one of the ten recovery codes;
+ *   email     the admin has an email on record and ZeptoMail is switched on:
+ *             a 6-digit code by email (a right code also marks the address
+ *             verified). If the send fails and the bot can reach the admin,
+ *             the code goes by Telegram instead;
+ *   telegram  the bot is configured and the admin's Telegram account is bound:
+ *             the code by Telegram, as before (lets the current owner in on
+ *             day one);
+ *   enrol     none of the above, and the admin has never completed a sign-in
+ *             or was reset from the server shell (admin:reset-2fa): set up an
+ *             authenticator now, and its first code finishes the sign-in.
+ * Any other admin with no deliverable second step gets 409 NOT_READY naming
+ * the cause.
+ *
+ *   POST /auth/web/start   secrets -> challenge { method, sentTo?, enrol? } (5 minutes; 10 to enrol)
+ *   POST /auth/web/verify  challenge + code or recovery code -> bearer token, channel 'browser'
  *
  * Every refusal gets one generic answer, a security event (kind admin_web_*)
  * and an audit row. Both argon2 checks always run, with a dummy hash for an
@@ -19,41 +33,49 @@
  *    unknown usernames lock by the same rule, read from the security events
  *    (admin_users.failed_logins and locked_until are display only), so a lock
  *    reveals nothing about who exists;
- *  - 5 wrong codes burn a challenge; 5 codes per admin per hour; 10 wrong codes
- *    for one admin in an hour, across challenges, close browser sign-in for
- *    that admin for the hour.
+ *  - 5 wrong codes burn a challenge; 5 challenges per admin per hour; 10 wrong
+ *    codes for one admin in an hour, across challenges and methods, close
+ *    browser sign-in for that admin for the hour.
  *
  * Each attempt runs in one transaction that first takes advisory locks on the
  * connection and on the username (always in that order), then reads the
  * counts, checks, and records the failure before committing. Concurrent
  * attempts therefore queue, and none is evaluated on counts that miss another.
  * Every write inside goes through that transaction, so a waiting attempt never
- * needs a second pool connection from the one holding the lock.
+ * needs a second pool connection from the one holding the lock: whatever must
+ * be read through ctx.db (whether email is set up) is read before it starts.
  */
-import { randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto'
+import { randomBytes, randomInt, randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import { and, eq, gt, gte, isNull, like, sql } from 'drizzle-orm'
 import type { Request } from 'express'
 import { webLoginStartBody, webLoginVerifyBody } from '@raffwin/shared/admin-schemas'
 import type { AdminWebLoginChallenge } from '@raffwin/shared/admin-types'
+import type { AdminSecondStep } from '@raffwin/shared/admin-web'
+import { maskEmail } from '@raffwin/shared'
 import type { AppContext, RequestMeta } from '../context'
 import { adminUsers, adminWebLogins, securityEvents, type AdminUserRow } from '../db/schema'
-import { hashIp, sha256Hex } from '../lib/crypto'
+import { newTotpSecret, otpauthUri, verifyTotp } from '../lib/admin-crypto'
+import { isProviderError } from '../lib/channels'
+import { hashIp, sameHex, sha256Hex } from '../lib/crypto'
 import { HttpError } from '../lib/http-error'
 import { requestMeta } from '../http/middleware'
 import type { Tx } from '../services/ledger'
 import { appendAudit } from './audit'
 import { registerDevice } from './devices'
-import { hashPassword, openSession, verifyPassword, type AdminLogin } from './session'
+import { adminEmailReady, emailAdmin, hashPassword, openSession, telegramAdmin, verifyPassword, type AdminLogin } from './session'
 import { masterHashOf } from './password-reset'
+import { checkTotp, confirmAuthenticator, dataKey, isEnrolled, openSecret, sealSecret, spendRecoveryCode, totpAccount } from './totp'
 
 export const CODE_MINUTES = 5
+/** Scanning a QR code and typing the first code takes longer than reading a code */
+export const ENROL_MINUTES = 10
 const MAX_CODE_ATTEMPTS = 5
 const MAX_FAILED_LOGINS = 5
 const LOCK_MINUTES = 60
 /** admin_web_* security events from one connection in the last hour before it is refused outright */
 export const IP_EVENTS_PER_HOUR = 10
-/** Codes sent to one admin in the last hour; the next start is refused */
+/** Challenges (codes sent, authenticator prompts) for one admin in the last hour; the next start is refused */
 export const CODES_PER_ADMIN_PER_HOUR = 5
 /** Wrong codes for one admin in the last hour, across challenges, that close browser sign-in for the hour */
 export const WRONG_CODES_PER_ADMIN_PER_HOUR = 10
@@ -61,14 +83,17 @@ export const WRONG_CODES_PER_ADMIN_PER_HOUR = 10
 const WEB_LOCK_SPACE = 727210
 
 const GENERIC = 'Those details are not right.'
-const UNBOUND = 'Sign in once from the bot in Telegram first, so a code can reach you.'
-const LOCKED = 'Too many failed sign-ins for this admin. Wait an hour and try again, or sign in from the bot.'
+const LOCKED = 'Too many failed sign-ins for this admin. Wait an hour and try again.'
 const IP_LIMITED = 'Too many sign-in attempts from this connection. Wait an hour and try again.'
-const CODES_LIMITED = 'Too many codes were sent for this admin in the last hour. Wait an hour, or sign in from the bot.'
-const CODE_LOCKED =
-  'Too many wrong codes for this admin. Browser sign-in is closed for an hour; sign in from the bot, and change your password if this was not you.'
+const CODES_LIMITED = 'Too many sign-in codes were asked for this admin in the last hour. Wait an hour and try again.'
+const CODE_LOCKED = 'Too many wrong codes for this admin. Sign-in is closed for an hour; change your password if this was not you.'
 const CODE_GONE = 'That code has expired or was already used. Sign in again for a new code.'
-
+/** Every secret was right but nothing can carry a second step to this admin (spec 8.4.3) */
+const NO_SECOND_STEP = {
+  no_key: 'This server cannot store an authenticator yet (ADMIN_DATA_KEY is missing). Ask whoever runs the server to add it.',
+  nothing:
+    'There is no way to send you a sign-in code: add an email to your account or set up an authenticator app. Ask a super admin, or run admin:reset-2fa on the server to set up an authenticator at your next sign-in.',
+} as const
 let dummyHash: Promise<string> | null = null
 /** A real argon2id hash (same cost as real ones) of a random secret, checked when the username is unknown */
 function dummyPasswordHash(): Promise<string> {
@@ -81,12 +106,6 @@ function dummyPasswordHash(): Promise<string> {
 
 function codeHash(challengeId: string, code: string): string {
   return sha256Hex(`${challengeId}:${code}`)
-}
-
-function sameHex(a: string, b: string): boolean {
-  const x = Buffer.from(a, 'hex')
-  const y = Buffer.from(b, 'hex')
-  return x.length === y.length && x.length > 0 && timingSafeEqual(x, y)
 }
 
 /** "@ada***" from the bound Telegram username, or a neutral phrase when there is none */
@@ -223,8 +242,8 @@ async function recentUsernameFailures(ctx: AppContext, tx: Tx, key: string): Pro
         gte(securityEvents.occurredAt, hourAgo(ctx)),
         like(securityEvents.kind, 'admin\\_web\\_login\\_%'),
         // Attempts while locked do not count, or the lock would slide for as long as someone keeps trying;
-        // unbound means every secret was right
-        sql`${securityEvents.kind} not in ('admin_web_login_locked', 'admin_web_login_unbound')`,
+        // unbound and no_second_step mean every secret was right
+        sql`${securityEvents.kind} not in ('admin_web_login_locked', 'admin_web_login_unbound', 'admin_web_login_no_second_step')`,
         sql`${securityEvents.details}->>'usernameKey' = ${key}`,
       ),
     )
@@ -258,22 +277,35 @@ async function recentWrongCodes(ctx: AppContext, tx: Tx, adminId: string): Promi
   return { n: row?.n ?? 0, lockedOut: row?.lockedOut ?? false }
 }
 
+/** Which second step this admin gets now (spec 4.1 with 8.4.1 and 8.4.3), or why there is none */
+function chooseSecondStep(
+  ctx: AppContext,
+  a: AdminUserRow,
+  emailOn: boolean,
+): { method: AdminSecondStep } | { method: null; cause: keyof typeof NO_SECOND_STEP } {
+  if (isEnrolled(a)) return { method: 'totp' }
+  if (a.email && emailOn) return { method: 'email' }
+  if (ctx.sendTelegram && a.telegramId !== null) return { method: 'telegram' }
+  if (a.lastLoginAt === null || a.enrolAllowed) return dataKey(ctx) ? { method: 'enrol' } : { method: null, cause: 'no_key' }
+  return { method: null, cause: 'nothing' }
+}
+
 type StartOutcome =
   | { kind: 'ip_limited' }
   | { kind: 'locked'; adminId: string | null }
   | { kind: 'failed'; adminId: string | null; reason: string; locked: boolean }
-  | { kind: 'unbound' | 'codes_limited' | 'code_locked'; adminId: string }
-  | { kind: 'challenge'; admin: AdminUserRow; challengeId: string; code: string; expiresAt: number }
+  | { kind: 'codes_limited' | 'code_locked'; adminId: string }
+  | { kind: 'no_second_step'; adminId: string; cause: keyof typeof NO_SECOND_STEP }
+  | { kind: 'challenge'; admin: AdminUserRow; challengeId: string; method: AdminSecondStep; code: string | null; enrolSecret: string | null; expiresAt: number }
 
 /**
- * Step 1: the three secrets. On success a 6-digit code goes to the admin's
- * bound Telegram account and the browser gets a challenge id to send it with.
+ * Step 1: the three secrets. On success the challenge says how the second
+ * step is done; for email and telegram a 6-digit code has been sent.
  */
 export async function startWebLogin(ctx: AppContext, req: Request): Promise<AdminWebLoginChallenge> {
   const masterHash = await masterHashOf(ctx)
-  const send = ctx.sendTelegram
-  if (!masterHash || !send) {
-    throw new HttpError('NOT_READY', 'Browser sign-in is not set up on this server. Sign in from the bot in Telegram.')
+  if (!masterHash) {
+    throw new HttpError('NOT_READY', 'Admin sign-in is switched off on this server: no master password is set. Ask whoever runs the server.')
   }
   const body = webLoginStartBody.parse(req.body)
   const base = requestMeta(ctx, req)
@@ -281,6 +313,8 @@ export async function startWebLogin(ctx: AppContext, req: Request): Promise<Admi
   const handle = body.username.trim().toLowerCase()
   const key = usernameKey(ctx, handle)
   const dummy = await dummyPasswordHash()
+  // Read before the transaction: it goes through ctx.db (see the note at the top)
+  const emailOn = await adminEmailReady(ctx)
 
   const outcome = await ctx.db.transaction(async (tx): Promise<StartOutcome> => {
     await lockConnection(tx, meta)
@@ -340,10 +374,11 @@ export async function startWebLogin(ctx: AppContext, req: Request): Promise<Admi
     }
     const a = admin as AdminUserRow
 
-    // Every secret was right. Without a bound Telegram account there is nowhere to send the code.
-    if (a.telegramId === null) {
-      await webEvent(ctx, tx, meta, 'admin_web_login_unbound', 'medium', { adminId: a.id })
-      return { kind: 'unbound', adminId: a.id }
+    // Every secret was right. Is there a second step that can reach this admin?
+    const step = chooseSecondStep(ctx, a, emailOn)
+    if (step.method === null) {
+      await webEvent(ctx, tx, meta, 'admin_web_login_no_second_step', 'medium', { adminId: a.id, cause: step.cause })
+      return { kind: 'no_second_step', adminId: a.id, cause: step.cause }
     }
     if ((await recentWrongCodes(ctx, tx, a.id)).lockedOut) {
       await webEvent(ctx, tx, meta, 'admin_web_code_locked', 'high', { adminId: a.id, step: 'start' })
@@ -356,8 +391,11 @@ export async function startWebLogin(ctx: AppContext, req: Request): Promise<Admi
     }
 
     const challengeId = randomUUID()
-    const code = String(randomInt(0, 1_000_000)).padStart(6, '0')
-    // Only the newest code works: any earlier open challenge of this admin ends now
+    const sends = step.method === 'email' || step.method === 'telegram'
+    const code = sends ? String(randomInt(0, 1_000_000)).padStart(6, '0') : null
+    const enrolSecret = step.method === 'enrol' ? newTotpSecret() : null
+    const expiresAt = now + (step.method === 'enrol' ? ENROL_MINUTES : CODE_MINUTES) * 60_000
+    // Only the newest challenge works: any earlier open one of this admin ends now
     await tx
       .update(adminWebLogins)
       .set({ expiresAt: new Date(now) })
@@ -365,27 +403,35 @@ export async function startWebLogin(ctx: AppContext, req: Request): Promise<Admi
     await tx.insert(adminWebLogins).values({
       id: challengeId,
       adminId: a.id,
-      codeHash: codeHash(challengeId, code),
+      method: step.method,
+      codeHash: code ? codeHash(challengeId, code) : null,
+      // Sealed with ADMIN_DATA_KEY: the offered secret becomes the admin's only on a right first code
+      enrolSecretEnc: enrolSecret ? sealSecret(ctx, enrolSecret) : null,
+      sentTo: step.method === 'email' ? maskEmail(a.email as string) : step.method === 'telegram' ? maskedTelegram(a.telegramUsername) : null,
       ipHash: meta.ipHash,
       userAgent: meta.userAgent?.slice(0, 400) ?? null,
-      expiresAt: new Date(now + CODE_MINUTES * 60_000),
+      expiresAt: new Date(expiresAt),
     })
     await appendAudit(tx, {
       adminId: a.id,
       action: 'admin.web.challenge',
       targetType: 'admin',
       targetId: a.id,
-      after: { challengeId },
+      after: { challengeId, method: step.method },
       ipHash: meta.ipHash,
     })
-    return { kind: 'challenge', admin: a, challengeId, code, expiresAt: now + CODE_MINUTES * 60_000 }
+    return { kind: 'challenge', admin: a, challengeId, method: step.method, code, enrolSecret, expiresAt }
   })
 
   if (outcome.kind !== 'challenge') {
     const adminId = outcome.kind === 'ip_limited' ? null : outcome.adminId
-    const reason =
-      outcome.kind === 'ip_limited' ? 'ip_rate_limited' : outcome.kind === 'failed' ? outcome.reason : outcome.kind
-    const details = { step: 'start', reason, ...(outcome.kind === 'failed' ? { locked: outcome.locked } : {}) }
+    const reason = outcome.kind === 'ip_limited' ? 'ip_rate_limited' : outcome.kind === 'failed' ? outcome.reason : outcome.kind
+    const details = {
+      step: 'start',
+      reason,
+      ...(outcome.kind === 'failed' ? { locked: outcome.locked } : {}),
+      ...(outcome.kind === 'no_second_step' ? { cause: outcome.cause } : {}),
+    }
     await auditWeb(ctx, { adminId, action: 'admin.web.failed', details, ipHash: meta.ipHash })
     switch (outcome.kind) {
       case 'ip_limited':
@@ -396,49 +442,108 @@ export async function startWebLogin(ctx: AppContext, req: Request): Promise<Admi
         throw new HttpError('RATE_LIMITED', CODE_LOCKED)
       case 'codes_limited':
         throw new HttpError('RATE_LIMITED', CODES_LIMITED)
-      case 'unbound':
-        throw new HttpError('AUTH_INVALID', UNBOUND)
+      case 'no_second_step':
+        throw new HttpError('NOT_READY', NO_SECOND_STEP[outcome.cause])
       default:
         throw new HttpError('AUTH_INVALID', GENERIC)
     }
   }
 
-  const { admin: a, challengeId, code, expiresAt } = outcome
+  const { admin: a, challengeId, expiresAt } = outcome
+  let method = outcome.method
+  let sentTo: string | undefined
+  if (outcome.code) {
+    const delivered = await deliverCode(ctx, meta, a, challengeId, outcome.code, method as 'email' | 'telegram')
+    method = delivered.method
+    sentTo = delivered.sentTo
+  }
+  // Recorded on purpose: someone holding all three secrets is worth an admin's attention,
+  // and it counts toward this connection's hourly limit, which also caps codes sent from here
+  await ctx.db.transaction((tx) =>
+    webEvent(ctx, tx, meta, outcome.code ? 'admin_web_code_sent' : 'admin_web_second_step', 'medium', { adminId: a.id, challengeId, method }, 'none'),
+  )
+  return {
+    challengeId,
+    expiresAt,
+    method,
+    ...(sentTo ? { sentTo } : {}),
+    ...(outcome.enrolSecret ? { enrol: { secret: outcome.enrolSecret, otpauthUri: otpauthUri(outcome.enrolSecret, totpAccount(a)) } } : {}),
+  }
+}
+
+/** Ends a challenge whose code could not be delivered */
+async function expireChallenge(ctx: AppContext, challengeId: string): Promise<void> {
+  await ctx.db.update(adminWebLogins).set({ expiresAt: new Date(ctx.now()) }).where(eq(adminWebLogins.id, challengeId))
+}
+
+/**
+ * Sends the code by email, or by Telegram. An email that fails with a
+ * ProviderError goes by Telegram instead when the bot can reach the admin
+ * (spec 8.4.1); the challenge row is moved to 'telegram' so the "sent to"
+ * line and the audit say where it really went.
+ */
+async function deliverCode(
+  ctx: AppContext,
+  meta: WebMeta,
+  a: AdminUserRow,
+  challengeId: string,
+  code: string,
+  method: 'email' | 'telegram',
+): Promise<{ method: 'email' | 'telegram'; sentTo: string }> {
+  const telegramText = `Browser admin sign-in code: <b>${code}</b>\nValid ${CODE_MINUTES} minutes. If this was not you, do nothing and change your password: someone knows it.`
+  if (method === 'email') {
+    try {
+      await emailAdmin(ctx, {
+        adminId: a.id,
+        to: a.email as string,
+        toName: a.name,
+        subject: `Your Raffle Win admin sign-in code: ${code}`,
+        text: `Your admin sign-in code is ${code}. It works for ${CODE_MINUTES} minutes.\n\nIf you did not just sign in, do nothing and change your password: someone knows it.`,
+        purpose: 'admin_code',
+        refType: 'admin_web_login',
+        refId: challengeId,
+      })
+      return { method: 'email', sentTo: maskEmail(a.email as string) }
+    } catch (error) {
+      const kind = isProviderError(error) ? error.kind : 'unknown'
+      ctx.log.warn({ err: error, adminId: a.id, kind }, 'admin sign-in code: the email could not be sent')
+      await auditWeb(ctx, { adminId: a.id, action: 'admin.web.code_undelivered', details: { challengeId, channel: 'email', kind }, ipHash: meta.ipHash })
+      if (!isProviderError(error) || !ctx.sendTelegram || a.telegramId === null) {
+        await expireChallenge(ctx, challengeId)
+        throw new HttpError('NOT_READY', 'The sign-in code could not be emailed to you. Try again in a minute.', undefined, { status: 502 })
+      }
+      const sentTo = maskedTelegram(a.telegramUsername)
+      await ctx.db.update(adminWebLogins).set({ method: 'telegram', sentTo }).where(eq(adminWebLogins.id, challengeId))
+    }
+  }
   try {
-    await send(
-      a.telegramId as number,
-      `Browser admin sign-in code: <b>${code}</b>\nValid ${CODE_MINUTES} minutes. If this was not you, do nothing and change your password: someone knows it.`,
-      { html: true },
-    )
+    await telegramAdmin(ctx, { adminId: a.id, telegramId: a.telegramId as number, text: telegramText, html: true, purpose: 'admin_code', refType: 'admin_web_login', refId: challengeId })
   } catch (error) {
     ctx.log.error({ err: error, adminId: a.id }, 'browser admin sign-in: the bot could not deliver the code')
-    await ctx.db.update(adminWebLogins).set({ expiresAt: new Date(ctx.now()) }).where(eq(adminWebLogins.id, challengeId))
+    await expireChallenge(ctx, challengeId)
     await auditWeb(ctx, {
       adminId: a.id,
       action: 'admin.web.code_undelivered',
-      details: { challengeId, error: (error instanceof Error ? error.message : String(error)).slice(0, 300) },
+      details: { challengeId, channel: 'telegram', error: (error instanceof Error ? error.message : String(error)).slice(0, 300) },
       ipHash: meta.ipHash,
     })
     throw new HttpError('SERVER_ERROR', 'The bot could not message your Telegram account. Open the bot, press Start, then try again.')
   }
-  // Recorded on purpose: someone holding all three secrets is worth an admin's attention,
-  // and it counts toward this connection's hourly limit, which also caps codes sent from here
-  await ctx.db.transaction((tx) => webEvent(ctx, tx, meta, 'admin_web_code_sent', 'medium', { adminId: a.id, challengeId }, 'none'))
-  return { challengeId, expiresAt, method: 'telegram', sentTo: maskedTelegram(a.telegramUsername) }
+  return { method: 'telegram', sentTo: maskedTelegram(a.telegramUsername) }
 }
 
 type VerifyOutcome =
-  | { kind: 'ok'; admin: AdminUserRow; token: string; expiresAt: number; deviceToken: string | null }
+  | { kind: 'ok'; admin: AdminUserRow; token: string; expiresAt: number; deviceToken: string | null; recoveryCodes: string[] | null }
   | { kind: 'ip_limited' }
   | { kind: 'wrong_code'; adminId: string; attemptsLeft: number; lockedOut: boolean }
   | { kind: 'unknown' | 'used' | 'expired' | 'burned' | 'admin_unavailable' | 'code_locked'; adminId: string | null }
 
-/** Step 2: the code from the bot. Unused, unexpired, fewer than 5 wrong tries -> a browser session. */
+type Answer = { code: string } | { recoveryCode: string }
+
+/** Step 2: the code (or a recovery code). Unused, unexpired, fewer than 5 wrong tries -> a browser session. */
 export async function verifyWebLogin(ctx: AppContext, req: Request): Promise<AdminLogin> {
   const body = webLoginVerifyBody.parse(req.body)
-  // Recovery codes come with the admin sign-in package (spec 4.1); this sign-in takes the code from the bot only
-  const code = body.code
-  if (code === undefined) throw new HttpError('INVALID_INPUT', 'Enter the 6-digit code from the bot.', { code: 'Enter the 6-digit code' })
+  const answer: Answer = body.recoveryCode !== undefined ? { recoveryCode: body.recoveryCode } : { code: body.code as string }
   const base = requestMeta(ctx, req)
   const meta: WebMeta = { ...base, ipKey: ipKeyOf(ctx, req, base) }
   const now = ctx.now()
@@ -449,11 +554,12 @@ export async function verifyWebLogin(ctx: AppContext, req: Request): Promise<Adm
       await webEvent(ctx, tx, meta, 'admin_web_rate_limited', 'high', { step: 'verify' })
       return { kind: 'ip_limited' }
     }
-    const outcome = await checkCode(ctx, tx, meta, body.challengeId, code, now, body.rememberDevice)
+    const outcome = await checkCode(ctx, tx, meta, body.challengeId, answer, now, body.rememberDevice)
     if (outcome.kind === 'ok') return outcome
     const details = {
       challengeId: body.challengeId,
       adminId: outcome.adminId,
+      ...('recoveryCode' in answer ? { recovery: true } : {}),
       ...(outcome.kind === 'wrong_code' ? { attemptsLeft: outcome.attemptsLeft, lockedOut: outcome.lockedOut } : {}),
     }
     const critical = outcome.kind === 'wrong_code' && outcome.lockedOut
@@ -461,7 +567,9 @@ export async function verifyWebLogin(ctx: AppContext, req: Request): Promise<Adm
     return outcome
   })
 
-  if (result.kind === 'ok') return { admin: result.admin, token: result.token, expiresAt: result.expiresAt, deviceToken: result.deviceToken }
+  if (result.kind === 'ok') {
+    return { admin: result.admin, token: result.token, expiresAt: result.expiresAt, deviceToken: result.deviceToken, ...(result.recoveryCodes ? { recoveryCodes: result.recoveryCodes } : {}) }
+  }
   if (result.kind === 'ip_limited') {
     await auditWeb(ctx, { adminId: null, action: 'admin.web.failed', details: { step: 'verify', reason: 'ip_rate_limited' }, ipHash: meta.ipHash })
     throw new HttpError('RATE_LIMITED', IP_LIMITED)
@@ -480,13 +588,47 @@ export async function verifyWebLogin(ctx: AppContext, req: Request): Promise<Adm
   throw new HttpError('AUTH_INVALID', CODE_GONE)
 }
 
+/**
+ * Whether the answer is right for this challenge, given the locked admin row.
+ * Returns the second step the session records, or null for a wrong answer.
+ * A TOTP code moves totp_last_step (replay protection) and a recovery code is
+ * spent, both in the caller's transaction, so a failed sign-in after them
+ * rolls those back too.
+ */
+async function answerIsRight(
+  ctx: AppContext,
+  tx: Tx,
+  c: typeof adminWebLogins.$inferSelect,
+  admin: AdminUserRow,
+  answer: Answer,
+  now: number,
+): Promise<{ step: AdminSecondStep | 'recovery'; enrolStep?: number } | null> {
+  if ('recoveryCode' in answer) {
+    // Recovery codes stand in for the authenticator, so they work only where it is asked for
+    if (c.method !== 'totp' || !isEnrolled(admin)) return null
+    return (await spendRecoveryCode(tx, admin.id, answer.recoveryCode, new Date(now))) ? { step: 'recovery' } : null
+  }
+  switch (c.method) {
+    case 'totp':
+      return (await checkTotp(ctx, tx, admin, answer.code)) ? { step: 'totp' } : null
+    case 'enrol': {
+      if (!c.enrolSecretEnc) return null
+      const step = verifyTotp(openSecret(ctx, c.enrolSecretEnc), answer.code, now, null)
+      return step === null ? null : { step: 'enrol', enrolStep: step }
+    }
+    default:
+      // email or telegram: the code that was sent
+      return c.codeHash !== null && sameHex(c.codeHash, codeHash(c.id, answer.code)) ? { step: c.method } : null
+  }
+}
+
 /** The challenge checks, inside verify's transaction once the connection lock is held. */
 async function checkCode(
   ctx: AppContext,
   tx: Tx,
   meta: WebMeta,
   challengeId: string,
-  code: string,
+  answer: Answer,
   now: number,
   rememberDevice: boolean,
 ): Promise<Exclude<VerifyOutcome, { kind: 'ip_limited' }>> {
@@ -506,13 +648,17 @@ async function checkCode(
   if (c.usedAt) return { kind: 'used', adminId: c.adminId }
   if (c.expiresAt.getTime() <= now) return { kind: 'expired', adminId: c.adminId }
   if (c.attempts >= MAX_CODE_ATTEMPTS) return { kind: 'burned', adminId: c.adminId }
-  // A challenge without a code hash (an authenticator sign-in) is never answered by a sent code
-  if (c.codeHash === null || !sameHex(c.codeHash, codeHash(c.id, code))) {
+  const [admin] = await tx.select().from(adminUsers).where(eq(adminUsers.id, c.adminId)).for('update')
+  // Enrolling is only for an admin who still has no authenticator (another sign-in may have set one up meanwhile)
+  if (!admin || admin.status !== 'active' || (c.method === 'enrol' && isEnrolled(admin))) return { kind: 'admin_unavailable', adminId: c.adminId }
+
+  const right = await answerIsRight(ctx, tx, c, admin, answer, now)
+  if (!right) {
     const attempts = c.attempts + 1
     await tx.update(adminWebLogins).set({ attempts }).where(eq(adminWebLogins.id, c.id))
     const lockedOut = wrong.n + 1 >= WRONG_CODES_PER_ADMIN_PER_HOUR
     if (lockedOut) {
-      // No code of this admin works while browser sign-in is closed
+      // No challenge of this admin works while browser sign-in is closed
       await tx
         .update(adminWebLogins)
         .set({ expiresAt: new Date(now) })
@@ -520,10 +666,26 @@ async function checkCode(
     }
     return { kind: 'wrong_code', adminId: c.adminId, attemptsLeft: MAX_CODE_ATTEMPTS - attempts, lockedOut }
   }
-  const [admin] = await tx.select().from(adminUsers).where(eq(adminUsers.id, c.adminId)).for('update')
-  if (!admin || admin.status !== 'active' || admin.telegramId === null) return { kind: 'admin_unavailable', adminId: c.adminId }
+
   await tx.update(adminWebLogins).set({ usedAt: new Date(now) }).where(eq(adminWebLogins.id, c.id))
-  await tx.update(adminUsers).set({ lastLoginAt: new Date(now), failedLogins: 0, updatedAt: sql`now()` }).where(eq(adminUsers.id, admin.id))
+  await tx
+    .update(adminUsers)
+    .set({
+      lastLoginAt: new Date(now),
+      failedLogins: 0,
+      // A code typed back from the inbox proves the address (spec 8.4.1)
+      ...(right.step === 'email' && admin.emailVerifiedAt === null ? { emailVerifiedAt: new Date(now) } : {}),
+      updatedAt: sql`now()`,
+    })
+    .where(eq(adminUsers.id, admin.id))
+  let recoveryCodes: string[] | null = null
+  if (right.step === 'enrol' && c.enrolSecretEnc && right.enrolStep !== undefined) {
+    recoveryCodes = await confirmAuthenticator(tx, admin.id, c.enrolSecretEnc, right.enrolStep, new Date(now))
+    await appendAudit(tx, { adminId: admin.id, action: 'admin.totp.enrol', targetType: 'admin', targetId: admin.id, after: { via: 'sign_in', challengeId: c.id, recoveryCodes: recoveryCodes.length }, ipHash: meta.ipHash })
+  }
+  if (right.step === 'recovery') {
+    await appendAudit(tx, { adminId: admin.id, action: 'admin.recovery_code.used', targetType: 'admin', targetId: admin.id, after: { challengeId: c.id }, ipHash: meta.ipHash })
+  }
   const device = rememberDevice ? await registerDevice(ctx, tx, { admin, channel: 'browser', userAgent: meta.userAgent, ipHash: meta.ipHash }) : null
   const session = await openSession(ctx, tx, {
     admin,
@@ -531,7 +693,8 @@ async function checkCode(
     deviceId: device?.deviceId ?? null,
     ipHash: meta.ipHash,
     userAgent: meta.userAgent,
-    auditAfter: { channel: 'browser', challengeId: c.id, deviceTrusted: !!device },
+    secondStep: right.step,
+    auditAfter: { channel: 'browser', challengeId: c.id, secondStep: right.step, deviceTrusted: !!device },
   })
-  return { kind: 'ok', admin, ...session, deviceToken: device?.token ?? null }
+  return { kind: 'ok', admin, ...session, deviceToken: device?.token ?? null, recoveryCodes }
 }

@@ -8,7 +8,7 @@
  * Marked at risk:
  *   - every session of that admin ends and every trusted device is revoked;
  *   - no device can be trusted again, so every sign-in takes the full checks
- *     (master password, username, password, and the bot's ticket or code);
+ *     (master password, username, password, and the second step);
  *   - a super admin loses the longer idle limit and the kept session.
  * Clearing it (admin_risk_clear) takes two admins in the same way; devices
  * stay revoked and are trusted again only by a new full sign-in.
@@ -23,6 +23,7 @@ import type { Tx } from '../services/ledger'
 import { listApprovals, requestApproval } from './approvals'
 import { appendAudit } from './audit'
 import { revokeAllDevices } from './devices'
+import { noticeAdmin } from './session'
 
 export const RISK_ACTIONS = ['admin_risk_flag', 'admin_risk_clear'] as const
 export type RiskAction = (typeof RISK_ACTIONS)[number]
@@ -96,17 +97,20 @@ export async function applyRisk(tx: Tx, action: RiskAction, targetId: string, re
   return { sessionsEnded: sessions.length, devicesRevoked: devices }
 }
 
-/** After the decision commits: the admin concerned hears it from the bot (best effort, logged when it fails). */
+/** After the decision commits: the admin concerned hears it by their verified email, else the bot (best effort, logged when nothing reaches them). */
 export async function tellRiskDecision(ctx: AppContext, action: RiskAction, targetId: string): Promise<void> {
-  const [target] = await ctx.db.select({ telegramId: adminUsers.telegramId }).from(adminUsers).where(eq(adminUsers.id, targetId))
-  if (!target?.telegramId || !ctx.sendTelegram) return
-  const text =
-    action === 'admin_risk_flag'
-      ? 'Two Raffle Win admins have marked your admin account at risk. You have been signed out everywhere and your trusted devices removed. Every sign-in now takes the full checks until two admins clear it. If you did not expect this, change your password after your next sign-in.'
-      : 'Two Raffle Win admins have cleared the at-risk mark on your admin account. Sign in once with the full checks to trust a device again.'
-  try {
-    await ctx.sendTelegram(target.telegramId, text)
-  } catch (error) {
-    ctx.log.warn({ err: error, adminId: targetId, action }, 'could not tell the admin about the at-risk decision')
-  }
+  const [target] = await ctx.db.select().from(adminUsers).where(eq(adminUsers.id, targetId))
+  if (!target) return
+  const flagged = action === 'admin_risk_flag'
+  const text = flagged
+    ? 'Two Raffle Win admins have marked your admin account at risk. You have been signed out everywhere and your trusted devices removed. Every sign-in now takes the full checks until two admins clear it. If you did not expect this, change your password after your next sign-in.'
+    : 'Two Raffle Win admins have cleared the at-risk mark on your admin account. Sign in once with the full checks to trust a device again.'
+  const via = await noticeAdmin(ctx, target, {
+    subject: flagged ? 'Your Raffle Win admin account was marked at risk' : 'The at-risk mark on your Raffle Win admin account was cleared',
+    text,
+    purpose: 'admin_alert',
+    refType: 'admin',
+    refId: targetId,
+  })
+  if (!via) ctx.log.warn({ adminId: targetId, action }, 'could not tell the admin about the at-risk decision: no email or bot reaches them')
 }

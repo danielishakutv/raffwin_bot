@@ -1,17 +1,22 @@
 /**
- * Forgotten passwords (15 Dec): reset through the bound Telegram account.
- * Runs in a schema of its own, because a master reset writes the one master
- * row that other files' sign-in tests would otherwise read.
+ * Forgotten passwords (15 Dec): reset through the bound Telegram account,
+ * and (spec 4.1, 8.4.4) by an emailed link, with an authenticator code
+ * whenever the admin has one. Runs in schemas of its own, because a master
+ * reset writes the one master row that other files' sign-in tests would
+ * otherwise read, and the email part switches email on.
  */
 import { eq } from 'drizzle-orm'
 import type { Transformer } from 'grammy'
 import { pino } from 'pino'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { masterHashOf } from '../src/admin/password-reset'
 import { hashPassword, issueTicket, verifyPassword } from '../src/admin/session'
 import { ADMIN_RESET_CALLBACK } from '../src/bot/admin-login'
 import { createBot } from '../src/bot/bot'
+import { issueRecoveryCodes, sealSecret } from '../src/admin/totp'
 import { adminLoginFlows, adminPasswordResets, adminUsers, auditLog } from '../src/db/schema'
+import { newTotpSecret, totpCode, totpStep } from '../src/lib/admin-crypto'
+import { saveIntegration } from '../src/services/integrations'
 import { BOT_TOKEN, initData, isolatedSchema, telegramId, testApp } from './helpers'
 
 const MASTER = 'old-master-password-2026'
@@ -180,5 +185,103 @@ describe('password reset through Telegram', () => {
     const { startPasswordReset } = await import('../src/admin/password-reset')
     expect(await startPasswordReset(off.ctx, tg)).toEqual({ kind: 'signin_off' })
     expect(await masterHashOf(off.ctx)).toBeNull()
+  })
+})
+
+describe('password reset by email', () => {
+  const ADMIN_URL = 'https://admin.raffwintest.example/'
+  let mail: ReturnType<typeof testApp>
+  beforeAll(async () => {
+    mail = testApp({ ADMIN_MASTER_PASSWORD_HASH: await hashPassword(MASTER), ADMIN_APP_URL: ADMIN_URL }, { schema: await isolatedSchema('reset_email') })
+    const [owner] = await mail.db.insert(adminUsers).values({ name: 'Owner', username: `own_${telegramId()}`, role: 'super_admin', passwordHash: await hashPassword('owner-password-1') }).returning()
+    await saveIntegration(mail.ctx, owner!.id, 'zeptomail', { secrets: { token: 'test-zepto-token' }, config: { fromAddress: 'admin@raffwin.example' }, enabled: true }, {
+      ipHash: null,
+      userAgent: null,
+      requestId: 'test',
+      route: 'test',
+    })
+  })
+
+  async function emailAdmin(opts: { role?: 'super_admin' | 'finance'; totp?: boolean } = {}) {
+    const tg = telegramId()
+    const secret = newTotpSecret()
+    const [a] = await mail.db
+      .insert(adminUsers)
+      .values({
+        name: `Mail ${tg}`,
+        username: `mail_${tg}`,
+        email: `mail_${tg}@example.com`,
+        role: opts.role ?? 'finance',
+        passwordHash: await hashPassword('admin-password-old'),
+        ...(opts.totp ? { totpSecretEnc: sealSecret(mail.ctx, secret), totpConfirmedAt: new Date() } : {}),
+      })
+      .returning()
+    const recoveryCodes = opts.totp ? await mail.db.transaction((tx) => issueRecoveryCodes(tx, a!.id, new Date())) : []
+    return { ...a!, email: a!.email as string, secret, recoveryCodes }
+  }
+
+  /** Asks for a link and returns its token, once the background send has happened */
+  async function linkFor(a: { username: string | null; email: string }): Promise<string> {
+    const before = mail.email.sent.length
+    const res = await mail.http.post('/admin/v1/auth/reset/request').send({ username: a.username })
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual({ ok: true })
+    await vi.waitFor(() => expect(mail.email.sent.length).toBeGreaterThan(before), { timeout: 5000 })
+    const sent = mail.email.last(a.email)
+    const url = /https:\/\/\S+#t=([A-Za-z0-9_-]+)/.exec(sent?.text ?? '')
+    expect(url?.[0]).toMatch(/^https:\/\/admin\.raffwintest\.example\/reset#t=/)
+    return url?.[1] as string
+  }
+
+  it('answers 200 whoever is named, and sends nothing for an unknown name', async () => {
+    const before = mail.email.sent.length
+    const res = await mail.http.post('/admin/v1/auth/reset/request').send({ username: 'nobody_by_that_name' })
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual({ ok: true })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(mail.email.sent.length).toBe(before)
+  })
+
+  it('without an authenticator: the link sets a new password once, signs out, and proves the email', async () => {
+    const a = await emailAdmin()
+    const token = await linkFor(a)
+    const check = await mail.http.post('/admin/v1/auth/reset/check').send({ token })
+    expect(check.status, JSON.stringify(check.body)).toBe(200)
+    expect(check.body).toMatchObject({ username: a.username, needsTotp: false, canResetMaster: false })
+    const done = await mail.http.post('/admin/v1/auth/reset/complete').send({ token, password: 'brand-new-password-1' })
+    expect(done.status, JSON.stringify(done.body)).toBe(200)
+    expect(done.body).toMatchObject({ passwordChanged: true, masterChanged: false })
+    const [row] = await mail.db.select().from(adminUsers).where(eq(adminUsers.id, a.id))
+    expect(await verifyPassword(row!.passwordHash, 'brand-new-password-1')).toBe(true)
+    expect(row!.emailVerifiedAt).not.toBeNull()
+    expect((await mail.http.post('/admin/v1/auth/reset/complete').send({ token, password: 'another-password-22' })).status).toBe(401)
+    // A finance admin cannot set the master password
+    const b = await emailAdmin()
+    const t2 = await linkFor(b)
+    expect((await mail.http.post('/admin/v1/auth/reset/complete').send({ token: t2, master: 'a-new-master-password-1' })).status).toBe(403)
+  })
+
+  it('with an authenticator: a code (or a recovery code) is required, and a super admin may then change the master', async () => {
+    const a = await emailAdmin({ role: 'super_admin', totp: true })
+    const token = await linkFor(a)
+    expect((await mail.http.post('/admin/v1/auth/reset/check').send({ token })).body).toMatchObject({ needsTotp: true, canResetMaster: true })
+    const missing = await mail.http.post('/admin/v1/auth/reset/complete').send({ token, password: 'brand-new-password-1' })
+    expect(missing.status).toBe(403)
+    expect(missing.body.error.code).toBe('TOTP_REQUIRED')
+    const now = totpStep(Date.now())
+    const wrongCode = [totpCode(a.secret, now - 1), totpCode(a.secret, now), totpCode(a.secret, now + 1)].includes('000000') ? '999999' : '000000'
+    expect((await mail.http.post('/admin/v1/auth/reset/complete').send({ token, password: 'brand-new-password-1', totp: wrongCode })).body.error.code).toBe('TOTP_REQUIRED')
+    const done = await mail.http
+      .post('/admin/v1/auth/reset/complete')
+      .send({ token, password: 'brand-new-password-1', master: 'a-new-master-password-1', totp: totpCode(a.secret, now) })
+    expect(done.status, JSON.stringify(done.body)).toBe(200)
+    expect(done.body).toMatchObject({ passwordChanged: true, masterChanged: true })
+    expect(await verifyPassword(await masterHashOf(mail.ctx), 'a-new-master-password-1')).toBe(true)
+
+    // A recovery code stands in for the authenticator, once
+    const b = await emailAdmin({ totp: true })
+    const t2 = await linkFor(b)
+    const viaRecovery = await mail.http.post('/admin/v1/auth/reset/complete').send({ token: t2, password: 'brand-new-password-2', recoveryCode: b.recoveryCodes[0] })
+    expect(viaRecovery.status, JSON.stringify(viaRecovery.body)).toBe(200)
   })
 })

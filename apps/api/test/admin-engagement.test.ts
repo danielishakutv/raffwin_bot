@@ -343,7 +343,7 @@ describe('browser admin sign-in', () => {
     expect(statuses.filter((s) => s === 401)).toHaveLength(5)
     expect(statuses.filter((s) => s === 429)).toHaveLength(3)
     expect(last.status, JSON.stringify(last.body)).toBe(429)
-    expect(last.body.error.message).toBe('Too many failed sign-ins for this admin. Wait an hour and try again, or sign in from the bot.')
+    expect(last.body.error.message).toBe('Too many failed sign-ins for this admin. Wait an hour and try again.')
     expect(bot.calls).toHaveLength(0)
   })
 
@@ -425,13 +425,20 @@ describe('browser admin sign-in', () => {
     expect(sessions).toHaveLength(0)
   })
 
-  it('asks an admin who never signed in from the bot to do that first; no code is sent', async () => {
+  it('offers an admin with no Telegram, email or authenticator who never signed in to set up an authenticator; no code is sent', async () => {
     const bot = fakeBot()
     const a = await adminAccount({ bound: false })
     const res = await start(clientIp(), { master: MASTER, username: a.username, password: a.password })
-    expect(res.status).toBe(401)
-    expect(res.body.error.message).toBe('Sign in once from the bot in Telegram first, so a code can reach you.')
+    expect(res.status, JSON.stringify(res.body)).toBe(200)
+    expect(res.body).toMatchObject({ method: 'enrol' })
+    expect(res.body.enrol.otpauthUri).toMatch(/^otpauth:\/\/totp\//)
     expect(bot.calls).toHaveLength(0)
+    // Once they have signed in before, nothing is offered and the answer names the cause (spec 8.4.3)
+    await db.update(adminUsers).set({ lastLoginAt: new Date() }).where(eq(adminUsers.id, a.id))
+    const later = await start(clientIp(), { master: MASTER, username: a.username, password: a.password })
+    expect(later.status).toBe(409)
+    expect(later.body.error.code).toBe('NOT_READY')
+    expect(later.body.error.message).toMatch(/no way to send you a sign-in code/)
     // Without the right password the same admin gets only the generic answer
     const wrong = await start(clientIp(), { master: MASTER, username: a.username, password: 'nope' })
     expect(wrong.body.error.message).toBe('Those details are not right.')
@@ -445,6 +452,8 @@ describe('browser admin sign-in', () => {
     expect(res.status).toBe(500)
     expect(res.body.error.message).toMatch(/could not message your Telegram account/)
     ctx.sendTelegram = undefined
+    // An admin who has signed in before is not offered enrolment in place of the missing bot
+    await db.update(adminUsers).set({ lastLoginAt: new Date() }).where(eq(adminUsers.id, a.id))
     const off = await start(clientIp(), { master: MASTER, username: a.username, password: a.password })
     expect(off.status).toBe(409)
     expect(off.body.error.code).toBe('NOT_READY')

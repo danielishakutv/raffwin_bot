@@ -1,58 +1,72 @@
 /**
- * Admin accounts, managed by a super admin from the admin screen (the first
- * one comes from the CLI). A new admin gets a generated password shown once to
- * the super admin who created them, plus the Telegram username their account
- * will be bound to on first sign-in.
+ * Admin accounts, managed from the admin screen by an admin holding
+ * admins.manage (the first one comes from the CLI). A new admin gets a
+ * generated password shown once to whoever created them, and an email on
+ * record for their sign-in codes (spec 4.1, 8.4.1); a Telegram username is
+ * optional and only binds the old bot sign-in while the bot runs.
+ *
+ * Role guards (spec 8.4.5), all checked here and never only in the client:
+ *  - an account is created with, or given, only a role whose permissions the
+ *    actor holds every one of (roles.ts assertCanAssign);
+ *  - only a super admin creates, changes the role of, resets, disables or
+ *    enables a super admin account, or makes anyone a super admin;
+ *  - nobody changes their own role, and the last active super admin is never
+ *    disabled or demoted.
+ *
+ * The admin's own email (spec 8.4.2) is changed only by startOwnEmail and
+ * verifyOwnEmail: a code to the new address, a notice to the old one.
  */
-import { randomInt } from 'node:crypto'
-import { and, asc, eq, ne, sql } from 'drizzle-orm'
+import { randomInt, randomUUID } from 'node:crypto'
+import { and, asc, eq, gt, isNull, lt, ne, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import type { AppContext } from '../context'
+import { maskEmail } from '@raffwin/shared'
+import {
+  SUPER_ADMIN_ROLE,
+  adminCreateBody,
+  type AdminAccountView,
+  type AdminEmailChallenge,
+} from '@raffwin/shared/admin-web'
+import type { AppContext, RequestMeta } from '../context'
 import { uniqueViolation } from '../db/client'
-import { ADMIN_ROLES, adminSessions, adminUsers, users, type AdminUserRow } from '../db/schema'
+import { adminRoles, adminSessions, adminUsers, authChallenges, users, type AdminUserRow } from '../db/schema'
+import { newOneTimeCode, oneTimeCodeHash, sameHex } from '../lib/crypto'
 import { HttpError } from '../lib/http-error'
 import { recordSecurityEvent } from '../lib/security-events'
+import type { Tx } from '../services/ledger'
 import { appendAudit } from './audit'
 import { revokeAllDevices } from './devices'
-import { hashPassword, verifyPassword } from './session'
+import { isSuperRole, roleName, rolePermissions, type PermissionCaller } from './permissions'
+import { assertCanAssign, lockRoles, otherActiveSuperAdmins, type RoleActor } from './roles'
+import { adminEmailReady, emailAdmin, hashPassword, verifyPassword } from './session'
+import { isEnrolled } from './totp'
 
-export const createBody = z.object({
-  name: z.string().trim().min(2).max(80),
-  username: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .regex(/^[a-z0-9_.]{3,32}$/, '3-32 of a-z 0-9 _ .'),
-  telegramUsername: z
-    .string()
-    .trim()
-    .transform((v) => v.replace(/^@/, '').toLowerCase())
-    .pipe(z.string().regex(/^[a-z0-9_]{5,32}$/, 'Their Telegram username, e.g. @ada_obi')),
-  role: z.enum(ADMIN_ROLES),
-})
+/** POST /admin/v1/admins: an email is required, a Telegram username is not (spec 4.1) */
+export const createBody = adminCreateBody
 
-export interface AdminAccount {
-  id: string
-  name: string
-  username: string | null
-  telegramUsername: string | null
-  /** True once the Telegram account has signed in and been bound */
-  telegramBound: boolean
-  role: AdminUserRow['role']
-  status: AdminUserRow['status']
-  lastLoginAt: string | null
-  createdAt: string
-}
+/**
+ * Making a player an admin: the player's Telegram account is bound at once,
+ * so an email is optional here; without one the admin signs in with the bot
+ * code until they add one in My account.
+ */
+export const fromPlayerBody = adminCreateBody.pick({ name: true, username: true, role: true }).extend({ email: adminCreateBody.shape.email.optional() })
 
-function toAccount(a: AdminUserRow): AdminAccount {
+/** What every admin route that changes an account needs to know about the caller */
+export type AdminActor = RoleActor
+
+async function toView(ctx: Pick<AppContext, 'db' | 'now'>, a: AdminUserRow): Promise<AdminAccountView> {
   return {
     id: a.id,
     name: a.name,
     username: a.username,
+    email: a.email,
+    emailVerified: a.email !== null && a.emailVerifiedAt !== null,
+    role: a.role,
+    roleName: await roleName(ctx, a.role),
+    status: a.status,
+    totpEnrolled: isEnrolled(a),
     telegramUsername: a.telegramUsername,
     telegramBound: a.telegramId !== null,
-    role: a.role,
-    status: a.status,
+    atRisk: a.riskFlaggedAt !== null,
     lastLoginAt: a.lastLoginAt?.toISOString() ?? null,
     createdAt: a.createdAt.toISOString(),
   }
@@ -66,48 +80,66 @@ export function generatePassword(): string {
   return out
 }
 
-export async function list(ctx: AppContext): Promise<AdminAccount[]> {
-  const rows = await ctx.db.select().from(adminUsers).orderBy(asc(adminUsers.createdAt))
-  return rows.map(toAccount)
-}
-
-export async function create(
-  ctx: AppContext,
-  byAdminId: string,
-  body: z.infer<typeof createBody>,
-): Promise<{ admin: AdminAccount; password: string }> {
-  const password = generatePassword()
-  const passwordHash = await hashPassword(password)
-  try {
-    const row = await ctx.db.transaction(async (tx) => {
-      const [created] = await tx
-        .insert(adminUsers)
-        .values({ name: body.name, username: body.username, telegramUsername: body.telegramUsername, role: body.role, passwordHash })
-        .returning()
-      if (!created) throw new Error('admin insert returned no row')
-      await appendAudit(tx, { adminId: byAdminId, action: 'admin.create', targetType: 'admin', targetId: created.id, after: body })
-      return created
-    })
-    await recordSecurityEvent(ctx.db, ctx.log, {
-      severity: 'high',
-      category: 'admin',
-      kind: 'admin_created',
-      ipHash: null,
-      route: 'POST /admin/v1/admins',
-      details: { byAdminId, adminId: row.id, role: body.role },
-    })
-    return { admin: toAccount(row), password }
-  } catch (error) {
-    const c = uniqueViolation(error)
-    if (c === 'admin_users_username_key') throw new HttpError('INVALID_INPUT', 'That admin username is taken.', { username: 'Taken' })
-    if (c === 'admin_users_telegram_username_key') {
-      throw new HttpError('INVALID_INPUT', 'That Telegram account is already an admin.', { telegramUsername: 'Already an admin' })
-    }
-    throw error
+/** Super admin accounts are for super admins to manage; `what` completes "Only a super admin can ..." */
+function assertCanTouch(actor: PermissionCaller, target: Pick<AdminUserRow, 'role'>, what: string): void {
+  if (target.role === SUPER_ADMIN_ROLE && !isSuperRole(actor.role)) {
+    throw new HttpError('FORBIDDEN', `Only a super admin can ${what} a super admin.`)
   }
 }
 
-export const fromPlayerBody = createBody.pick({ name: true, username: true, role: true })
+export async function list(ctx: AppContext): Promise<AdminAccountView[]> {
+  const rows = await ctx.db.select().from(adminUsers).orderBy(asc(adminUsers.createdAt))
+  return Promise.all(rows.map((r) => toView(ctx, r)))
+}
+
+function createConflict(error: unknown, telegramUsername: string | null | undefined): never {
+  const c = uniqueViolation(error)
+  if (c === 'admin_users_username_key') throw new HttpError('INVALID_INPUT', 'That admin username is taken.', { username: 'Taken' })
+  if (c === 'admin_users_email_key') throw new HttpError('CONTACT_IN_USE', 'Another admin already uses that email.', { email: 'Already an admin' })
+  if (c === 'admin_users_telegram_id_key') throw new HttpError('INVALID_INPUT', 'This Telegram account is already an admin.')
+  if (c === 'admin_users_telegram_username_key') {
+    throw new HttpError('INVALID_INPUT', telegramUsername ? `Another admin is already waiting to be bound to @${telegramUsername}.` : 'That Telegram account is already an admin.', {
+      telegramUsername: 'Already an admin',
+    })
+  }
+  throw error
+}
+
+async function createdEvent(ctx: AppContext, route: string, details: Record<string, unknown>): Promise<void> {
+  await recordSecurityEvent(ctx.db, ctx.log, { severity: 'high', category: 'admin', kind: 'admin_created', ipHash: null, route, details })
+}
+
+export async function create(ctx: AppContext, actor: AdminActor, body: z.infer<typeof createBody>): Promise<{ admin: AdminAccountView; password: string }> {
+  await assertCanAssign(ctx, actor, body.role)
+  const password = generatePassword()
+  const passwordHash = await hashPassword(password)
+  let row: AdminUserRow
+  try {
+    row = await ctx.db.transaction(async (tx) => {
+      // Under the roles lock, so the role cannot be archived between the check above and this insert
+      await lockRoles(tx)
+      await assertRoleLive(tx, body.role)
+      const [created] = await tx
+        .insert(adminUsers)
+        .values({ name: body.name, username: body.username, email: body.email, telegramUsername: body.telegramUsername ?? null, role: body.role, passwordHash })
+        .returning()
+      if (!created) throw new Error('admin insert returned no row')
+      await appendAudit(tx, { adminId: actor.id, action: 'admin.create', targetType: 'admin', targetId: created.id, after: body })
+      return created
+    })
+  } catch (error) {
+    createConflict(error, body.telegramUsername)
+  }
+  await createdEvent(ctx, 'POST /admin/v1/admins', { byAdminId: actor.id, adminId: row.id, role: body.role })
+  return { admin: await toView(ctx, row), password }
+}
+
+/** The role still has a live row (re-read past the cache, inside the roles lock) */
+async function assertRoleLive(tx: Tx, role: string): Promise<void> {
+  if (role === SUPER_ADMIN_ROLE) return
+  const [live] = await tx.select({ key: adminRoles.key }).from(adminRoles).where(and(eq(adminRoles.key, role), isNull(adminRoles.archivedAt)))
+  if (!live) throw new HttpError('INVALID_INPUT', 'That role is archived or no longer exists.', { role: 'Not available' })
+}
 
 const TELEGRAM_USERNAME = /^[a-z0-9_]{5,32}$/
 
@@ -115,33 +147,41 @@ const TELEGRAM_USERNAME = /^[a-z0-9_]{5,32}$/
  * Makes an existing player an admin. Their Telegram account is bound at once
  * by its id (taken from the player's signed sign-in, so it is trusted), not by
  * a username they could change. The sign-in still needs the master password and
- * the generated password, shown once to the super admin.
+ * the generated password, shown once to whoever made them an admin.
  */
 export async function createFromPlayer(
   ctx: AppContext,
-  byAdminId: string,
+  actor: AdminActor,
   userId: string,
   body: z.infer<typeof fromPlayerBody>,
-): Promise<{ admin: AdminAccount; password: string }> {
+): Promise<{ admin: AdminAccountView; password: string }> {
+  await assertCanAssign(ctx, actor, body.role)
   const [player] = await ctx.db.select({ id: users.id, telegramId: users.telegramId, tgUsername: users.tgUsername }).from(users).where(eq(users.id, userId))
   if (!player) throw new HttpError('NOT_FOUND', 'No such player.')
-  // A web-only player has no Telegram account to sign in to the bot with
-  if (player.telegramId === null) throw new HttpError('INVALID_INPUT', 'This player has no Telegram account, so they cannot be made an admin this way.')
-  const [existing] = await ctx.db.select({ name: adminUsers.name }).from(adminUsers).where(eq(adminUsers.telegramId, player.telegramId))
-  if (existing) throw new HttpError('INVALID_INPUT', `This Telegram account is already the admin ${existing.name}.`)
+  // Without Telegram or an email nothing could carry this admin's sign-in code
+  if (player.telegramId === null && !body.email) {
+    throw new HttpError('INVALID_INPUT', 'This player has no Telegram account. Give their email so their sign-in codes can reach them.', { email: 'Needed' })
+  }
+  if (player.telegramId !== null) {
+    const [existing] = await ctx.db.select({ name: adminUsers.name }).from(adminUsers).where(eq(adminUsers.telegramId, player.telegramId))
+    if (existing) throw new HttpError('INVALID_INPUT', `This Telegram account is already the admin ${existing.name}.`)
+  }
   const tgUsername = player.tgUsername?.toLowerCase() ?? null
-  const telegramUsername = tgUsername && TELEGRAM_USERNAME.test(tgUsername) ? tgUsername : null
+  const telegramUsername = player.telegramId !== null && tgUsername && TELEGRAM_USERNAME.test(tgUsername) ? tgUsername : null
   const password = generatePassword()
   const passwordHash = await hashPassword(password)
+  let row: AdminUserRow
   try {
-    const row = await ctx.db.transaction(async (tx) => {
+    row = await ctx.db.transaction(async (tx) => {
+      await lockRoles(tx)
+      await assertRoleLive(tx, body.role)
       const [created] = await tx
         .insert(adminUsers)
-        .values({ name: body.name, username: body.username, telegramId: player.telegramId, telegramUsername, role: body.role, passwordHash })
+        .values({ name: body.name, username: body.username, email: body.email ?? null, telegramId: player.telegramId, telegramUsername, role: body.role, passwordHash })
         .returning()
       if (!created) throw new Error('admin insert returned no row')
       await appendAudit(tx, {
-        adminId: byAdminId,
+        adminId: actor.id,
         action: 'admin.create',
         targetType: 'admin',
         targetId: created.id,
@@ -149,52 +189,109 @@ export async function createFromPlayer(
       })
       return created
     })
-    await recordSecurityEvent(ctx.db, ctx.log, {
-      severity: 'high',
-      category: 'admin',
-      kind: 'admin_created',
-      ipHash: null,
-      route: 'POST /admin/v1/users/:id/make-admin',
-      details: { byAdminId, adminId: row.id, role: body.role, fromPlayer: player.id },
-    })
-    return { admin: toAccount(row), password }
   } catch (error) {
-    const c = uniqueViolation(error)
-    if (c === 'admin_users_username_key') throw new HttpError('INVALID_INPUT', 'That admin username is taken.', { username: 'Taken' })
-    if (c === 'admin_users_telegram_id_key') throw new HttpError('INVALID_INPUT', 'This Telegram account is already an admin.')
-    if (c === 'admin_users_telegram_username_key') {
-      throw new HttpError('INVALID_INPUT', `Another admin is waiting to be bound to @${telegramUsername}. Disable or fix that admin first.`)
-    }
-    throw error
+    createConflict(error, telegramUsername)
   }
+  await createdEvent(ctx, 'POST /admin/v1/users/:id/make-admin', { byAdminId: actor.id, adminId: row.id, role: body.role, fromPlayer: player.id })
+  return { admin: await toView(ctx, row), password }
 }
 
 /** New password, shown once; every session of that admin ends and every trusted device is revoked. */
-export async function resetPassword(ctx: AppContext, byAdminId: string, id: string): Promise<{ admin: AdminAccount; password: string }> {
+export async function resetPassword(ctx: AppContext, actor: AdminActor, id: string): Promise<{ admin: AdminAccountView; password: string }> {
   const password = generatePassword()
   const passwordHash = await hashPassword(password)
   const row = await ctx.db.transaction(async (tx) => {
+    const [target] = await tx.select().from(adminUsers).where(eq(adminUsers.id, id)).for('update')
+    if (!target) throw new HttpError('NOT_FOUND', 'No such admin.')
+    assertCanTouch(actor, target, 'reset the password of')
     const [updated] = await tx.update(adminUsers).set({ passwordHash, updatedAt: sql`now()` }).where(eq(adminUsers.id, id)).returning()
     if (!updated) throw new HttpError('NOT_FOUND', 'No such admin.')
     await tx.update(adminSessions).set({ revokedAt: sql`now()` }).where(eq(adminSessions.adminId, id))
     // A reset means the old password may be known: no device is trusted on it any more
     const devicesRevoked = await revokeAllDevices(tx, id, 'password_reset', new Date(ctx.now()))
-    await appendAudit(tx, { adminId: byAdminId, action: 'admin.password.reset', targetType: 'admin', targetId: id, after: { devicesRevoked } })
+    await appendAudit(tx, { adminId: actor.id, action: 'admin.password.reset', targetType: 'admin', targetId: id, after: { devicesRevoked } })
     return updated
   })
-  return { admin: toAccount(row), password }
+  return { admin: await toView(ctx, row), password }
 }
 
-export async function setStatus(ctx: AppContext, byAdminId: string, id: string, status: 'active' | 'disabled'): Promise<AdminAccount> {
-  if (id === byAdminId && status === 'disabled') throw new HttpError('INVALID_INPUT', 'You cannot disable yourself.')
+export async function setStatus(ctx: AppContext, actor: AdminActor, id: string, status: 'active' | 'disabled'): Promise<AdminAccountView> {
+  if (id === actor.id && status === 'disabled') throw new HttpError('INVALID_INPUT', 'You cannot disable yourself.')
   const row = await ctx.db.transaction(async (tx) => {
+    // The roles lock serialises this with role changes, so two requests cannot each leave the other as the last super admin
+    await lockRoles(tx)
+    const [target] = await tx.select().from(adminUsers).where(eq(adminUsers.id, id)).for('update')
+    if (!target) throw new HttpError('NOT_FOUND', 'No such admin.')
+    assertCanTouch(actor, target, status === 'disabled' ? 'disable' : 'enable')
+    if (status === 'disabled' && target.role === SUPER_ADMIN_ROLE && target.status === 'active' && (await otherActiveSuperAdmins(tx, id)) === 0) {
+      throw new HttpError('INVALID_INPUT', 'This is the last active super admin. Make another super admin first.')
+    }
     const [updated] = await tx.update(adminUsers).set({ status, updatedAt: sql`now()` }).where(eq(adminUsers.id, id)).returning()
     if (!updated) throw new HttpError('NOT_FOUND', 'No such admin.')
     if (status === 'disabled') await tx.update(adminSessions).set({ revokedAt: sql`now()` }).where(eq(adminSessions.adminId, id))
-    await appendAudit(tx, { adminId: byAdminId, action: `admin.${status === 'disabled' ? 'disable' : 'enable'}`, targetType: 'admin', targetId: id })
+    await appendAudit(tx, { adminId: actor.id, action: `admin.${status === 'disabled' ? 'disable' : 'enable'}`, targetType: 'admin', targetId: id, before: { status: target.status }, after: { status } })
     return updated
   })
-  return toAccount(row)
+  return toView(ctx, row)
+}
+
+/**
+ * The actor holds every permission the target's current role holds. An
+ * archived or missing role holds nothing, so moving an admin off one is
+ * always allowed; super_admin is covered by assertCanTouch.
+ */
+async function assertHoldsAllOf(ctx: AppContext, actor: PermissionCaller, target: Pick<AdminUserRow, 'role' | 'name'>): Promise<void> {
+  if (target.role === SUPER_ADMIN_ROLE) return
+  const held = await rolePermissions(ctx, target.role)
+  if ([...held].some((p) => !actor.permissions.has(p))) {
+    throw new HttpError('FORBIDDEN', `${target.name} can do things you cannot, so you cannot change their role.`)
+  }
+}
+
+/**
+ * PUT /admins/:id/role. Beyond the rules in the header: the actor must hold
+ * everything the admin's current role holds too, so nobody takes powers away
+ * from an admin who outranks them.
+ */
+export async function changeRole(ctx: AppContext, actor: AdminActor, id: string, body: { role: string; reason: string }, meta: RequestMeta): Promise<AdminAccountView> {
+  if (id === actor.id) throw new HttpError('FORBIDDEN', 'You cannot change your own role. Ask another admin.')
+  const newName = await assertCanAssign(ctx, actor, body.role)
+  let before: AdminUserRow | null = null
+  const row = await ctx.db.transaction(async (tx) => {
+    await lockRoles(tx)
+    const [target] = await tx.select().from(adminUsers).where(eq(adminUsers.id, id)).for('update')
+    if (!target) throw new HttpError('NOT_FOUND', 'No such admin.')
+    assertCanTouch(actor, target, 'change the role of')
+    if (target.role === body.role) throw new HttpError('INVALID_INPUT', `${target.name} already has that role.`, { role: 'Unchanged' })
+    await assertHoldsAllOf(ctx, actor, target)
+    if (target.role === SUPER_ADMIN_ROLE && target.status === 'active' && (await otherActiveSuperAdmins(tx, id)) === 0) {
+      throw new HttpError('INVALID_INPUT', 'This is the last active super admin. Make another super admin first.')
+    }
+    await assertRoleLive(tx, body.role)
+    const [updated] = await tx.update(adminUsers).set({ role: body.role, updatedAt: sql`now()` }).where(eq(adminUsers.id, id)).returning()
+    if (!updated) throw new HttpError('NOT_FOUND', 'No such admin.')
+    before = target
+    await appendAudit(tx, {
+      adminId: actor.id,
+      action: 'admin.role.change',
+      targetType: 'admin',
+      targetId: id,
+      before: { role: target.role },
+      after: { role: body.role, roleName: newName, reason: body.reason },
+      ipHash: meta.ipHash,
+    })
+    return updated
+  })
+  await recordSecurityEvent(ctx.db, ctx.log, {
+    severity: 'high',
+    category: 'admin',
+    kind: 'admin_role_changed',
+    ipHash: meta.ipHash,
+    route: meta.route,
+    requestId: meta.requestId,
+    details: { action: 'assign', byAdminId: actor.id, adminId: id, before: (before as AdminUserRow | null)?.role ?? null, after: body.role, reason: body.reason },
+  })
+  return toView(ctx, row)
 }
 
 // Trimmed like every sign-in trims, so the password set here is the one that works there
@@ -233,4 +330,167 @@ export async function changeOwnPassword(
       .where(and(eq(adminSessions.adminId, adminId), ne(adminSessions.id, keepSessionId), sql`${adminSessions.revokedAt} is null`))
     await appendAudit(tx, { adminId, action: 'admin.password.changed', targetType: 'admin', targetId: adminId })
   })
+}
+
+/* The admin's own email (spec 8.4.2) ------------------------------------------------ */
+
+/** How long an own-email code works */
+export const EMAIL_CODE_MINUTES = 10
+/** Codes an admin may ask for in an hour */
+export const EMAIL_CODES_PER_HOUR = 5
+/** Wrong tries before a code stops working (also the database CHECK) */
+const EMAIL_CODE_TRIES = 5
+const RESEND_SECONDS = 60
+
+async function ownEmailEvent(ctx: AppContext, meta: RequestMeta, kind: string, severity: 'low' | 'medium' | 'high', details: Record<string, unknown>): Promise<void> {
+  await recordSecurityEvent(ctx.db, ctx.log, { severity, category: 'admin', kind, ipHash: meta.ipHash, route: meta.route, requestId: meta.requestId, details })
+}
+
+/**
+ * POST /me/email/start: the current password, then a 6-digit code to the
+ * new address. Outside production, with email not set up, the code is in the
+ * answer (devCode) so the flow can be tried without a provider.
+ */
+export async function startOwnEmail(ctx: AppContext, adminId: string, body: { email: string; password: string }, meta: RequestMeta): Promise<AdminEmailChallenge> {
+  const [admin] = await ctx.db.select().from(adminUsers).where(eq(adminUsers.id, adminId))
+  if (!admin) throw new HttpError('NOT_FOUND', 'No such admin.')
+  if (!(await verifyPassword(admin.passwordHash, body.password))) {
+    await ownEmailEvent(ctx, meta, 'admin_email_wrong_password', 'medium', { adminId })
+    throw new HttpError('INVALID_INPUT', 'Your password is not right.', { password: 'Not right' })
+  }
+  if (admin.email === body.email && admin.emailVerifiedAt) throw new HttpError('INVALID_INPUT', 'That is already your email.', { email: 'Unchanged' })
+  const [taken] = await ctx.db.select({ id: adminUsers.id }).from(adminUsers).where(and(eq(adminUsers.email, body.email), ne(adminUsers.id, adminId)))
+  if (taken) throw new HttpError('CONTACT_IN_USE', 'Another admin already uses that email.', { email: 'In use' })
+  const now = ctx.now()
+  const [recent] = await ctx.db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(authChallenges)
+    .where(and(eq(authChallenges.adminId, adminId), eq(authChallenges.purpose, 'admin_email'), gt(authChallenges.createdAt, new Date(now - 3_600_000))))
+  if ((recent?.n ?? 0) >= EMAIL_CODES_PER_HOUR) {
+    throw new HttpError('RATE_LIMITED', 'You have asked for several codes in the last hour. Wait a while and try again.')
+  }
+  const ready = await adminEmailReady(ctx)
+  const devMode = !ready && ctx.config.NODE_ENV !== 'production'
+  if (!ready && !devMode) {
+    throw new HttpError('NOT_READY', 'Email is not set up on this server yet. A super admin turns it on in Settings, Integrations.')
+  }
+  const id = randomUUID()
+  const code = newOneTimeCode()
+  const expiresAt = now + EMAIL_CODE_MINUTES * 60_000
+  await ctx.db.insert(authChallenges).values({
+    id,
+    purpose: 'admin_email',
+    channel: 'email',
+    destination: body.email,
+    adminId,
+    codeHash: oneTimeCodeHash(id, code),
+    ipHash: meta.ipHash,
+    userAgent: meta.userAgent,
+    lastSentAt: new Date(now),
+    expiresAt: new Date(expiresAt),
+  })
+  if (ready) {
+    try {
+      await emailAdmin(ctx, {
+        adminId,
+        to: body.email,
+        toName: admin.name,
+        subject: `Your Raffle Win admin code: ${code}`,
+        text: `Your code to confirm this email for your Raffle Win admin account is ${code}. It works for ${EMAIL_CODE_MINUTES} minutes.\n\nIf you did not ask for it, ignore this email and tell the other admins.`,
+        purpose: 'admin_email',
+        refType: 'auth_challenge',
+        refId: id,
+      })
+    } catch (error) {
+      // Nothing reached the address: end the challenge so the hourly count is the only trace
+      await ctx.db.update(authChallenges).set({ expiresAt: new Date(now) }).where(eq(authChallenges.id, id))
+      ctx.log.warn({ err: error, adminId }, 'the own-email code could not be sent')
+      throw new HttpError('NOT_READY', 'The code could not be sent to that address. Check it and try again in a minute.', undefined, { status: 502 })
+    }
+  }
+  await ownEmailEvent(ctx, meta, 'admin_email_code_sent', 'low', { adminId, to: maskEmail(body.email) })
+  return {
+    challengeId: id,
+    sentTo: maskEmail(body.email),
+    expiresAt,
+    resendAt: now + RESEND_SECONDS * 1000,
+    ...(devMode ? { devCode: code } : {}),
+  }
+}
+
+/**
+ * POST /me/email/verify: the try is counted before the code is compared, in
+ * its own statement, so a wrong guess is never rolled back. The right code
+ * saves the address as verified, ends the challenge, and tells the old address.
+ */
+export async function verifyOwnEmail(ctx: AppContext, adminId: string, body: { challengeId: string; code: string }, meta: RequestMeta): Promise<void> {
+  const now = new Date(ctx.now())
+  const [challenge] = await ctx.db
+    .update(authChallenges)
+    .set({ attempts: sql`${authChallenges.attempts} + 1` })
+    .where(
+      and(
+        eq(authChallenges.id, body.challengeId),
+        eq(authChallenges.adminId, adminId),
+        eq(authChallenges.purpose, 'admin_email'),
+        isNull(authChallenges.usedAt),
+        gt(authChallenges.expiresAt, now),
+        lt(authChallenges.attempts, EMAIL_CODE_TRIES),
+      ),
+    )
+    .returning()
+  if (!challenge?.codeHash) {
+    throw new HttpError('CODE_INVALID', 'That code has expired or was tried too many times. Ask for a new one.', { code: 'Expired' })
+  }
+  if (!sameHex(challenge.codeHash, oneTimeCodeHash(challenge.id, body.code))) {
+    if (challenge.attempts >= EMAIL_CODE_TRIES) await ownEmailEvent(ctx, meta, 'admin_email_code_locked', 'medium', { adminId, challengeId: challenge.id })
+    throw new HttpError('CODE_INVALID', 'That code is not right.', { code: 'Not right' })
+  }
+  const newEmail = challenge.destination
+  let old: { email: string | null; name: string } | null = null
+  try {
+    await ctx.db.transaction(async (tx) => {
+      const used = await tx
+        .update(authChallenges)
+        .set({ usedAt: now })
+        .where(and(eq(authChallenges.id, challenge.id), isNull(authChallenges.usedAt)))
+        .returning({ id: authChallenges.id })
+      if (used.length === 0) throw new HttpError('CODE_INVALID', 'That code was already used.', { code: 'Used' })
+      const [admin] = await tx.select().from(adminUsers).where(eq(adminUsers.id, adminId)).for('update')
+      if (!admin) throw new HttpError('NOT_FOUND', 'No such admin.')
+      old = { email: admin.email, name: admin.name }
+      await tx.update(adminUsers).set({ email: newEmail, emailVerifiedAt: now, updatedAt: sql`now()` }).where(eq(adminUsers.id, adminId))
+      await appendAudit(tx, {
+        adminId,
+        action: 'admin.email.change',
+        targetType: 'admin',
+        targetId: adminId,
+        before: { email: admin.email, verified: admin.emailVerifiedAt !== null },
+        after: { email: newEmail, verified: true },
+        ipHash: meta.ipHash,
+      })
+    })
+  } catch (error) {
+    if (uniqueViolation(error) === 'admin_users_email_key') throw new HttpError('CONTACT_IN_USE', 'Another admin already uses that email.', { email: 'In use' })
+    throw error
+  }
+  const previous = old as { email: string | null; name: string } | null
+  await ownEmailEvent(ctx, meta, 'admin_email_changed', 'high', { adminId, from: previous?.email ? maskEmail(previous.email) : null, to: maskEmail(newEmail) })
+  if (previous?.email && previous.email !== newEmail && (await adminEmailReady(ctx))) {
+    try {
+      await emailAdmin(ctx, {
+        adminId,
+        to: previous.email,
+        toName: previous.name,
+        subject: 'Your Raffle Win admin email was changed',
+        text: `The email on your Raffle Win admin account was changed to ${maskEmail(newEmail)}. Sign-in codes and notices now go there.\n\nIf this was not you, tell the other admins at once.`,
+        purpose: 'admin_email',
+        refType: 'admin',
+        refId: adminId,
+      })
+    } catch (error) {
+      // The change stands; the notice is a courtesy and its failure is recorded in outbound_messages
+      ctx.log.warn({ err: error, adminId }, 'the old address could not be told about the email change')
+    }
+  }
 }
