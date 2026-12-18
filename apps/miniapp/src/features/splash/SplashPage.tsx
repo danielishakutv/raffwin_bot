@@ -1,3 +1,4 @@
+import { BootProblem } from '@/components/ui/BootProblem'
 import { LogoMark } from '@/components/ui/Logo'
 import { useAppStore } from '@/store/useAppStore'
 
@@ -12,8 +13,6 @@ const word = ['R', 'a', 'f', 'f', 'l', 'e', ' ', 'W', 'i', 'n']
  */
 export function SplashPage() {
   const bootError = useAppStore((s) => s.bootError)
-  const booting = useAppStore((s) => s.booting)
-  const boot = useAppStore((s) => s.boot)
 
   return (
     <main className="relative flex min-h-dvh flex-col items-center justify-center overflow-hidden px-6 text-center" aria-busy={!bootError}>
@@ -27,16 +26,8 @@ export function SplashPage() {
       </h1>
       <p className="mt-2 text-[15px] text-mist">Enter raffles. Win real prizes.</p>
       {bootError ? (
-        <div role="alert" className="mt-8 flex flex-col items-center gap-3">
-          <p className="max-w-[320px] text-[14px] text-coral">{bootError}</p>
-          <button
-            type="button"
-            disabled={booting}
-            onClick={() => void boot()}
-            className="tap rounded-field surface-2 px-5 font-display font-bold text-cloud disabled:opacity-60"
-          >
-            Try again
-          </button>
+        <div className="mt-8">
+          <BootProblem message={bootError} />
         </div>
       ) : (
         <div className="absolute bottom-16 h-1 w-24 overflow-hidden rounded-pill bg-white/10" role="status" aria-label="Loading">
