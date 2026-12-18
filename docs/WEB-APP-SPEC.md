@@ -166,15 +166,17 @@ working through the bot, which answers with the web link carrying the same code.
 
 Ported from the sales site, minus the relay. The sales site keeps running untouched.
 
-- `GET /v1/topup/options` (authed): `{ enabled, rate: { nairaPerRaff, validUntil }, packages: [{ naira, bonusPercent, label }], minNaira, maxNaira, methods: ['transfer','card','other'] }`.
+- `GET /v1/topup/options` (authed): `{ enabled, needsEmail, rate: { nairaPerRaff, validUntil }, packages: [{ naira, bonusPercent, label }], minNaira, maxNaira, methods: ['transfer','card','other'] }`.
   `enabled` is false when Paystack is not configured or feature `topup` is off.
+  `needsEmail` is true while the player has no confirmed email (8.2.9): the screen asks
+  for one before Pay, and `POST /v1/topup` answers 409 `EMAIL_REQUIRED` meanwhile.
 - `POST /v1/topup` (authed) `{ naira, method: 'transfer' | 'card' | 'other', idempotencyKey }`
   → 201 `{ reference, authorizationUrl, naira, raffs, bonusRaffs, payBy }`.
   Server-side: whole naira between min and max; this hour's quote; `raffs = floor(naira / price)`;
   bonus only when `naira` equals a package amount exactly (bonus percent from the package,
   capped at 15); reference `rw_<32 hex>`; Paystack `POST /transaction/initialize` with
-  `amount` in kobo, `email` (the player's verified email, else
-  `pay+<first 12 of user id>@<host of PUBLIC_APP_URL>`), `reference`,
+  `amount` in kobo, `email` (the player's own confirmed email, never a made-up one;
+  see 8.2.9), `reference`,
   `callback_url = <PUBLIC_APP_URL>wallet/topup/done`, `channels`
   (`transfer` → `['bank_transfer']`, `card` → `['card']`, `other` → omitted) and
   `metadata { userId, orderId }`. Idempotent on `(user_id, idempotency_key)`: a repeat
@@ -449,6 +451,13 @@ An offline banner appears when `navigator.onLine` is false or the live poll fail
 (amount, Raffs you get, bonus line, tag) and "Other amount" with a live "You get N Raffs"
 line and min/max messages; then "How do you want to pay?": Bank transfer, Card, Other
 ways; one "Pay ₦X" button → `POST /v1/topup` → `location.assign(authorizationUrl)`.
+When `needsEmail` is true, "Confirm your email" takes the Pay button's place (once per
+account, 8.2.9): email field, the account password, "Send code", the 6-digit code
+(resend timer, wrong and expired code, `CONTACT_IN_USE` said after the code, as in
+Settings), then "Confirm and pay ₦X": the options are read again and the payment starts
+with the amount and way to pay already chosen (if a new hour changed the price
+meanwhile, the player sees the new amount and presses Pay). A player with a confirmed
+email never sees the step.
 `/wallet/topup/done?reference=`: polls `GET /v1/topup/:reference` every 3 s for up to
 3 minutes; states: confirming, credited (coin burst, new balance, "Back to raffles"),
 taking longer than usual (explains that the Raffs arrive by themselves once the bank
@@ -582,7 +591,8 @@ reports it instead of making it, unless its brief says otherwise.
     (`signup.phone` false) a verified email satisfies these three checks, so an email
     account is never stuck. The feature text for `require_phone_for_entry` loses its
     Telegram wording.
-15. Sign-up, contact verify and claim refuse any email whose domain is `pay.<app host>`.
+15. Sign-up, contact verify and claim refuse any email whose domain is `pay.<app host>`
+    (the placeholder domain top-up orders used before 18 Dec 2026; it stays reserved).
 16. **Logging.** pino redact paths: `req.headers.authorization`, `req.headers.cookie`,
     `res.headers["set-cookie"]`, and `*.password`, `*.newPassword`, `*.code`, `*.token`,
     `*.apiKey`, `*.api_key`, `*.secretKey`. A provider failure is logged as its
@@ -654,8 +664,21 @@ reports it instead of making it, unless its brief says otherwise.
    (production) domain live; base = floor(verified kobo / this hour's price), bonus 0,
    through the same insert as settle; above `sales.max_naira` only for a super admin.
    `refunded`: records the reason, credits nothing. A second resolve: `ALREADY_CLAIMED`.
-9. **Paystack email**: the player's verified email, else
-   `u<user id as 32 hex, no hyphens>@pay.<host of PUBLIC_APP_URL>`.
+9. **Paystack email** (owner's rule, 18 Dec 2026): the player's own confirmed email
+   (`users.email` with `email_verified_at`), and nothing else. A player with none is
+   refused with 409 `EMAIL_REQUIRED` ("Confirm your email first. Paystack sends your
+   receipt there.") before any order row is written or Paystack is called; the check
+   runs again under the player's row lock in the order transaction, so an email removed
+   meanwhile cannot slip through. An address typed but never confirmed
+   (`users.email_unverified`, or a contact change whose code was not typed back) does not
+   count. `GET /v1/topup/options` reports `needsEmail`. The player confirms an email
+   once, on the top-up screen (5.3), through the contact-change routes
+   (`/v1/account/contact/start` and `/verify`, 1.4 and 8.1.9: password, code to the
+   address, same limits, `CONTACT_IN_USE` only after the code); it is saved on the account
+   and every later top-up uses it with no extra step. While email codes cannot be sent
+   the screen says so and to try again later; there is no fallback address. Until
+   18 Dec 2026 a player without one got `u<user id as 32 hex>@pay.<host of
+   PUBLIC_APP_URL>`; orders made then keep it in `paystack_email` and settle as before.
    `callback_url = new URL('/wallet/topup/done', PUBLIC_APP_URL).toString()`.
 10. **Done page** text for failed or abandoned: "We have not received a payment for this
     order. If you did pay, your Raffs arrive by themselves; quote this reference."

@@ -31,6 +31,13 @@ export const topupReferenceParam = z.string().regex(TOPUP_REFERENCE_RE)
 export interface TopupOptions {
   /** False when Paystack is not usable (no key, wrong kind of key for this environment, no public address) or feature `topup` is off */
   enabled: boolean
+  /**
+   * True while this player has no confirmed email. Paystack is given the
+   * player's own confirmed email and nothing else, so the screen asks for one
+   * (a code to the address, saved on the account) before Pay; POST /v1/topup
+   * answers 409 EMAIL_REQUIRED meanwhile.
+   */
+  needsEmail: boolean
   /** This hour's price. validUntil is when the next hour's price takes over. */
   rate: { id: string; nairaPerRaffKobo: number; validUntil: string }
   packages: TopupPackage[]
@@ -74,4 +81,5 @@ export const TOPUP_MESSAGES = {
   refunded: 'This payment was refunded.',
   rateExpired: 'The price changed. Check the new amount and press Pay again.',
   cannotStart: 'The payment could not start. Try again in a minute.',
+  emailRequired: 'Confirm your email first. Paystack sends your receipt there.',
 } as const

@@ -11,9 +11,10 @@ import { paystackTestHooks } from '../src/providers/paystack'
 import { saveIntegration } from '../src/services/integrations'
 import { putSetting } from '../src/services/settings'
 import { ABANDON_ANYWAY_AFTER_MS, reconcileOnce } from '../src/services/topup/loop'
+import { createOrder } from '../src/services/topup/orders'
 import { settle } from '../src/services/topup/settle'
 import type { AppContext } from '../src/context'
-import { member, webMember } from './fixtures'
+import { member, webMember, type WebMember } from './fixtures'
 import { isolatedSchema, testApp } from './helpers'
 import { APP_URL, topupHarness } from './topup-harness'
 
@@ -32,9 +33,9 @@ const raffsAt = (naira: number, price: number, pct = 0) => {
 
 describe('options', () => {
   it('gives this hour\'s price, the packages, the limits and the ways to pay', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const o = await h.options(m)
-    expect(o).toMatchObject({ enabled: true, minNaira: 500, maxNaira: 500_000, methods: ['transfer', 'card', 'other'] })
+    expect(o).toMatchObject({ enabled: true, needsEmail: false, minNaira: 500, maxNaira: 500_000, methods: ['transfer', 'card', 'other'] })
     expect(o.rate).toMatchObject({ id: expect.any(String), nairaPerRaffKobo: expect.any(Number), validUntil: expect.any(String) })
     expect(o.packages).toHaveLength(4)
     expect((await http.get('/v1/topup/options')).status).toBe(401)
@@ -49,6 +50,89 @@ describe('options', () => {
     expect(res.status).toBe(409)
     expect(res.body.error.code).toBe('NOT_READY')
     expect(stub.calls.filter((c) => c.path === '/transaction/initialize')).toHaveLength(0)
+  })
+})
+
+describe('the email Paystack is given: the player\'s own, confirmed once', () => {
+  const initializeCalls = () => stub.calls.filter((c) => c.path === '/transaction/initialize').length
+  const EMAIL_REQUIRED = { code: 'EMAIL_REQUIRED', message: 'Confirm your email first. Paystack sends your receipt there.' }
+  const userRow = async (id: string) => (await db.select().from(users).where(eq(users.id, id)))[0]!
+  /** The contact change as Settings does it: the password, then the code sent to the address (devCode here: no email provider in tests) */
+  const startContact = async (m: WebMember, address: string) => {
+    const s = await m.post('/v1/account/contact/start', { identifier: address, password: m.password })
+    expect(s.status, JSON.stringify(s.body)).toBe(200)
+    expect(s.body.devCode).toMatch(/^\d{6}$/)
+    return s.body as { challengeId: string; devCode: string }
+  }
+
+  it('the options say whether this player still has to confirm an email', async () => {
+    const phoneOnly = await webMember(h)
+    expect((await h.options(phoneOnly)).needsEmail).toBe(true)
+    const withEmail = await webMember(h, { email: true })
+    expect((await h.options(withEmail)).needsEmail).toBe(false)
+    // An address typed before emails were verified is not a confirmed one
+    const typedOnce = await webMember(h)
+    await db.update(users).set({ emailUnverified: `typed.${randomUUID().slice(0, 8)}@example.com` }).where(eq(users.id, typedOnce.userId))
+    expect((await h.options(typedOnce)).needsEmail).toBe(true)
+  })
+
+  it('a player with no confirmed email is refused with EMAIL_REQUIRED before Paystack is called or any order is written', async () => {
+    const m = await webMember(h)
+    await db.update(users).set({ emailUnverified: `typed.${randomUUID().slice(0, 8)}@example.com` }).where(eq(users.id, m.userId))
+    const { rate } = await h.options(m)
+    const before = initializeCalls()
+    const res = await m.post('/v1/topup', { naira: 1000, method: 'card', idempotencyKey: randomUUID(), rateId: rate.id })
+    expect(res.status, JSON.stringify(res.body)).toBe(409)
+    expect(res.body.error).toMatchObject(EMAIL_REQUIRED)
+    expect(initializeCalls()).toBe(before)
+    expect(await h.ordersOf(m.userId)).toHaveLength(0)
+  })
+
+  it('once the email is confirmed through the account contact routes, the top-up starts and Paystack gets exactly that email', async () => {
+    const m = await webMember(h)
+    const address = `payer.${randomUUID().slice(0, 8)}@example.com`
+    const s = await startContact(m, address)
+
+    // A code sent but not yet typed back is not a confirmed email
+    const { rate } = await h.options(m)
+    expect((await h.options(m)).needsEmail).toBe(true)
+    const early = await m.post('/v1/topup', { naira: 1000, method: 'card', idempotencyKey: randomUUID(), rateId: rate.id })
+    expect(early.body.error).toMatchObject(EMAIL_REQUIRED)
+    expect(await h.ordersOf(m.userId)).toHaveLength(0)
+
+    const v = await m.post('/v1/account/contact/verify', { challengeId: s.challengeId, code: s.devCode })
+    expect(v.status, JSON.stringify(v.body)).toBe(200)
+    expect(v.body).toMatchObject({ email: address, emailVerified: true })
+    expect((await h.options(m)).needsEmail).toBe(false)
+
+    const t = await h.start(m, 1000, 'card')
+    expect(stub.initialized.get(t.reference)!.email).toBe(address)
+    expect(t.order.paystackEmail).toBe(address)
+  })
+
+  it('checks again under the player\'s row lock: an email gone since the request began cannot slip through', async () => {
+    const m = await webMember(h)
+    // The row as it was read when the request began: it still had a confirmed email
+    const stale = { ...(await userRow(m.userId)), email: `gone.${randomUUID().slice(0, 8)}@example.com`, emailVerifiedAt: new Date(ctx.now()) }
+    const { rate } = await h.options(m)
+    const before = initializeCalls()
+    const meta = { ipHash: null, userAgent: 'vitest', requestId: randomUUID(), route: 'POST /v1/topup' }
+    await expect(createOrder(ctx, stale, { naira: 1000, method: 'card', idempotencyKey: randomUUID(), rateId: rate.id }, meta)).rejects.toMatchObject(EMAIL_REQUIRED)
+    expect(initializeCalls()).toBe(before)
+    expect(await h.ordersOf(m.userId)).toHaveLength(0)
+  })
+
+  it('an order started before this rule, with a made-up address stored, still settles', async () => {
+    const m = await webMember(h, { email: true })
+    const t = await h.start(m, 1000)
+    const placeholder = `u${m.userId.replace(/-/g, '')}@pay.app.raffwin.test`
+    await db.update(paymentOrders).set({ paystackEmail: placeholder }).where(eq(paymentOrders.id, t.order.id))
+    await db.update(users).set({ email: null, emailVerifiedAt: null }).where(eq(users.id, m.userId))
+    stub.pay(t.reference)
+    clock.advance(6)
+    const done = await m.get(`/v1/topup/${t.reference}`)
+    expect(done.body, JSON.stringify(done.body)).toMatchObject({ status: 'paid', balance: t.raffs })
+    expect(await h.orderOf(t.reference)).toMatchObject({ status: 'paid', paystackEmail: placeholder })
   })
 })
 
@@ -99,17 +183,19 @@ describe('a top-up with no webhook at all', () => {
     expect(order).toMatchObject({ status: 'paid', purchaseId: p!.id, creditedRaffs: want.base + want.bonus, settledVia: 'status', feesKobo: 8_500, paidKobo: 500_000, paidCurrency: 'NGN', paystackChannel: 'card' })
   })
 
-  it('a phone-only account pays with the placeholder address on pay.<app host>', async () => {
-    const m = await webMember(h)
+  it('Paystack gets the player\'s own verified email, never a made-up one', async () => {
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 1000, 'other')
     const init = stub.initialized.get(t.reference)!
-    expect(init.email).toBe(`u${m.userId.replace(/-/g, '')}@pay.app.raffwin.test`)
+    expect(init.email).toBe(m.email)
+    expect(t.order.paystackEmail).toBe(m.email)
+    expect(init.email).not.toContain('@pay.')
     // 'other' leaves the channels to Paystack
     expect(init.channels).toBeUndefined()
   })
 
   it('the reconcile loop credits an order nobody polls, after 60 s', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 1000, 'transfer')
     expect(stub.initialized.get(t.reference)!.channels).toEqual(['bank_transfer'])
     stub.pay(t.reference)
@@ -123,7 +209,7 @@ describe('a top-up with no webhook at all', () => {
   })
 
   it('the status poll asks Paystack at most once every 5 s per order', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 1000)
     await Promise.all([m.get(`/v1/topup/${t.reference}`), m.get(`/v1/topup/${t.reference}`), m.get(`/v1/topup/${t.reference}`)])
     expect(stub.verifyCount(t.reference)).toBe(1)
@@ -135,8 +221,8 @@ describe('a top-up with no webhook at all', () => {
   })
 
   it('shows a player only their own orders', async () => {
-    const a = await webMember(h)
-    const b = await webMember(h)
+    const a = await webMember(h, { email: true })
+    const b = await webMember(h, { email: true })
     const t = await h.start(a, 1000)
     expect((await b.get(`/v1/topup/${t.reference}`)).status).toBe(404)
     expect((await a.get('/v1/topup/ps_not_ours')).status).toBe(404)
@@ -147,6 +233,7 @@ describe('a top-up with no webhook at all', () => {
 describe('the webhook', () => {
   it('alone credits a Telegram player, who is told by the bot; a redelivery is stored once and credits nothing more', async () => {
     const m = await member(http)
+    await h.giveEmail(m.userId)
     const t = await h.start(m, 1000, 'transfer')
     stub.pay(t.reference)
     const data = { reference: t.reference, amount: 100_000, currency: 'NGN', status: 'success' }
@@ -165,7 +252,7 @@ describe('the webhook', () => {
   })
 
   it('refuses a bad signature with 401 and a security event, storing nothing', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 1000)
     stub.pay(t.reference)
     const res = await h.webhook('charge.success', { reference: t.reference }, { key: 'sk_live_wrongwrongwrong' })
@@ -203,7 +290,7 @@ describe('the webhook', () => {
   })
 
   it('refunds and disputes are noted on the order with one high alert per kind; no Raffs are taken back', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 1000)
     stub.pay(t.reference)
     await h.webhook('charge.success', { reference: t.reference })
@@ -229,7 +316,7 @@ describe('the webhook', () => {
 
 describe('one payment, many messengers', () => {
   it('webhook, status poll, reconcile loop and direct settles at the same moment credit it once', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 2000)
     stub.pay(t.reference)
     clock.advance(61)
@@ -253,7 +340,7 @@ describe('one payment, many messengers', () => {
 
 describe('money that arrives but is not credited by itself', () => {
   async function paidAndSettled(over: Parameters<typeof stub.pay>[1], prepare?: (t: Awaited<ReturnType<typeof h.start>>, userId: string) => Promise<void>) {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 3000)
     if (prepare) await prepare(t, m.userId)
     stub.pay(t.reference, over)
@@ -287,7 +374,7 @@ describe('money that arrives but is not credited by itself', () => {
   })
 
   it('paid after the order\'s 2 hours', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 3000)
     stub.pay(t.reference, { paid_at: new Date(t.order.createdAt.getTime() + 2 * 3_600_000 + 60_000).toISOString() })
     await h.webhook('charge.success', { reference: t.reference })
@@ -298,7 +385,7 @@ describe('money that arrives but is not credited by itself', () => {
   })
 
   it('paid after the order was abandoned (24 h without payment)', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 3000)
     clock.advance(25 * 3600)
     try {
@@ -316,7 +403,7 @@ describe('money that arrives but is not credited by itself', () => {
   })
 
   it('a test payment while the site runs as production', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 3000)
     stub.pay(t.reference, { domain: 'test' })
     const production: AppContext = { ...ctx, config: { ...ctx.config, NODE_ENV: 'production' } }
@@ -326,7 +413,7 @@ describe('money that arrives but is not credited by itself', () => {
     expect(await balanceOf(m.userId)).toBe(0)
     expect(await alertsFor('payment_flagged', o.id)).toHaveLength(1)
     // The same payment reported as live would have been credited
-    const m2 = await webMember(h)
+    const m2 = await webMember(h, { email: true })
     const t2 = await h.start(m2, 3000)
     stub.pay(t2.reference, { domain: 'live' })
     expect(await settle(production, t2.reference, 'webhook')).toBe('credited')
@@ -342,7 +429,7 @@ describe('money that arrives but is not credited by itself', () => {
 
 describe('starting a payment', () => {
   it('a repeat press with the same key returns the same order and never calls Paystack twice; other values are refused', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const key = randomUUID()
     const first = await h.start(m, 1000, 'card', key)
     const initCalls = () => stub.calls.filter((c) => c.path === '/transaction/initialize').length
@@ -358,7 +445,7 @@ describe('starting a payment', () => {
   })
 
   it('when initialize fails or times out the order is failed, the answer is 502, and the reference is never sent again', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const { rate } = await h.options(m)
     const key = randomUUID()
     stub.failInitialize.push(500)
@@ -391,7 +478,7 @@ describe('starting a payment', () => {
   })
 
   it('at most 5 pending orders an hour; failed ones do not count', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const { rate } = await h.options(m)
     stub.failInitialize.push(500, 500)
     for (let i = 0; i < 2; i++) expect((await m.post('/v1/topup', { naira: 1000, method: 'card', idempotencyKey: randomUUID(), rateId: rate.id })).status).toBe(502)
@@ -402,7 +489,7 @@ describe('starting a payment', () => {
   })
 
   it('a price from an hour that has ended is refused with RATE_EXPIRED', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const { rate } = await h.options(m)
     clock.advance(3600)
     try {
@@ -427,7 +514,7 @@ describe('starting a payment', () => {
       { naira: 4000, bonusPercent: 15, label: null },
     ], null)
     try {
-      const m = await webMember(h)
+      const m = await webMember(h, { email: true })
       const { rate } = await h.options(m)
       const two = await h.start(m, 2000)
       const want = raffsAt(2000, rate.nairaPerRaffKobo, 10)
@@ -456,7 +543,7 @@ describe('starting a payment', () => {
 describe('the referrer', () => {
   it('is told when a player they brought tops up; no commission is paid on a purchase', async () => {
     const referrer = await member(http)
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     await db.update(users).set({ referredByUserId: referrer.userId }).where(eq(users.id, m.userId))
     const t = await h.start(m, 1000)
     stub.pay(t.reference)
@@ -476,7 +563,7 @@ describe('the referrer', () => {
 
 describe('the reconcile loop', () => {
   it('leaves an unpaid order pending until 24 h, then closes it; an order with no answer from Paystack is never closed unchecked', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 1000)
     clock.advance(61)
     try {
@@ -497,7 +584,7 @@ describe('the reconcile loop', () => {
 
 describe('a refund or a dispute noted before the payment is credited', () => {
   it('a refund noted while the order was pending: the success is flagged refunded_or_disputed, never credited', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 1000)
     await h.webhook('refund.processed', { transaction_reference: t.reference })
     expect((await h.orderOf(t.reference)).refundedAt).not.toBeNull()
@@ -512,7 +599,7 @@ describe('a refund or a dispute noted before the payment is credited', () => {
   })
 
   it('a dispute noted while the order was pending: the status poll flags it too', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 1000)
     await h.webhook('charge.dispute.create', { transaction: { reference: t.reference } })
     stub.pay(t.reference)
@@ -530,7 +617,7 @@ describe('the 24 h rule needs an answer from Paystack', () => {
   const paystackOn = (enabled: boolean) => saveIntegration(ctx, h.ownerId, 'paystack', { enabled }, meta)
 
   it('with Paystack switched off for a day nothing is closed; once it is back, a payment made on time is credited on the order\'s terms', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 5000, 'transfer')
     await paystackOn(false)
     clock.advance(25 * 3600)
@@ -553,7 +640,7 @@ describe('the 24 h rule needs an answer from Paystack', () => {
   })
 
   it('a key Paystack refuses (401) for a day closes nothing; a 400 for the reference is an answer and closes it', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const rolled = await h.start(m, 5000)
     const unknown = await h.start(m, 1000)
     stub.verifyFails.set(rolled.reference, 401)
@@ -580,7 +667,7 @@ describe('the 24 h rule needs an answer from Paystack', () => {
   })
 
   it('an order closed anyway, then paid inside its 2 hours, is credited on its terms; paid later it is flagged late_payment', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const onTime = await h.start(m, 5000)
     const late = await h.start(m, 5000)
     await db.update(paymentOrders).set({ status: 'abandoned' }).where(eq(paymentOrders.id, onTime.order.id))
@@ -597,7 +684,7 @@ describe('the 24 h rule needs an answer from Paystack', () => {
   })
 
   it('an order Paystack keeps failing on is closed after 7 days, so it cannot hold the queue for ever', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 1000)
     stub.verifyFails.set(t.reference, 401)
     const days = ABANDON_ANYWAY_AFTER_MS / 1000 + 60
@@ -614,7 +701,7 @@ describe('the 24 h rule needs an answer from Paystack', () => {
 
 describe('a pass while Paystack is slow', () => {
   it('starts no new verify once its time budget is spent; the rest wait for the next pass', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const orders = [await h.start(m, 1000), await h.start(m, 1000), await h.start(m, 1000), await h.start(m, 1000)]
     for (const t of orders) stub.pay(t.reference)
     clock.advance(61)
@@ -633,7 +720,7 @@ describe('a pass while Paystack is slow', () => {
 })
 
 it('orders and events can never be deleted', async () => {
-  const m = await webMember(h)
+  const m = await webMember(h, { email: true })
   const t = await h.start(m, 1000)
   await expect(db.delete(paymentOrders).where(eq(paymentOrders.id, t.order.id))).rejects.toThrow()
 })

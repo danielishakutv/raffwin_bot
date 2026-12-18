@@ -43,7 +43,7 @@ const audits = (targetId: string) => db.select().from(auditLog).where(and(eq(aud
 
 /** An order whose payment arrived with a different amount: flagged amount_mismatch */
 async function flaggedOrder(paidKobo = 600_000) {
-  const m = await webMember(h)
+  const m = await webMember(h, { email: true })
   const t = await h.start(m, 5000)
   stub.pay(t.reference, { amount: paidKobo, fees: 9_000 })
   await h.webhook('charge.success', { reference: t.reference })
@@ -76,7 +76,7 @@ describe('reading payments', () => {
   })
 
   it('pages with a cursor, newest first', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     for (let i = 0; i < 3; i++) await h.start(m, 1000)
     const first = await finance.get(`/payments?q=${m.username}&limit=2`)
     expect(first.body.items).toHaveLength(2)
@@ -91,7 +91,7 @@ describe('reading payments', () => {
 
 describe('recheck', () => {
   it('settles a paid order now, audited; finance may not', async () => {
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const t = await h.start(m, 1000)
     stub.pay(t.reference)
     expect((await finance.post(`/payments/${t.order.id}/recheck`)).status).toBe(403)
@@ -166,7 +166,7 @@ describe('resolve', () => {
     expect(r2.body.error.message).toContain('refund')
     expect(await balanceOf(refunded.m.userId)).toBe(0)
 
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const pending = await h.start(m, 1000)
     const r3 = await boss.post(`/payments/${pending.order.id}/resolve`, { action: 'refunded', reason: 'Nothing to resolve here at all' })
     expect(r3.status).toBe(409)
@@ -225,7 +225,7 @@ describe('summary', () => {
     // A period of its own: the other tests' orders are all before it
     h.clock.advance(600)
     const from = new Date(h.ctx.now() - 1000).toISOString()
-    const m = await webMember(h)
+    const m = await webMember(h, { email: true })
     const paid = await h.start(m, 2000)
     stub.pay(paid.reference, { fees: 3_000 })
     await h.webhook('charge.success', { reference: paid.reference })

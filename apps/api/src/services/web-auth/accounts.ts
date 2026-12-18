@@ -61,8 +61,11 @@ export async function lockUser(tx: Tx, userId: string): Promise<UserRow | null> 
 }
 
 /**
- * The domain Paystack placeholder emails use (pay.<host of PUBLIC_APP_URL>,
- * spec 8.2.9), or null while the app has no public address.
+ * The domain Paystack placeholder emails used (pay.<host of PUBLIC_APP_URL>,
+ * spec 8.2.9), or null while the app has no public address. No new order
+ * gets one since 18 Dec 2026 (Paystack is given the player's confirmed email
+ * only), but orders made before then stored them, so the domain stays
+ * reserved and can never become a player's address.
  */
 export function reservedEmailDomain(ctx: Pick<AppContext, 'config'>): string | null {
   if (!ctx.config.PUBLIC_APP_URL) return null

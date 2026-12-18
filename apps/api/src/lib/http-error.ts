@@ -32,6 +32,7 @@ const STATUS: Record<ApiErrorCode, number> = {
   CODE_INVALID: 400,
   CONTACT_IN_USE: 409,
   TOTP_REQUIRED: 403,
+  EMAIL_REQUIRED: 409,
 }
 
 /** The HTTP status a code answers with, unless the error names another (HttpErrorOptions.status) */

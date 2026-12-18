@@ -6,13 +6,16 @@
  *   - Paystack is set up in Settings > Integrations with a key this
  *     environment accepts (getPaystack returns null otherwise: production takes
  *     sk_live_ keys only, staging sk_test_ only);
- *   - PUBLIC_APP_URL is set (the callback address and the placeholder email
- *     domain come from it);
+ *   - PUBLIC_APP_URL is set (the callback address comes from it);
  *   - the feature switch `topup` is on (for this player, when one is named).
+ *
+ * And a player starts one only with a confirmed email on the account
+ * (needsEmail false): Paystack is given that address and nothing else.
  */
-import { TOPUP_METHODS, type TopupOptions } from '@raffwin/shared/topup'
+import { TOPUP_MESSAGES, TOPUP_METHODS, type TopupOptions } from '@raffwin/shared/topup'
 import type { AppContext } from '../../context'
 import type { UserRow } from '../../db/schema'
+import { HttpError } from '../../lib/http-error'
 import { PaystackClient } from '../../providers/paystack'
 import { isFeatureOn } from '../features'
 import { getPaystack, type PaystackSettings } from '../integrations'
@@ -55,6 +58,7 @@ export async function topupOptions(ctx: AppContext, user: UserRow): Promise<Topu
   const [available, quote, sales] = await Promise.all([topupAvailability(ctx, user.id), currentQuote(ctx.db, ctx.now()), salesSettings(ctx.db)])
   return {
     enabled: available.enabled,
+    needsEmail: paystackEmailFor(user) === null,
     rate: { id: quote.id, nairaPerRaffKobo: quote.nairaPerRaffKobo, validUntil: quote.expiresAt.toISOString() },
     packages: sales.packages,
     minNaira: sales.minNaira,
@@ -64,15 +68,22 @@ export async function topupOptions(ctx: AppContext, user: UserRow): Promise<Topu
 }
 
 /**
- * The email Paystack is given (8.2.9): the player's verified email, else a
- * placeholder on pay.<app host> that names the account and reaches nobody.
- * Sign-up refuses that domain (8.1.15), so it can never become a real
- * player's address.
+ * The email Paystack is given (8.2.9): the player's own confirmed email, or
+ * null when there is none, and then no order may start (409 EMAIL_REQUIRED).
+ * An address typed but never confirmed (users.email_unverified, or a contact
+ * change whose code was not typed back) is never given to Paystack.
+ *
+ * Until 18 Dec 2026 a player with no confirmed email got a placeholder on
+ * pay.<app host>; orders made then keep it in payment_orders.paystack_email
+ * and settle as before. No new order gets one.
  */
-export function paystackEmailFor(ctx: AppContext, user: Pick<UserRow, 'id' | 'email' | 'emailVerifiedAt'>): string {
-  if (user.email && user.emailVerifiedAt) return user.email
-  const host = new URL(requireAppUrl(ctx)).hostname
-  return `u${user.id.replace(/-/g, '').toLowerCase()}@pay.${host}`
+export function paystackEmailFor(user: Pick<UserRow, 'email' | 'emailVerifiedAt'>): string | null {
+  return user.email && user.emailVerifiedAt ? user.email : null
+}
+
+/** POST /v1/topup for a player with no confirmed email */
+export function emailRequired(): HttpError {
+  return new HttpError('EMAIL_REQUIRED', TOPUP_MESSAGES.emailRequired)
 }
 
 /** <PUBLIC_APP_URL>/wallet/topup/done */

@@ -33,9 +33,9 @@ notes for A1 and A3.
 | Column | Type | Notes |
 | --- | --- | --- |
 | `telegram_id` | bigint, now **nullable** | null for accounts made on the web; `users_telegram_id_key` still unique where set |
-| `email` | text | **verified only**, lower-case. CHECK `users_email_verified`: `email IS NULL OR (email_verified_at IS NOT NULL AND email = lower(email))`. Unique `users_email_key` on `lower(email)` where not null |
+| `email` | text | **verified only**, lower-case. CHECK `users_email_verified`: `email IS NULL OR (email_verified_at IS NOT NULL AND email = lower(email))`. Unique `users_email_key` on `lower(email)` where not null. The only address ever given to Paystack (spec 8.2.9); a player with none confirms one on the top-up screen first |
 | `email_verified_at` | timestamptz | |
-| `email_unverified` | text | the data move: every address typed into the old profile form was moved here and `email` emptied (`UPDATE users SET email_unverified = email, email = NULL WHERE email IS NOT NULL`), then the unique index was built. Never used to sign in or to send |
+| `email_unverified` | text | the data move: every address typed into the old profile form was moved here and `email` emptied (`UPDATE users SET email_unverified = email, email = NULL WHERE email IS NOT NULL`), then the unique index was built. Never used to sign in, to send, or for Paystack |
 | `password_hash` | text | argon2id. CHECK `users_password`: hash and `password_set_at` are both null or both set, and the hash starts `$argon2id$` |
 | `password_set_at` | timestamptz | |
 | `claimed_at` | timestamptz | when a Telegram-era account got its password |
@@ -148,7 +148,9 @@ CHECK `^rw_[0-9a-f]{32}$`), `user_id`, `idempotency_key` (unique
 `payment_orders_idempotency_key (user_id, idempotency_key)`), `method`,
 `naira_kobo` (whole naira: `% 100 = 0`), `rate_id`, `naira_per_raff_kobo`,
 `base_raffs`, `bonus_raffs`, `bonus_percent` (0..15), `package_label`, `status`,
-`paystack_email`, `credit_until` (after it a payment is flagged `late_payment`),
+`paystack_email` (the player's confirmed email at the time of the order, spec 8.2.9;
+orders made before 18 Dec 2026 may hold the old `u<hex>@pay.<app host>` placeholder),
+`credit_until` (after it a payment is flagged `late_payment`),
 `paid_kobo`, `paid_currency`, `fees_kobo`, `paid_at`, `paystack_id`,
 `paystack_channel`, `paystack_domain` (`test` on a live site is flagged),
 `purchase_id` (unique `payment_orders_purchase_key`), `credited_raffs`,
