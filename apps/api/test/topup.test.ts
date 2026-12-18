@@ -612,6 +612,26 @@ describe('the 24 h rule needs an answer from Paystack', () => {
   })
 })
 
+describe('a pass while Paystack is slow', () => {
+  it('starts no new verify once its time budget is spent; the rest wait for the next pass', async () => {
+    const m = await webMember(h)
+    const orders = [await h.start(m, 1000), await h.start(m, 1000), await h.start(m, 1000), await h.start(m, 1000)]
+    for (const t of orders) stub.pay(t.reference)
+    clock.advance(61)
+    stub.beforeVerify = () => new Promise<void>((resolve) => setTimeout(resolve, 150))
+    try {
+      const counts = await reconcileOnce(ctx, { budgetMs: 200 })
+      const verified = Object.entries(counts).filter(([k]) => k !== 'deferred' && k !== 'abandoned').reduce((n, [, v]) => n + v, 0)
+      expect(verified).toBeLessThanOrEqual(2)
+      expect(counts.deferred).toBeGreaterThanOrEqual(2)
+    } finally {
+      stub.beforeVerify = null
+    }
+    // The next passes finish the job
+    for (const t of orders) await h.reconcileUntil(t.reference, (x) => x.status === 'paid')
+  })
+})
+
 it('orders and events can never be deleted', async () => {
   const m = await webMember(h)
   const t = await h.start(m, 1000)

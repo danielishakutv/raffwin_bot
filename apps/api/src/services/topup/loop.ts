@@ -20,6 +20,12 @@
  * No money logic lives here: settle() decides everything. services/worker.ts
  * runs reconcileOnce every 60 s under the advisory lock
  * LOCK_KEYS.paymentReconcile; tests call it directly.
+ *
+ * That lock is a transaction holding one pooled connection for the whole pass,
+ * and each verify may wait 15 s for Paystack. So a pass starts no new verify
+ * after RECONCILE_BUDGET_MS of wall time: when Paystack is slow the lock is
+ * held for about 45 s at most, not 20 x 15 s; the rest ('deferred') wait for
+ * the next pass a minute later.
  */
 import { and, asc, eq, isNull, lt, or, sql } from 'drizzle-orm'
 import type { AppContext } from '../../context'
@@ -35,6 +41,8 @@ export const RECONCILE_MIN_AGE_MS = 60_000
 /** Not re-checked sooner than this (the status poll may have just done it) */
 export const RECONCILE_RECHECK_MS = 30_000
 export const ABANDON_AFTER_MS = 24 * 3_600_000
+/** Wall time after which a pass starts no new verify (see above) */
+export const RECONCILE_BUDGET_MS = 30_000
 /** Closed with or without an answer, Paystack set up: see 3 above */
 export const ABANDON_ANYWAY_AFTER_MS = 7 * 24 * 3_600_000
 
@@ -44,7 +52,10 @@ export const ABANDON_ANYWAY_AFTER_MS = 7 * 24 * 3_600_000
  */
 const ANSWERED_ABOUT_PAYMENT = sql`(${paymentOrders.lastVerifyStatus} not like 'error:%' or ${paymentOrders.lastVerifyStatus} in ('error:rejected:400', 'error:rejected:404'))`
 
-export async function reconcileOnce(ctx: AppContext): Promise<ReconcileCounts> {
+export async function reconcileOnce(ctx: AppContext, opts: { budgetMs?: number } = {}): Promise<ReconcileCounts> {
+  // Real elapsed time, not ctx.now(): the budget is about how long the lock connection is held
+  const started = performance.now()
+  const budgetMs = opts.budgetMs ?? RECONCILE_BUDGET_MS
   const counts: ReconcileCounts = {}
   const add = (k: string) => {
     counts[k] = (counts[k] ?? 0) + 1
@@ -71,7 +82,11 @@ export async function reconcileOnce(ctx: AppContext): Promise<ReconcileCounts> {
         asc(paymentOrders.createdAt),
       )
       .limit(RECONCILE_BATCH)
-    for (const order of due) {
+    for (const [i, order] of due.entries()) {
+      if (performance.now() - started >= budgetMs) {
+        counts.deferred = due.length - i
+        break
+      }
       const outcome = await settle(ctx, order.reference, 'reconcile')
       add(outcome)
       // Paystack was switched off mid-pass: the rest wait for the next one
