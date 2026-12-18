@@ -21,6 +21,7 @@ import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
 import { validateUsername } from '@/services/validation'
 import { useAppStore } from '@/store/useAppStore'
+import { newKey } from '@/services/ids'
 
 type Step = 'who' | 'amount' | 'confirm' | 'sending' | 'success' | 'error'
 
@@ -58,7 +59,7 @@ export function SendRaffsSheet({ open, onClose }: { open: boolean; onClose: () =
   const [error, setError] = useState<string | null>(null)
   const [fatal, setFatal] = useState(false)
   const [phoneOpen, setPhoneOpen] = useState(false)
-  const [attemptKey, setAttemptKey] = useState(() => crypto.randomUUID())
+  const [attemptKey, setAttemptKey] = useState(() => newKey())
   const [sent, setSent] = useState<{ raffs: number; to: TransferRecipient } | null>(null)
 
   const amount = Number(amountRaw.replace(/\D/g, '')) || 0
@@ -85,13 +86,13 @@ export function SendRaffsSheet({ open, onClose }: { open: boolean; onClose: () =
     setFatal(false)
     setSent(null)
     setLimits(null)
-    setAttemptKey(crypto.randomUUID())
+    setAttemptKey(newKey())
     loadLimits()
   }, [open, loadLimits])
 
   // A different recipient or amount is a different confirmation
   useEffect(() => {
-    setAttemptKey(crypto.randomUUID())
+    setAttemptKey(newKey())
   }, [handle, amount])
 
   // Look the player up as the username is typed
@@ -144,7 +145,7 @@ export function SendRaffsSheet({ open, onClose }: { open: boolean; onClose: () =
     try {
       const res = await sendRaffs({ to: recipient.username, raffs: amount, idempotencyKey: attemptKey })
       setSent({ raffs: res.raffs, to: recipient })
-      setAttemptKey(crypto.randomUUID())
+      setAttemptKey(newKey())
       setStep('success')
       sound.play('coin')
       haptics.notify('success')

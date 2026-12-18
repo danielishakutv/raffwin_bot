@@ -24,6 +24,7 @@ import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
 import { useAppStore } from '@/store/useAppStore'
 import { amountCovering, readPendingTopup, rememberPendingTopup, rememberTopupOptions, safeReturn, termsOf } from './topupState'
+import { newKey } from '@/services/ids'
 
 /** "Other amount" is its own choice beside the package tiles */
 const OTHER = 'other' as const
@@ -136,7 +137,7 @@ export function TopupPage() {
       setPriceNotice(null)
       try {
         // A new key for every press (8.2.6): a failed start never blocks the next try
-        const started = await startTopup({ naira: quote.naira, method, idempotencyKey: crypto.randomUUID(), rateId: options.rate.id })
+        const started = await startTopup({ naira: quote.naira, method, idempotencyKey: newKey(), rateId: options.rate.id })
         rememberPendingTopup({ reference: started.reference, naira: started.naira, raffs: started.raffs, returnTo, startedAt: Date.now() })
         setLeaving(true)
         sound.play('whoosh')
