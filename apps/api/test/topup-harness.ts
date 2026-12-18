@@ -12,7 +12,7 @@ import { and, eq } from 'drizzle-orm'
 import { afterAll, expect } from 'vitest'
 import type { TopupOptions, TopupStarted } from '@raffwin/shared/topup'
 import { hashPassword } from '../src/admin/session'
-import { adminUsers, paymentOrders, type PaymentOrderRow } from '../src/db/schema'
+import { adminUsers, paymentOrders, users, type PaymentOrderRow } from '../src/db/schema'
 import { paystackSignature, paystackTestHooks } from '../src/providers/paystack'
 import { saveIntegration } from '../src/services/integrations'
 import { reconcileOnce } from '../src/services/topup/loop'
@@ -90,5 +90,15 @@ export async function topupHarness(label: string) {
 
   const ordersOf = (userId: string) => db.select().from(paymentOrders).where(and(eq(paymentOrders.userId, userId)))
 
-  return { ...app, schema, stub, secretKey, ownerId: owner!.id, options, start, orderOf, webhook, reconcileUntil, ordersOf }
+  /**
+   * A verified email on an account made without one (a Telegram member), as a
+   * confirmed contact change leaves it: Paystack is only ever given a verified email.
+   */
+  async function giveEmail(userId: string): Promise<string> {
+    const address = `payer.${randomUUID().slice(0, 8)}@example.com`
+    await db.update(users).set({ email: address, emailVerifiedAt: new Date(ctx.now()) }).where(eq(users.id, userId))
+    return address
+  }
+
+  return { ...app, schema, stub, secretKey, ownerId: owner!.id, options, start, orderOf, webhook, reconcileUntil, ordersOf, giveEmail }
 }

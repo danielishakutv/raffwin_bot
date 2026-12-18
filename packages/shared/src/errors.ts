@@ -54,6 +54,8 @@ export const API_ERROR_CODES = [
   'CONTACT_IN_USE',
   /** Admin: an authenticator app must be set up before anything else is allowed */
   'TOTP_REQUIRED',
+  /** Buying Raffs needs a confirmed email on the account first: Paystack is given the player's own email, never a made-up one */
+  'EMAIL_REQUIRED',
 ] as const
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number]

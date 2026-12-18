@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion'
-import { Check, CreditCard, Landmark, Lock, RefreshCw, Smartphone, Ticket } from 'lucide-react'
+import { Check, CreditCard, Landmark, Lock, Mail, RefreshCw, Smartphone, Ticket } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { topupQuote, type TopupMethod } from '@raffwin/shared'
@@ -17,12 +17,14 @@ import { RaffsCoin } from '@/components/ui/RaffsCoin'
 import { useBusy } from '@/features/auth/form'
 import { NO_PROBLEM, readProblem, type Problem } from '@/features/auth/problems'
 import { FormNotice } from '@/features/auth/ui'
+import { ContactFlow } from '@/features/phone/ContactFlow'
 import { useNow } from '@/hooks/useNow'
 import { useNowAt } from '@/hooks/useNowAt'
 import { formatCountdown, formatInt, formatNaira, formatRateValue } from '@/services/format'
 import { haptics } from '@/services/haptics'
 import { sound } from '@/services/sound'
 import { useAppStore } from '@/store/useAppStore'
+import { EMAIL_STEP, afterEmailConfirmed, confirmAndPayLabel, emailStepProblem, showsEmailStep } from './topupEmail'
 import { amountCovering, readPendingTopup, rememberPendingTopup, rememberTopupOptions, safeReturn, termsOf } from './topupState'
 import { newKey } from '@/services/ids'
 
@@ -52,6 +54,13 @@ type Load = { state: 'loading' } | { state: 'error'; message: string } | { state
  *
  * ?need=<raffs> (from the entry sheet) preselects an amount that covers the
  * shortfall; ?return=<path> is where "Back" goes once the Raffs arrive.
+ *
+ * A player with no confirmed email (options.needsEmail) sees "Confirm your
+ * email" in place of Pay (8.2.9): the address and their password, then the
+ * code sent to it, through the same contact-change routes as Settings. Once
+ * it is confirmed the options are read again and the payment starts with the
+ * amount and way to pay already chosen. Paystack is never given a made-up
+ * address.
  */
 export function TopupPage() {
   const [params] = useSearchParams()
@@ -140,10 +149,13 @@ export function TopupPage() {
   const otherError = choice === OTHER && otherTouched && quote && !quote.ok ? quote.message : null
   const amountError = problem.fields.naira ?? otherError
   const ready = !!options && !!quote?.ok && !!method && !expired
+  const emailStep = !!options && showsEmailStep(options)
 
-  const pay = () =>
+  /** Starts the payment at the price in `o` (the options just read, after an email was confirmed) */
+  const payWith = (o: TopupOptions) =>
     run(async () => {
-      if (!options || !quote?.ok || !method) {
+      const q = choice !== null && (choice !== OTHER || otherRaw !== '') ? topupQuote(naira, termsOf(o)) : null
+      if (!q?.ok || !method) {
         setOtherTouched(true)
         return
       }
@@ -151,7 +163,7 @@ export function TopupPage() {
       setPriceNotice(null)
       try {
         // A new key for every press (8.2.6): a failed start never blocks the next try
-        const started = await startTopup({ naira: quote.naira, method, idempotencyKey: newKey(), rateId: options.rate.id })
+        const started = await startTopup({ naira: q.naira, method, idempotencyKey: newKey(), rateId: o.rate.id })
         rememberPendingTopup({ reference: started.reference, naira: started.naira, raffs: started.raffs, returnTo, startedAt: Date.now() })
         setLeaving(true)
         sound.play('whoosh')
@@ -165,9 +177,35 @@ export function TopupPage() {
           await fetchOptions()
           return
         }
+        if (isApiError(error, 'EMAIL_REQUIRED')) {
+          // Nothing was started: read the options again so the email step shows, and say why
+          await fetchOptions()
+          setProblem(readProblem(error))
+          return
+        }
         setProblem(readProblem(error, ['naira']))
       }
     })
+
+  const pay = () => {
+    if (!options) return
+    void payWith(options)
+  }
+
+  /** The email is confirmed and saved on the account: read the options again, then pay at once when the player has chosen */
+  const continueAfterEmail = async () => {
+    setProblem(NO_PROBLEM)
+    const shownRateId = options?.rate.id ?? null
+    const fresh = await fetchOptions()
+    const next = afterEmailConfirmed(fresh, { chosen: ready, shownRateId })
+    if (next === 'pay' && fresh) {
+      await payWith(fresh)
+      return
+    }
+    if (next === 'choose' && fresh && ready && fresh.rate.id !== shownRateId) {
+      setPriceNotice('Your email is confirmed. A new hour started, so the price changed. Check the amount you get, then press Pay.')
+    }
+  }
 
   if (load.state === 'loading') return <TopupSkeleton />
 
@@ -394,9 +432,32 @@ export function TopupPage() {
           </div>
         )}
         {problem.message && <FormNotice>{problem.message}</FormNotice>}
-        <BouncyButton size="lg" block pulse={ready} loading={busy || leaving} disabled={!ready || busy || leaving} onClick={() => void pay()}>
-          {leaving ? 'Opening Paystack' : quote?.ok ? `Pay ${formatNaira(quote.naira)}` : 'Choose an amount'}
-        </BouncyButton>
+        {emailStep ? (
+          // No confirmed email yet: confirm one here, once, in place of Pay (8.2.9)
+          <section aria-labelledby="topup-email" className="surface flex flex-col gap-3 rounded-card p-4">
+            <h2 id="topup-email" className="flex items-center gap-2 text-[15px] font-bold">
+              <Mail size={18} className="text-sun" aria-hidden />
+              {EMAIL_STEP.title}
+            </h2>
+            <ContactFlow
+              kind="email"
+              allowSwitch={false}
+              showReasons={false}
+              reason={EMAIL_STEP.why}
+              sendLabel={EMAIL_STEP.sendLabel}
+              verifyLabel={confirmAndPayLabel(ready && quote?.ok ? quote.naira : null)}
+              showSaved={false}
+              mapProblem={emailStepProblem}
+              onSaved={() => void continueAfterEmail()}
+              savedLabel="Continue"
+              onSavedClick={() => void fetchOptions()}
+            />
+          </section>
+        ) : (
+          <BouncyButton size="lg" block pulse={ready} loading={busy || leaving} disabled={!ready || busy || leaving} onClick={pay}>
+            {leaving ? 'Opening Paystack' : quote?.ok ? `Pay ${formatNaira(quote.naira)}` : 'Choose an amount'}
+          </BouncyButton>
+        )}
         <p className="flex items-start justify-center gap-1.5 text-center text-[12.5px] text-haze">
           <Lock size={13} className="mt-0.5 shrink-0" aria-hidden />
           {quote?.ok ? `You pay exactly ${formatNaira(quote.naira)}, with no fees added. ` : 'No fees are added to the amount. '}

@@ -16,6 +16,9 @@
  *   5. Paystack initialize, exactly once per reference. A failure or timeout
  *      marks the order failed and answers 502 NOT_READY; the client makes a
  *      new idempotency key for the next press.
+ * Paystack is given the player's own confirmed email (terms.ts paystackEmailFor).
+ * With none, the answer is 409 EMAIL_REQUIRED before any order row or Paystack
+ * call, checked again under the player's row lock of step 3.
  * A repeat of the same idempotency key returns the same order while it is
  * pending and has a payment page; with other values it is 400 INVALID_INPUT.
  *
@@ -35,7 +38,7 @@ import { recordProviderOutcome } from '../integrations'
 import { currentQuote } from '../rates'
 import { salesSettings } from '../settings'
 import { countsAsProviderFailure, settle } from './settle'
-import { paystackEmailFor, topupAvailability, topupCallbackUrl, type Paystack } from './terms'
+import { emailRequired, paystackEmailFor, topupAvailability, topupCallbackUrl, type Paystack } from './terms'
 
 /** Pending orders one player may start in an hour */
 export const TOPUP_PENDING_PER_HOUR = 5
@@ -96,6 +99,8 @@ export async function createOrder(ctx: AppContext, user: UserRow, raw: unknown, 
     throw new HttpError('NOT_READY', 'Buying Raffs in the app is not available right now. Try again later, or use a voucher code.')
   }
   const paystack = available.paystack
+  // Never a made-up address: no confirmed email, no order (the screen asks for one first)
+  if (paystackEmailFor(user) === null) throw emailRequired()
 
   const now = ctx.now()
   const quote = await currentQuote(ctx.db, now)
@@ -111,6 +116,9 @@ export async function createOrder(ctx: AppContext, user: UserRow, raw: unknown, 
       // The player's row serialises their orders: the hourly count cannot be raced
       const [me] = await tx.select({ status: users.status, email: users.email, emailVerifiedAt: users.emailVerifiedAt }).from(users).where(eq(users.id, user.id)).for('update')
       if (!me || me.status !== 'active') throw new HttpError('ACCOUNT_SUSPENDED', 'This account cannot buy Raffs right now. Contact support.')
+      // Again under the lock: an email removed since the request began cannot slip through
+      const paystackEmail = paystackEmailFor(me)
+      if (paystackEmail === null) throw emailRequired()
       const [pending] = await tx
         .select({ n: count() })
         .from(paymentOrders)
@@ -133,7 +141,7 @@ export async function createOrder(ctx: AppContext, user: UserRow, raw: unknown, 
           bonusPercent: q.bonusPercent,
           packageLabel: q.packageLabel,
           status: 'pending',
-          paystackEmail: paystackEmailFor(ctx, { id: user.id, email: me.email, emailVerifiedAt: me.emailVerifiedAt }),
+          paystackEmail,
           creditUntil: new Date(now + TOPUP_CREDIT_WINDOW_MS),
           ipHash: meta.ipHash,
           createdAt: new Date(now),

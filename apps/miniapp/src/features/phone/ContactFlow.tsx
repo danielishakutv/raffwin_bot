@@ -37,6 +37,17 @@ export interface ContactFlowProps {
   onSavedClick: () => void
   /** Show the three "why we ask" lines for a phone number (default true) */
   showReasons?: boolean
+  /** The send button's words (default "Send me a code") */
+  sendLabel?: string
+  /** The code step's button (default "Verify my number" / "Verify my email") */
+  verifyLabel?: string
+  /**
+   * Show the "saved" screen with savedLabel after the code (default true).
+   * False for a caller that carries straight on (the top-up pays at once).
+   */
+  showSaved?: boolean
+  /** Rewords a refusal from sending the code for this screen (the top-up says email codes are down, not "use your phone") */
+  mapProblem?: (p: Problem) => Problem
 }
 
 type Step = { name: 'enter' } | { name: 'code'; challenge: Challenge; value: string } | { name: 'saved'; value: string; kind: ContactKind }
@@ -48,7 +59,19 @@ type Step = { name: 'enter' } | { name: 'code'; challenge: Challenge; value: str
  * onboarding, entering a raffle, sending Raffs, KYC and the security page;
  * the sheets in PhoneShare.tsx wrap it.
  */
-export function ContactFlow({ kind: wanted = 'phone', allowSwitch = true, reason, onSaved, savedLabel, onSavedClick, showReasons = true }: ContactFlowProps) {
+export function ContactFlow({
+  kind: wanted = 'phone',
+  allowSwitch = true,
+  reason,
+  onSaved,
+  savedLabel,
+  onSavedClick,
+  showReasons = true,
+  sendLabel = 'Send me a code',
+  verifyLabel,
+  showSaved = true,
+  mapProblem,
+}: ContactFlowProps) {
   const profile = useAppStore((s) => s.profile)
   const setProfile = useAppStore((s) => s.setProfile)
   const config = usePublicConfig()
@@ -101,9 +124,19 @@ export function ContactFlow({ kind: wanted = 'phone', allowSwitch = true, reason
           return
         }
         if (p.code === 'NOT_READY') setDownHere(kind)
-        setProblem(p)
+        setProblem(mapProblem ? mapProblem(p) : p)
       }
     })
+
+  if (step.name === 'saved' && !showSaved) {
+    // The caller carries on by itself (onSaved); this stays only until it does
+    return (
+      <p className="flex items-center justify-center gap-2 py-2 text-[14px] font-semibold text-mint" role="status">
+        <Check size={16} strokeWidth={3} aria-hidden />
+        {step.kind === 'phone' ? 'Phone number saved' : 'Email confirmed'}
+      </p>
+    )
+  }
 
   if (step.name === 'saved') {
     return (
@@ -128,7 +161,7 @@ export function ContactFlow({ kind: wanted = 'phone', allowSwitch = true, reason
       <CodeStep
         challenge={step.challenge}
         onChallenge={(challenge) => setStep({ ...step, challenge })}
-        submitLabel={kind === 'phone' ? 'Verify my number' : 'Verify my email'}
+        submitLabel={verifyLabel ?? (kind === 'phone' ? 'Verify my number' : 'Verify my email')}
         onChangeDestination={() => setStep({ name: 'enter' })}
         onSubmit={async (code) => {
           const updated = await verifyContactChange({ challengeId: step.challenge.challengeId, code })
@@ -203,7 +236,7 @@ export function ContactFlow({ kind: wanted = 'phone', allowSwitch = true, reason
       )}
 
       <BouncyButton type="submit" size="lg" block loading={busy} icon={kind === 'phone' ? <Phone size={18} aria-hidden /> : <Mail size={18} aria-hidden />}>
-        Send me a code
+        {sendLabel}
       </BouncyButton>
       <p className="flex items-center justify-center gap-1.5 text-center text-[12px] text-mist">
         <Send size={12} aria-hidden />
