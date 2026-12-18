@@ -1,8 +1,10 @@
 # Raffle Win: server runbook
 
-Raffle Win is a Telegram Mini App and its API. It is reached only through its bots:
-`@raffwin_bot` (live, on `<live-host>`) and `@raffwin_test_bot` (test, on `<test-host>`).
-One Linux server runs both, behind Cloudflare.
+Raffle Win is a web app (and PWA) with its API, and an admin website on a host of its own.
+Players sign up with a phone or an email on `<live-host>` (test: `<test-host>`); admins sign
+in on `<admin-host>`. The old bots, `@raffwin_bot` (live) and `@raffwin_test_bot` (test), now
+only answer with the move notice and reach the people who joined on Telegram. One Linux
+server runs both environments, behind Cloudflare.
 
 ## What runs where
 
@@ -39,21 +41,32 @@ Apache serves the built Mini App from `current/web` and proxies `/api/*` to the 
     # then point SSLCertificateFile/KeyFile in the vhost at /etc/letsencrypt/live/<host>/ and reload Apache
     cd /srv/<env>/current/api && sudo -u <env> node --env-file=/srv/<env>/shared/.env dist/setup-bot.js
 
-In @BotFather, for each bot: Bot Settings > Configure Mini App > enable the Main Mini App with
-the host's URL, so invite links `https://t.me/<bot>?startapp=ref_<code>` open the app directly.
+(Before the web platform the bots also opened a Main Mini App; since the 2026-12 release that
+is switched off, see below.)
 
 ## Admin
 
-There is no admin website. An admin opens the app from the bot, goes to Profile > Admin >
-Start admin sign-in (or sends the hidden command from the secrets file). The bot then asks
-for the master password, the admin username and the admin password. It deletes each message
-as soon as it reads it, and answers with a one-time "Open admin" button (5 minutes, one use).
-The Telegram account is bound on the first sign-in. Admin > Settings > My password changes
-your own password. Admin > Admins (super admins) adds, resets and disables admins. Every admin
-request is in the hash-chained `audit_log` (Admin > Audit > Verify).
+Admins sign in on the admin website (`<admin-host>`): the master password, their username
+and password, then a second step (an authenticator code, a code by email, or a code by
+Telegram for an admin bound to the bot). An admin who never signed in, or whose second
+factor was reset from the shell, may enrol an authenticator once. Admin > Settings > My
+account changes your own password and email. Admin > Admins adds, resets and disables
+admins; roles and their permissions are in Admin > Roles. Every admin request is in the
+hash-chained `audit_log` (Admin > Audit > Verify).
 
-Change the master password: `pnpm --filter @raffwin/api admin:master-hash` (or
-`node dist/master-hash.js`), put the printed line into the env file, restart the API.
+From the server's shell (as the service user, in `/srv/<env>/current/api`):
+
+    sudo -u <env> node --env-file=/srv/<env>/shared/.env dist/admin-set-master.js
+        # sets the master password (typed twice, hidden); stored hashed in the database,
+        # it wins over ADMIN_MASTER_PASSWORD_HASH in the env file. Audited.
+    sudo -u <env> node --env-file=/srv/<env>/shared/.env dist/admin-reset-2fa.js --username <admin> --reason "<why>"
+        # an admin lost their authenticator and recovery codes: clears them, ends their
+        # sessions and trusted devices, allows one new enrolment. Audited.
+    sudo -u <env> node --env-file=/srv/<env>/shared/.env dist/create-admin.js ...
+        # the first super admin, when there is none
+
+Without a master password (neither the database nor ADMIN_MASTER_PASSWORD_HASH) admin
+sign-in answers "not ready"; the API says so in its log at start.
 
 ## Deploying a new version
 
@@ -61,11 +74,58 @@ Build `apps/api` (tsup) and `apps/miniapp` (`build:staging` for test, `build` fo
 the API's `dist`, `drizzle` and a runtime-only `package.json` plus the web `dist` into a
 release folder, upload it to `/srv/<env>/releases/<env>-<sha>`, then:
 
-    bash infra/scripts/release-install.sh <env> <env>-<sha>     # npm install, migrate, switch current
+    bash infra/scripts/release-install.sh <env> <env>-<sha>     # npm install, database copy, migrate, switch current
     bash infra/scripts/release-activate.sh <env> <sha> <port>   # permissions, commit label, restart, health
 
-Rollback: point `current` back at the previous release folder and restart the service.
-Migrations only ever add; a rollback leaves the newer tables unused.
+Rollback, for a release at or after migration 0028 (the web platform, December 2026):
+**do not** just point `current` back at an older release. 0028 is not only additive: it
+lets `telegram_id` be empty on users, notifications and purchases and queues text-message
+and email rows in `notifications`. A release before it (for example 4c5ee9d) sends every
+pending row by Telegram with no channel filter, so each queued text or email fails there
+and is lost, and players without a Telegram id can break its screens. Instead, either:
+
+1. restore the copy `release-install.sh` takes just before it migrates,
+   `/srv/<env>/backups/before-migrate-<release>-<UTC time>.dump` (root only, so restore it
+   through a redirect: `sudo -u postgres pg_restore --clean --if-exists -d <env> < <that file>`,
+   with the service stopped as in "Restore a backup"), then point `current` back and
+   restart; anything players did since that copy is lost, so do this only straight after a
+   failed deploy; or
+2. start the older release with `WORKERS=off` in the env file (HTTP only, no sender loops),
+   so queued texts and emails wait untouched until you roll forward again.
+
+Earlier releases (before 0028): point `current` back at the previous release folder and
+restart the service; their migrations only added tables.
+
+## Release 2026-12: the web platform
+
+Before the first deploy of this release, in `/srv/<env>/shared/.env`:
+
+| Key | What it is | Without it |
+|---|---|---|
+| `NODE_ENV` | `production` (live) or `staging` (test). Left out, it is production. | - |
+| `PUBLIC_APP_URL` | the player site, `https://<live-host>/` | no top-up, account links, unsubscribe links or links in messages |
+| `ADMIN_APP_URL` | the admin site, `https://<admin-host>/` | admin reset links point at `<PUBLIC_APP_URL>/admin` |
+| `CORS_ORIGINS` | the player and admin sites, comma-separated, `https://` only | the API refuses to start (any `http://` origin is refused too) |
+| `ADMIN_DATA_KEY` | 32 random bytes, base64url (43 characters): `openssl rand -base64 32 \| tr '+/' '-_' \| tr -d '='` | no provider key (Termii, ZeptoMail, Paystack) or authenticator can be saved: sign-up and top-up stay off |
+| `TELEGRAM_LOGIN` | `legacy` (people who joined on Telegram and have no password yet) or `off`. `full` is refused. | `legacy` |
+| `BOT_TOKEN` | optional now; keep it to reach the legacy players | nothing is sent on Telegram |
+
+Keep `ADMIN_DATA_KEY` in `/root/raffwin-secrets/<env>.txt` too: losing it makes every saved
+provider key and authenticator unreadable. The API logs a warning at start for each missing
+key that switches a feature off: `journalctl -u <env>-api -n 50 -o cat | grep -i 'not set'`.
+
+After the deploy:
+
+1. Run `dist/setup-bot.js` again (see "First install"): the bot gets its move-notice
+   commands and its menu button back to the command list.
+2. In @BotFather, for each bot: Bot Settings > Configure Mini App > switch the Main Mini App
+   off. There is no Mini App to open any more (the web app replaced it).
+3. Set the master password if the env file has none: `dist/admin-set-master.js` above.
+4. Admin > Settings > Integrations: save the Termii, ZeptoMail and Paystack keys (live keys
+   `sk_live_` on live, `sk_test_` on test), press each card's "Send test", and add the
+   Paystack webhook address shown there to the payment forwarder's target list.
+5. Check from outside: `curl -s https://<live-host>/api/v1/public/config` shows
+   `"signup":{"phone":true,"email":true}` and `"topup":{"enabled":true}`.
 
 ## Restore a backup
 
@@ -85,6 +145,8 @@ as the service user and refuse to wipe anything if that fails. They need, in
 `/srv/<env>/shared/.env`, `RESET_BACKUP_DIR=/srv/<env>/backups`, and in the unit
 `ReadWritePaths=/srv/<env>/backups`; without either they are switched off. Undo a reset by
 restoring that file as above. The audit log (`data.reset`, `user.delete`) names the file.
+"Test money" is refused while any in-app top-up is pending or flagged: resolve those in
+Admin > Payments first.
 
 ## If it is down
 
