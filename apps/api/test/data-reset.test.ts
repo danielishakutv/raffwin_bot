@@ -10,7 +10,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { eq, sql } from 'drizzle-orm'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, inject, it } from 'vitest'
 import type { AdminResetPreview } from '@raffwin/shared/admin-types'
 import { hashPassword, issueTicket } from '../src/admin/session'
 import { backup } from '../src/admin/data-reset'
@@ -53,7 +53,8 @@ const fakeBackup = () => {
   }
 }
 
-const { http, db, ctx } = testApp({ RESET_BACKUP_DIR: mkdtempSync(join(tmpdir(), 'raffwin-reset-')) })
+// The real pg_dump copies only this run's schema: the shared test database holds many other runs' schemas
+const { http, db, ctx } = testApp({ RESET_BACKUP_DIR: mkdtempSync(join(tmpdir(), 'raffwin-reset-')), RESET_BACKUP_SCHEMAS: inject('testSchema') })
 // The same database, on a server that has no backup folder
 const noBackups = testApp()
 

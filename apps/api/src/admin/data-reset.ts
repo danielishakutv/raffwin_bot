@@ -63,7 +63,8 @@ async function dumpDatabase(ctx: AppContext, what: string): Promise<string> {
   const out = await open(partial, 'wx', 0o600)
   try {
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(ctx.config.PG_DUMP_BIN, ['--format=custom', '--no-owner', `--dbname=${url.toString()}`], {
+      const schemas = ctx.config.RESET_BACKUP_SCHEMAS?.split(',').map((name) => `--schema=${name}`) ?? []
+      const child = spawn(ctx.config.PG_DUMP_BIN, ['--format=custom', '--no-owner', ...schemas, `--dbname=${url.toString()}`], {
         env: { ...process.env, PGPASSWORD: password },
         stdio: ['ignore', out.fd, 'pipe'],
       })

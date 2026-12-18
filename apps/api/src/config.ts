@@ -163,6 +163,20 @@ const schema = z.object({
   RESET_BACKUP_DIR: z.string().min(1).optional(),
   /** pg_dump to run for that copy; its major version must not be older than the server's */
   PG_DUMP_BIN: z.string().min(1).default('pg_dump'),
+  /**
+   * Limits that copy to these schemas (comma-separated), for a database shared
+   * with something else: pg_dump locks every table it dumps, so a database
+   * holding many other schemas can run out of lock slots. Unset = the whole
+   * database, which is right on the servers (Raffle Win's tables and drizzle's
+   * migration record). The tests set it to the run's own schema.
+   */
+  RESET_BACKUP_SCHEMAS: z.preprocess(
+    unsetIfEmpty,
+    z
+      .string()
+      .regex(/^[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*$/, 'RESET_BACKUP_SCHEMAS is a comma-separated list of schema names')
+      .optional(),
+  ),
 })
 
 // Rules that need two variables at once
