@@ -53,7 +53,7 @@ describe('the payment started on this device', () => {
 
   it('drops a remembered payment whose reference is not one of ours', async () => {
     const { readPendingTopup } = await import('./topupState')
-    for (const reference of [`TOKO-${HEX_UPPER}`, `WAL-${HEX_UPPER}`, `ip_${HEX_LOWER}`, `raff-${HEX_LOWER}`, `RAFF-${HEX_LOWER}`, `RAFF-${HEX_UPPER.slice(1)}`, `rw_${HEX_UPPER}`]) {
+    for (const reference of [`OTHER-${HEX_UPPER}`, `WAL-${HEX_UPPER}`, `ip_${HEX_LOWER}`, `raff-${HEX_LOWER}`, `RAFF-${HEX_LOWER}`, `RAFF-${HEX_UPPER.slice(1)}`, `rw_${HEX_UPPER}`]) {
       storage.setItem(KEY, JSON.stringify({ reference, naira: 1000, raffs: 20, returnTo: null, startedAt: Date.now() }))
       expect(readPendingTopup(), reference).toBeNull()
       expect(storage.getItem(KEY), reference).toBeNull()

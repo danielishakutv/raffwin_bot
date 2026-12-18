@@ -102,7 +102,7 @@ async function bothFormsOnly(client: pg.Client): Promise<void> {
   await insertOrder(client, ids, `RAFF-${hex().toUpperCase()}`)
   await insertOrder(client, ids, `rw_${hex()}`)
   const h = hex()
-  for (const reference of [`TOKO-${h.toUpperCase()}`, `WAL-${h.toUpperCase()}`, `ip_${h}`, `raff-${h}`, `RAFF-${h}`, `RAFF-${h.toUpperCase().slice(1)}`, `rw_${h.toUpperCase()}`, `rw_${h}0`]) {
+  for (const reference of [`OTHER-${h.toUpperCase()}`, `WAL-${h.toUpperCase()}`, `ip_${h}`, `raff-${h}`, `RAFF-${h}`, `RAFF-${h.toUpperCase().slice(1)}`, `rw_${h.toUpperCase()}`, `rw_${h}0`]) {
     expect(await refusedConstraint(insertOrder(client, ids, reference)), reference).toBe('payment_orders_reference')
   }
 }

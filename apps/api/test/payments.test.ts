@@ -98,7 +98,7 @@ describe('reading payments', () => {
     }
 
     // Another business's reference finds nothing
-    const other = await finance.get(`/payments?q=${encodeURIComponent(`TOKO-${t.reference.slice(5)}`)}`)
+    const other = await finance.get(`/payments?q=${encodeURIComponent(`OTHER-${t.reference.slice(5)}`)}`)
     expect(other.status).toBe(200)
     expect(other.body.items).toEqual([])
   })

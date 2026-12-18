@@ -332,7 +332,7 @@ describe('reconciliation', () => {
     const lost = `ip_${'7'.repeat(32)}`
     paystack.foreign(lost, 250_000, new Date())
     // The account is shared: another app's payment is not ours to flag
-    paystack.foreign('TOKO-course-payment-12', 2_500_000, new Date())
+    paystack.foreign('OTHER-course-payment-12', 2_500_000, new Date())
     const from = new Date(Date.now() - 86_400_000)
     const to = new Date(Date.now() + 60_000)
     const r = await reconcile(ctx, from, to, null)
@@ -342,13 +342,13 @@ describe('reconciliation', () => {
     expect(await creditOf(reference)).toMatchObject({ status: 'delivered' })
     const [f] = await db.select().from(flags).where(eq(flags.reference, lost))
     expect(f?.kind).toBe('unmatched')
-    expect(await db.select().from(flags).where(eq(flags.reference, 'TOKO-course-payment-12'))).toEqual([])
+    expect(await db.select().from(flags).where(eq(flags.reference, 'OTHER-course-payment-12'))).toEqual([])
     // Run again: nothing new
     const again = await reconcile(ctx, from, to, null)
     expect(again).toMatchObject({ recovered: 0, flagged: 0 })
     await reportFlags(ctx)
     expect(main.flags.some((x) => x.reference === lost && x.kind === 'unmatched')).toBe(true)
-    expect(main.flags.some((x) => x.reference === 'TOKO-course-payment-12')).toBe(false)
+    expect(main.flags.some((x) => x.reference === 'OTHER-course-payment-12')).toBe(false)
   })
 })
 

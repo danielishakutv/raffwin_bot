@@ -12,8 +12,8 @@ const HEX_UPPER = '0123456789ABCDEF'.repeat(2)
 const HEX_LOWER = HEX_UPPER.toLowerCase()
 
 const NOT_OURS = [
-  `TOKO-${HEX_UPPER}`,
-  'TOKO-1766000000-ABC',
+  `OTHER-${HEX_UPPER}`,
+  'OTHER-1766000000-ABC',
   `WAL-${HEX_UPPER}`,
   `ip_${HEX_LOWER}`,
   'T123456789',
@@ -72,7 +72,7 @@ describe('our top-up references', () => {
     expect(topupReferenceFrom(`  Raff-${HEX_LOWER}  `)).toBe(`RAFF-${HEX_UPPER}`)
     expect(topupReferenceFrom(`rw_${HEX_LOWER}`)).toBe(`rw_${HEX_LOWER}`)
     expect(topupReferenceFrom(`RW_${HEX_UPPER}`)).toBe(`rw_${HEX_LOWER}`)
-    for (const value of [`TOKO-${HEX_UPPER}`, `WAL-${HEX_UPPER}`, `ip_${HEX_LOWER}`, `RAFF-${HEX_UPPER.slice(1)}`, `rw_${HEX_LOWER}0`, `RAFF_${HEX_UPPER}`, 'hello']) {
+    for (const value of [`OTHER-${HEX_UPPER}`, `WAL-${HEX_UPPER}`, `ip_${HEX_LOWER}`, `RAFF-${HEX_UPPER.slice(1)}`, `rw_${HEX_LOWER}0`, `RAFF_${HEX_UPPER}`, 'hello']) {
       expect(topupReferenceFrom(value), value).toBeNull()
     }
   })

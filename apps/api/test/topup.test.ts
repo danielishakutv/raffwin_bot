@@ -189,8 +189,8 @@ describe('the webhook', () => {
     const hex = '0123456789ABCDEF'.repeat(2)
     const notOurs = [
       'T123456789',
-      `TOKO-${hex}`,
-      'TOKO-1766000000-ABC123',
+      `OTHER-${hex}`,
+      'OTHER-1766000000-ABC123',
       `WAL-${hex}`,
       `ip_${'a'.repeat(32)}`,
       `raff-${hex.toLowerCase()}`,
@@ -744,7 +744,7 @@ describe('the database rule on references', () => {
     const m = await webMember(h)
     const t = await h.start(m, 1000)
     const hex = '0123456789ABCDEF'.repeat(2)
-    for (const reference of [`TOKO-${hex}`, `WAL-${hex}`, `ip_${hex.toLowerCase()}`, `raff-${hex.toLowerCase()}`, `RAFF-${hex.toLowerCase()}`, `RAFF-${hex.slice(1)}`, `rw_${hex}`, `rw_${hex.toLowerCase()}0`]) {
+    for (const reference of [`OTHER-${hex}`, `WAL-${hex}`, `ip_${hex.toLowerCase()}`, `raff-${hex.toLowerCase()}`, `RAFF-${hex.toLowerCase()}`, `RAFF-${hex.slice(1)}`, `rw_${hex}`, `rw_${hex.toLowerCase()}0`]) {
       const refused = await db
         .insert(paymentOrders)
         .values({ ...t.order, id: randomUUID(), reference, idempotencyKey: randomUUID() })
