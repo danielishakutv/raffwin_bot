@@ -57,13 +57,17 @@ export function track(event: ClientEvent): void {
 const SCREEN_OF: [RegExp, ScreenName][] = [
   [/^\/home/, 'home'],
   [/^\/raffles/, 'raffles'],
+  [/^\/wallet\/topup\/done/, 'topup_done'],
+  [/^\/wallet\/topup/, 'topup'],
   [/^\/wallet/, 'wallet'],
+  [/^\/profile\/security/, 'security'],
   [/^\/profile\/history/, 'history'],
   [/^\/profile\/entries/, 'entries'],
   [/^\/profile\/wins/, 'wins'],
   [/^\/profile/, 'profile'],
   [/^\/referrals/, 'referrals'],
   [/^\/kyc/, 'kyc'],
+  [/^\/inbox/, 'inbox'],
 ]
 
 /** A screen view, once per change of screen (opening a raffle's sheet is not a new screen). */

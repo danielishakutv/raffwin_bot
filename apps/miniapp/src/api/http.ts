@@ -26,25 +26,14 @@ import type {
   TransferRecipient,
   TransferResult,
 } from '@/data/types'
-import type { FeatureMap } from '@raffwin/shared'
 import type { RateQuote } from '@/services/rates'
-import { ApiError } from './errors'
 import { call, endSession } from './session'
 import type { EnterRaffleRequest, EnterRaffleResponse, RedeemVoucherResponse, SendRaffsRequest } from './types'
-
-function notYet(what: string): never {
-  throw new ApiError('NOT_READY', `${what} is not switched on yet. It arrives with the next release.`)
-}
 
 /* Boot / session ------------------------------------------------------------ */
 
 export function getBootstrap(): Promise<Bootstrap> {
   return call<Bootstrap>('GET', '/v1/bootstrap')
-}
-
-/** Retiring: the demo build is gone. Kept so Profile's demo controls compile until they are removed. */
-export async function resetDemo(): Promise<Bootstrap> {
-  return notYet('Resetting demo data')
 }
 
 /** Signs out on the server and forgets the session on this device (see session.ts endSession) */
@@ -89,29 +78,9 @@ export function updateContactPrefs(prefs: ContactPrefs): Promise<Profile> {
   return call('PUT', '/v1/profile/contact-prefs', prefs)
 }
 
-/** Retiring: the phone from Telegram's signed contact share. The web adds a phone with account.ts startContactChange. */
-export function savePhone(contactProof: string): Promise<Profile> {
-  return call<Profile>('PUT', '/v1/phone', { contactProof })
-}
-
 /** Whether this player gets reminders and come-back offers. */
 export function setReminders(on: boolean): Promise<Profile> {
   return call<Profile>('PUT', '/v1/profile/reminders', { on })
-}
-
-/** Retiring: demo-only */
-export async function submitVerification(): Promise<Profile> {
-  return notYet('Identity verification')
-}
-
-/** Retiring: demo-only */
-export async function setVerificationStatus(): Promise<Profile> {
-  return notYet('The verification demo switch')
-}
-
-/** Retiring: demo-only; a super admin switches features in the admin. */
-export async function setDemoFeature(): Promise<FeatureMap> {
-  return notYet('The feature demo switch')
 }
 
 /* Rates ---------------------------------------------------------------------- */
@@ -121,11 +90,6 @@ export function getRate(): Promise<RateQuote> {
 }
 
 /* Raffles -------------------------------------------------------------------- */
-
-/** Retiring: the old Admin card asked the bot to start an admin sign-in. The admin lives on its own host now. */
-export function startAdminSignIn(): Promise<{ ok: boolean }> {
-  return call('POST', '/v1/admin-signin')
-}
 
 /** The small snapshot polled every few seconds (counts, balance, raffle states, unread inbox). */
 export function getLive(): Promise<LiveSnapshot> {
@@ -142,11 +106,6 @@ export function getRaffle(id: string): Promise<Raffle> {
 
 export function enterRaffle(req: EnterRaffleRequest): Promise<EnterRaffleResponse> {
   return call<EnterRaffleResponse>('POST', '/v1/entries', req)
-}
-
-/** Retiring: draws run on the server; the demo drew in the browser. */
-export async function drawRaffle(): Promise<{ raffle: Raffle; balance: number; youWon: boolean }> {
-  return notYet('Draws')
 }
 
 /* Wallet --------------------------------------------------------------------- */

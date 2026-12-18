@@ -28,7 +28,6 @@ import type {
   StreakState,
   Transaction,
   TransferResult,
-  VerificationStatus,
   WinnerSlot,
 } from '@/data/types'
 import { hasTelegramInitData, prepareLaunchUrl, takeTelegramInitData } from '@/services/launch'
@@ -107,13 +106,9 @@ export interface AppState {
   refreshRate: () => Promise<void>
   /** Called every second by the rate lifecycle hook. */
   tickRate: (now: number) => void
-  /** Retiring (demo control): fetches the quote again */
-  expireRateNow: () => void
   refreshRaffles: () => Promise<void>
   /** idempotencyKey: one per confirmation, reused on retry, so a lost reply never makes a second entry */
   enterRaffle: (raffleId: string, qty: number, idempotencyKey: string, priceRaffs?: number) => Promise<EnterRaffleResponse>
-  /** Retiring (demo only): draws run on the server */
-  drawRaffle: (raffleId: string) => Promise<{ raffle: Raffle; youWon: boolean }>
   /** Wallet > Redeem a code */
   redeemVoucher: (code: string) => Promise<RedeemVoucherResponse>
   /** Name and username only; phone and email change through the code flow (api/account.ts) */
@@ -128,14 +123,6 @@ export interface AppState {
   claimStreak: () => Promise<{ raffs: number; state: StreakState }>
   /** idempotencyKey: one per confirmation, reused on retry, so a lost reply never sends twice */
   sendRaffs: (req: SendRaffsRequest) => Promise<TransferResult>
-  /** Retiring (demo control) */
-  setDemoFeature: (key: keyof FeatureMap, on: boolean) => Promise<void>
-  /** Retiring (demo control) */
-  submitVerification: (input: { idImage: string; selfieImage: string }) => Promise<void>
-  /** Retiring (demo control) */
-  setVerificationStatus: (status: VerificationStatus) => Promise<void>
-  /** Retiring (demo control) */
-  resetDemo: () => Promise<void>
   /** Signs out on the server and here; the router then shows the landing page */
   signOut: () => Promise<void>
   setMuted: (muted: boolean) => void
@@ -191,10 +178,6 @@ let signingOut = false
 function initialAuth(): AuthStatus {
   prepareLaunchUrl()
   return hasTelegramInitData() || refreshWorthTrying() ? 'unknown' : 'signed_out'
-}
-
-function demoOnly(what: string): never {
-  throw new ApiError('NOT_READY', `${what} was part of the demo and is not available.`)
 }
 
 /** Everything a signed-out visitor must not see from the previous player */
@@ -423,10 +406,6 @@ export const useAppStore = create<AppState>()(
         }
       },
 
-      expireRateNow() {
-        void get().refreshRate()
-      },
-
       async refreshRaffles() {
         const raffles = await api.getRaffles()
         set({ raffles })
@@ -441,10 +420,6 @@ export const useAppStore = create<AppState>()(
           transactions: [res.transaction, ...s.transactions],
         }))
         return res
-      },
-
-      async drawRaffle() {
-        return demoOnly('Drawing in the app')
       },
 
       async redeemVoucher(code) {
@@ -516,22 +491,6 @@ export const useAppStore = create<AppState>()(
           (error: unknown) => console.warn('[transfer] could not reload transactions after sending', error),
         )
         return res
-      },
-
-      async setDemoFeature() {
-        return demoOnly('Switching features')
-      },
-
-      async submitVerification() {
-        return demoOnly('Identity verification')
-      },
-
-      async setVerificationStatus() {
-        return demoOnly('The verification switch')
-      },
-
-      async resetDemo() {
-        return demoOnly('Resetting demo data')
       },
 
       async signOut() {

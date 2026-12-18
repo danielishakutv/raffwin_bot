@@ -93,8 +93,10 @@ const schema = z.object({
    */
   ADMIN_APP_URL: z.preprocess(unsetIfEmpty, z.string().url().startsWith('https://', 'ADMIN_APP_URL must be an https address').optional()),
   /**
-   * Paystack's API. Always the default in staging and production; tests and
-   * local runs may point it at a local stub (http allowed there only).
+   * Retired: nothing reads it. The Paystack client (providers/paystack.ts)
+   * always calls https://api.paystack.co, and only a vitest-only hook can point
+   * it at a stub, so no setting can send the secret key anywhere else. Kept so
+   * an existing .env that names it still loads.
    */
   PAYSTACK_API_URL: z.string().url().default('https://api.paystack.co'),
   /** Telegram sends it back in X-Telegram-Bot-Api-Secret-Token on every update. Unset = no webhook route. */

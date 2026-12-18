@@ -205,11 +205,8 @@ export interface LiveSnapshot {
   }[]
   /** Wait this long before the next poll (the server slows apps down when busy, speeds them up near a draw) */
   pollMs?: number
-  /**
-   * Unread messages in the player's inbox, for the bell (spec 3.4). Always sent
-   * once the inbox exists; optional only so a server from before it still parses.
-   */
-  unreadInbox?: number
+  /** Unread messages in the player's inbox, for the bell (spec 3.4) */
+  unreadInbox: number
 }
 
 /** One page of a cursor-paginated list. nextCursor is null on the last page. */

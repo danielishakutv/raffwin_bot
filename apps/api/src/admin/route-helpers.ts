@@ -16,14 +16,11 @@
  */
 import type { Request, RequestHandler, Response } from 'express'
 import { z } from 'zod'
-import type { AdminMe } from '@raffwin/shared/admin-types'
-import { DEFAULT_ROLES } from '@raffwin/shared/admin-web'
 import type { AppContext } from '../context'
-import type { AdminUserRow } from '../db/schema'
 import { HttpError } from '../lib/http-error'
 import { executeDirect, requestApproval } from './approvals'
-import { can, permissionList, type Permission, type PermissionCaller } from './permissions'
-import { adminOf, requireAdmin, requirePermission, type AdminChannel } from './session'
+import { can, type Permission, type PermissionCaller } from './permissions'
+import { adminOf, requireAdmin, requirePermission } from './session'
 
 export const uuid = z.string().uuid()
 
@@ -40,36 +37,9 @@ export function callerOf(req: Request): PermissionCaller {
   return { role: admin.user.role, permissions: admin.permissions }
 }
 
-/**
- * The signed-in admin as the client sees it. `permissions` is the role's
- * set (rolePermissions in permissions.ts): pass adminOf(req).permissions on
- * an authed route, or what rolePermissions returned right after a sign-in.
- */
-export function toMe(user: AdminUserRow, permissions: ReadonlySet<Permission>, channel: AdminChannel, trustedDevice: boolean): AdminMe {
-  return {
-    id: user.id,
-    name: user.name,
-    telegramId: user.telegramId,
-    role: user.role,
-    // Built-in names until roles are read from admin_roles (roles package)
-    roleName: DEFAULT_ROLES.find((r) => r.key === user.role)?.name ?? user.role,
-    permissions: permissionList(permissions),
-    channel,
-    atRisk: user.riskFlaggedAt !== null,
-    trustedDevice,
-    email: user.email,
-    emailVerified: user.email !== null && user.emailVerifiedAt !== null,
-    totpEnrolled: user.totpConfirmedAt !== null,
-    // The protect card and forced enrolment arrive with the admin sign-in package; nothing is shown or forced yet
-    protect: { show: false, dismissals: user.totpPromptDismissals, mustEnrol: false },
-  }
-}
-
-/** AdminMe for the caller of an authed route */
-export function meOf(req: Request): AdminMe {
-  const { user, channel, deviceId, permissions } = adminOf(req)
-  return toMe(user, permissions, channel, deviceId !== null)
-}
+// AdminMe (the signed-in admin as the client sees it) is built only by
+// session.ts adminMe / callerMe, which read the role name and the protect state
+// from the database. Nothing here builds one, so no route can return a stale copy.
 
 type ApprovalAction = Parameters<typeof requestApproval>[2]
 

@@ -6,8 +6,8 @@
  *
  * Decided once per page load, before the router mounts. Kept tiny: App imports
  * it eagerly, while the admin itself loads on demand.
- * (features/admin/browserMode.ts holds the older hash-based version of these
- * checks; it belongs to the admin package and is no longer used here.)
+ * The admin package reads these through features/admin/browserMode.ts, which
+ * only wraps them; this file is the one place the rule lives.
  */
 import { env } from '@/services/env'
 import { prepareLaunchUrl } from '@/services/launch'

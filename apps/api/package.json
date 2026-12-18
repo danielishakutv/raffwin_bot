@@ -2,7 +2,7 @@
   "name": "@raffwin/api",
   "private": true,
   "version": "0.1.0",
-  "description": "Raffle Win API: Telegram auth, accounts, referrals (Express + PostgreSQL)",
+  "description": "Raffle Win API: accounts, raffles, payments, messaging and the admin (Express + PostgreSQL)",
   "type": "module",
   "scripts": {
     "dev": "tsx watch --env-file-if-exists=.env src/server.ts",
@@ -13,6 +13,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx --env-file-if-exists=.env src/db/migrate.ts",
     "admin:create": "tsx --env-file-if-exists=.env src/cli/create-admin.ts",
+    "admin:reset-2fa": "tsx --env-file-if-exists=.env src/cli/admin-reset-2fa.ts",
+    "admin:set-master": "tsx --env-file-if-exists=.env src/cli/admin-set-master.ts",
     "dev:seed": "tsx --env-file-if-exists=.env src/cli/dev-seed.ts",
     "admin:master-hash": "tsx src/cli/master-hash.ts"
   },

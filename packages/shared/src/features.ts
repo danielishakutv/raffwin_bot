@@ -94,6 +94,13 @@ export const FEATURES = {
     audience: 'player',
     announce: null,
   },
+  topup: {
+    name: 'Buy Raffs in the app',
+    description: 'Players buy Raffs with Paystack (bank transfer, card and other ways) from the Wallet. Needs Paystack set up in Settings > Integrations.',
+    defaultEnabled: true,
+    audience: 'player',
+    announce: null,
+  },
   require_phone_for_entry: {
     name: 'Phone needed to enter',
     description: 'Players must add and verify their phone number before entering a raffle, so winners can always be reached. While text messages are not set up, a verified email is enough.',

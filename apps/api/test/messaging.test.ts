@@ -22,6 +22,7 @@ import { masterPrompt } from '../src/bot/admin-login'
 import { accountClaimTokens, adminUsers, notifications, outboundMessages, settings, users, type UserRow } from '../src/db/schema'
 import { newReferralCode } from '../src/lib/crypto'
 import { hashPlayerPassword } from '../src/lib/password-hash'
+import { paystackTestHooks } from '../src/providers/paystack'
 import { raiseAdminAlert } from '../src/services/admin-alerts'
 import { saveIntegration } from '../src/services/integrations'
 import { claimLinkUrl, liveClaimLinks } from '../src/services/messaging/claim-links'
@@ -48,7 +49,10 @@ afterAll(async () => {
 
 const APP_URL = 'https://raffwintest.example/'
 const schema = await isolatedSchema('messaging')
-const app = testApp({ PUBLIC_APP_URL: APP_URL, PAYSTACK_API_URL: stubOrigin }, { schema })
+const app = testApp({ PUBLIC_APP_URL: APP_URL }, { schema })
+// The Paystack client has a fixed address; only this vitest-only hook points it at the stub
+paystackTestHooks.setBaseUrl(stubOrigin)
+afterAll(() => paystackTestHooks.setBaseUrl(null))
 const { ctx, db, http, clock, sms, email } = app
 
 /* Fixtures --------------------------------------------------------------------------- */
@@ -301,6 +305,10 @@ describe('GET /v1/inbox and POST /v1/inbox/read', () => {
     const read = await as(http.post('/v1/inbox/read')).send({ ids: [page1.items[0]!.id, theirs!.id] })
     expect(read.status).toBe(200)
     expect(read.body).toEqual({ unread: 4 })
+    // The live poll carries the same count, so the bell updates without a second request
+    const live = await as(http.get('/v1/live'))
+    expect(live.status).toBe(200)
+    expect(live.body.unreadInbox).toBe(4)
     const [still] = await db.select({ readAt: notifications.readAt }).from(notifications).where(eq(notifications.id, theirs!.id))
     expect(still?.readAt).toBeNull()
 
@@ -502,11 +510,11 @@ describe('broadcasts on several channels', () => {
     // The other one sets a password before the message goes: it is skipped, no link minted
     await db.update(users).set({ passwordHash: await hashPlayerPassword('a-long-passphrase'), passwordSetAt: new Date() }).where(eq(users.id, claimsLater.id))
 
-    const sent: { chatId: number; text: string }[] = []
+    const sent: { chatId: number; text: string; button?: string }[] = []
     let fail = true
-    ctx.sendTelegram = async (chatId, text) => {
+    ctx.sendTelegram = async (chatId, text, opts) => {
       if (chatId === unclaimed.telegramId) {
-        sent.push({ chatId, text })
+        sent.push({ chatId, text, button: opts?.buttons?.[0]?.[0]?.url })
         if (fail) throw { error_code: 500, description: 'Internal Server Error' }
       }
       return { messageId: 1 }
@@ -527,6 +535,8 @@ describe('broadcasts on several channels', () => {
     expect(links[0]).toMatch(/^https:\/\/raffwintest\.example\/claim#t=/)
     expect(links[1]).toMatch(/^https:\/\/raffwintest\.example\/claim#t=/)
     expect(links[0]).not.toBe(links[1])
+    // Each send also carries its link as a plain URL button (not a Mini App button)
+    expect(sent.map((s) => s.button)).toEqual(links)
     // The first link was voided by the retry: one live link, and only hashes are stored
     const tokens = await db.select().from(accountClaimTokens).where(eq(accountClaimTokens.userId, unclaimed.id))
     expect(tokens).toHaveLength(2)

@@ -4,11 +4,10 @@ Written by package W1a (the web shell). The contract is `docs/WEB-APP-SPEC.md`
 (sections 5.1, 5.2 and 8.5); this file says which file each route renders, who
 fills it in, and what the shell already gives you.
 
-Every route of spec 5.1 is registered in `src/app/router.tsx`. Screens marked
-PLACEHOLDER exist with the exact file and export name below and render
-`ScreenPlaceholder`; replace the body, keep the file path and the export name
-(the router imports them by name). Do not edit `router.tsx`; if a route must
-change, ask W1.
+Every route of spec 5.1 is registered in `src/app/router.tsx`, and every
+screen below is built (the placeholders are gone; `ScreenPlaceholder` is
+retired). The router imports each screen by file path and export name, so
+keep both when a screen changes.
 
 ## Route table
 
@@ -28,11 +27,11 @@ change, ask W1.
 | `/home` | `src/features/dashboard/DashboardPage.tsx` | `DashboardPage` | W2 | signed in, password set, onboarded | lazy, in AppShell |
 | `/raffles`, `/raffles/:id` (signed in) | `src/features/raffles/RafflesPage.tsx` | `RafflesPage` | W2 | same | lazy, in AppShell |
 | `/wallet` | `src/features/wallet/WalletPage.tsx` | `WalletPage` | W2 | same | lazy, in AppShell |
-| `/wallet/topup` | `src/features/wallet/TopupPage.tsx` | `TopupPage` | W2 (PLACEHOLDER) | same | lazy, in AppShell |
-| `/wallet/topup/done` | `src/features/wallet/TopupDonePage.tsx` | `TopupDonePage` | W2 (PLACEHOLDER) | same (Paystack returns here with `?reference=`) | lazy, in AppShell |
-| `/inbox` | `src/features/inbox/InboxPage.tsx` | `InboxPage` | W2 (PLACEHOLDER) | same | lazy, in AppShell |
+| `/wallet/topup` | `src/features/wallet/TopupPage.tsx` | `TopupPage` | W2 | same | lazy, in AppShell |
+| `/wallet/topup/done` | `src/features/wallet/TopupDonePage.tsx` | `TopupDonePage` | W2 | same (Paystack returns here with `?reference=`) | lazy, in AppShell |
+| `/inbox` | `src/features/inbox/InboxPage.tsx` | `InboxPage` | W2 | same | lazy, in AppShell |
 | `/profile` | `src/features/profile/ProfilePage.tsx` | `ProfilePage` | W2 | same | lazy, in AppShell |
-| `/profile/security` | `src/features/profile/SecurityPage.tsx` | `SecurityPage` | W2 (PLACEHOLDER) | same | lazy, in AppShell |
+| `/profile/security` | `src/features/profile/SecurityPage.tsx` | `SecurityPage` | W2 | same | lazy, in AppShell |
 | `/profile/history` | `src/features/profile/HistoryPage.tsx` | `HistoryPage` | W2 | same | lazy, in AppShell |
 | `/profile/entries` | `src/features/profile/EntriesPage.tsx` | `EntriesPage` | W2 | same | lazy, in AppShell |
 | `/profile/wins` | `src/features/profile/WinsPage.tsx` | `WinsPage` | W2 | same | lazy, in AppShell |

@@ -14,6 +14,7 @@ import { CACHE_KEYS, type SharedCache } from '../lib/shared-cache'
 import { publicName } from './draw'
 import { publicAudiences } from './tags'
 import { featuresForLive } from './features'
+import { unreadInboxCount } from './messaging/inbox'
 
 const DRAWN_VISIBLE_DAYS = 30
 const ENTRANTS_SHOWN = 40
@@ -227,9 +228,11 @@ export async function liveSnapshot(
   opts: { cache?: SharedCache; basePollMs?: number; loadFactor?: number } = {},
 ): Promise<LiveSnapshot> {
   const { cache } = opts
-  const [rows, features] = await Promise.all([
+  const [rows, features, unreadInbox] = await Promise.all([
     cache ? cache.get(CACHE_KEYS.liveRaffles, () => liveRaffles(db, now)) : liveRaffles(db, now),
     featuresForLive(db, user.id, cache),
+    // The bell's count rides on this poll (spec 3.4), so the app needs no second request for it
+    unreadInboxCount(db, user.id, now),
   ])
   return {
     serverTime: now,
@@ -237,6 +240,7 @@ export async function liveSnapshot(
     features,
     raffles: rows,
     pollMs: nextPollMs(rows, now, opts.basePollMs ?? 6000, opts.loadFactor),
+    unreadInbox,
   }
 }
 

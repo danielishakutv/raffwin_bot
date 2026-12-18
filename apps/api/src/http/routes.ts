@@ -43,8 +43,6 @@ import * as referrals from '../services/referrals'
 import * as streak from '../services/streak'
 import * as transfers from '../services/transfers'
 import { redeemVoucher } from '../services/vouchers'
-import { ADMIN_RESET_CALLBACK, masterPrompt, startAdminSignIn } from '../bot/admin-login'
-import { masterHashOf } from '../admin/password-reset'
 import { authOf, requestMeta, requireAuth } from './middleware'
 import { accountRoutes } from './routes-account'
 import { authRoutes } from './routes-auth'
@@ -202,28 +200,8 @@ export function v1Routes(ctx: AppContext): Router {
     res.json(await redeemVoucher(ctx, me(req).id, code, requestMeta(ctx, req)))
   })
 
-  /* Admin sign-in from the app ------------------------------------------ */
-
-  // The Admin card's button: the bot then asks this account for the master password in the chat
-  router.post('/admin-signin', authed, async (req, res) => {
-    const user = me(req)
-    // The bot sign-in runs in the Telegram chat: an account made on the web has none
-    const chatId = user.telegramId
-    if (chatId === null) throw new HttpError('FORBIDDEN', 'This account is not an admin.')
-    if (!(await masterHashOf(ctx))) throw new HttpError('NOT_READY', 'Admin sign-in is not set up on this server.')
-    if (!(await account.isAdminAccount(ctx, user))) throw new HttpError('FORBIDDEN', 'This Telegram account is not an admin.')
-    // In a private chat with the bot, the chat id is the user's Telegram id
-    const started = await startAdminSignIn(ctx, chatId, chatId, 'app')
-    if (started === 'locked') throw new HttpError('RATE_LIMITED', 'Too many failed admin sign-ins. Try again in an hour.')
-    if (!ctx.sendTelegram) throw new HttpError('NOT_READY', 'The bot cannot send messages from this server.')
-    try {
-      await ctx.sendTelegram(chatId, masterPrompt(ctx.config), { buttons: [[{ text: 'Forgot a password?', callbackData: ADMIN_RESET_CALLBACK }]] })
-    } catch (error) {
-      ctx.log.warn({ err: error, telegramId: user.telegramId }, 'admin sign-in prompt not delivered')
-      throw new HttpError('SERVER_ERROR', 'The bot could not message you. Open the bot chat, press Start, then try again.')
-    }
-    res.json({ ok: true })
-  })
+  // POST /v1/admin-signin (the old Admin card asking the bot to start a chat sign-in) is retired:
+  // the bot no longer runs that chat flow and the admin signs in on its own host (spec 3.6, 4.1)
 
   /* Referrals ------------------------------------------------------------- */
 

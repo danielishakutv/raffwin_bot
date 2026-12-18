@@ -140,14 +140,12 @@ describe('admin router files', () => {
     expect(send.status).toBe(403)
   })
 
-  it('the empty package routers answer like paths that do not exist', async () => {
+  it('every package router is filled in and mounted', async () => {
+    // Integrations (A2), roles and books (A4) and payments (A3): each answers a super admin
     const a = await signedInAdmin('super_admin')
-    // /admin/v1/integrations is filled in by the messaging package (A2)
-    expect((await http.get('/admin/v1/integrations').set('authorization', `Bearer ${a.token}`)).status).toBe(200)
-    for (const path of ['/admin/v1/roles', '/admin/v1/books/accounts', '/admin/v1/payments']) {
+    for (const path of ['/admin/v1/integrations', '/admin/v1/roles', '/admin/v1/books/accounts', '/admin/v1/payments']) {
       const res = await http.get(path).set('authorization', `Bearer ${a.token}`)
-      expect(res.status, path).toBe(404)
-      expect(res.body.error.code).toBe('NOT_FOUND')
+      expect(res.status, path).toBe(200)
     }
   })
 })
@@ -161,17 +159,16 @@ describe('player router files', () => {
     expect((await m.get('/v1/profile')).status).toBe(401)
   })
 
-  it('the empty package routers answer like paths that do not exist', async () => {
+  it('every package router is filled in and mounted', async () => {
+    // /v1/account and /v1/public (A1), /v1/inbox (A2), /v1/topup (A3)
     const w = await webMember(app)
-    // /v1/account and /v1/public are filled in by the player auth package (A1),
-    // /v1/inbox by the messaging package (A2)
-    expect((await w.get('/v1/inbox')).status).toBe(200)
-    for (const path of ['/v1/topup/options']) {
-      expect((await w.get(path)).status, path).toBe(404)
+    for (const path of ['/v1/inbox', '/v1/topup/options', '/v1/account/sessions']) {
+      expect((await w.get(path)).status, path).toBe(200)
     }
+    expect((await http.get('/v1/public/config')).status).toBe(200)
+    // The webhook is mounted; with no Paystack key the signature cannot be checked, so Paystack is told to retry
     const hook = await http.post('/paystack/webhook').set('content-type', 'application/json').send('{"event":"charge.success"}')
-    expect(hook.status).toBe(404)
-    expect(hook.body.error.code).toBe('NOT_FOUND')
+    expect(hook.status).toBe(503)
   })
 })
 
@@ -205,8 +202,9 @@ describe('limiters (spec 8.1.1, 8.4.4)', () => {
 
   it('the Paystack webhook has a limiter of its own, outside /v1', async () => {
     const h = limited({ global: 1, auth: 1, webhook: 2 })
-    expect((await h.post('/paystack/webhook').send('{}')).status).toBe(404)
-    expect((await h.post('/paystack/webhook').send('{}')).status).toBe(404)
+    // 503 while Paystack is not set up (the forwarder retries); the third is over the limit
+    expect((await h.post('/paystack/webhook').send('{}')).status).toBe(503)
+    expect((await h.post('/paystack/webhook').send('{}')).status).toBe(503)
     expect((await h.post('/paystack/webhook').send('{}')).status).toBe(429)
   })
 })

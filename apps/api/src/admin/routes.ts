@@ -13,6 +13,7 @@
  *   routes-broadcasts.ts    /broadcasts*, /notifications, /engagement   messaging package
  *   routes-integrations.ts  /integrations*                          messaging package
  *   routes-payments.ts      /payments*                              payments package
+ *   routes-alerts.ts        /alerts*                                admin alerts (Overview)
  *
  * and then the routes below (raffles, players, settings, vouchers, features,
  * approvals, finance, data reset, security and audit).
@@ -63,6 +64,7 @@ import * as tags from './tags'
 import * as rules from './entry-rules'
 import { analytics } from './analytics'
 import { adminRouteKit, callerOf, idParam } from './route-helpers'
+import { alertsRoutes } from './routes-alerts'
 import { adminAuthRoutes } from './routes-admin-auth'
 import { adminsRoutes } from './routes-admins'
 import { booksRoutes } from './routes-books'
@@ -94,6 +96,7 @@ export function adminRoutes(ctx: AppContext): Router {
   r.use(broadcastRoutes(ctx))
   r.use(integrationsRoutes(ctx))
   r.use(paymentsRoutes(ctx))
+  r.use(alertsRoutes(ctx))
 
   /* Overview --------------------------------------------------------------- */
 

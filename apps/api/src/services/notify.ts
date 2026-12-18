@@ -710,6 +710,7 @@ export async function sendPendingOnce(
 
     // An account link is minted now, for this send only (spec 8.3.1): the stored text keeps the placeholder
     let text = n.text
+    let buttons = n.buttons ?? undefined
     if (text.includes(CLAIM_LINK_PLACEHOLDER)) {
       const link = await mintClaimLink(ctx, ctx.db, { userId: n.userId, source: 'broadcast', notificationId: n.id })
       if (!link) {
@@ -718,12 +719,14 @@ export async function sendPendingOnce(
         continue
       }
       text = text.split(CLAIM_LINK_PLACEHOLDER).join(`<a href="${escapeHtml(link.url)}">${escapeHtml(link.url)}</a>`)
+      // The same link as a plain URL button on top (spec 8.3.1): it opens in the browser, where the claim page lives
+      buttons = [[{ text: 'Set up my account', url: link.url }], ...(buttons ?? [])]
     }
 
     if (sentOne && gapMs > 0) await new Promise((resolve) => setTimeout(resolve, gapMs))
     sentOne = true
     try {
-      const result = await send(chatId, text, { html: true, buttons: n.buttons ?? undefined })
+      const result = await send(chatId, text, { html: true, buttons })
       await finish(n.id, { status: 'sent', sentAt: now(), telegramMessageId: result?.messageId ?? null, error: null })
       counts.sent += 1
     } catch (error) {

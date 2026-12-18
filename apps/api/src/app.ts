@@ -67,7 +67,8 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Express {
     cors({
       origin: ctx.config.CORS_ORIGINS,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-      allowedHeaders: ['Authorization', 'Content-Type', 'Idempotency-Key'],
+      // X-Raffwin marks a request the app itself made: refresh and logout require it (spec 1.2)
+      allowedHeaders: ['Authorization', 'Content-Type', 'Idempotency-Key', 'X-Raffwin'],
       exposedHeaders: ['X-Request-Id'],
       maxAge: 600,
     }),

@@ -19,27 +19,14 @@ import { useAppStore } from '@/store/useAppStore'
 
 const OPEN: Eligibility = { ok: true }
 
-/*
- * The shared wording of the "verified phone" condition still tells players to
- * share their number from Telegram (packages/shared/src/entry-rules.ts, owned
- * by the foundation package; a change is requested there). Until it changes,
- * the player screens say what works on the web. Once the shared text is
- * fixed this finds nothing and changes nothing.
- */
-const OLD_PHONE_NEED = 'Share your phone number from Telegram'
-const WEB_PHONE_NEED = 'Add and verify your phone number in Profile'
-function webWording(text: string): string {
-  return text.split(OLD_PHONE_NEED).join(WEB_PHONE_NEED)
-}
-
-/** conditionText, in the web app's words */
+/** conditionText, as the player screens show it (one place to change the wording for players) */
 export function playerConditionText(c: EntryCondition, s?: PlayerStats): string {
-  return webWording(conditionText(c, s))
+  return conditionText(c, s)
 }
 
-/** unmetText, in the web app's words */
+/** unmetText, as the player screens show it */
 export function playerUnmetText(rules: EntryRule[], s: PlayerStats, lead?: string): string {
-  return webWording(unmetText(rules, s, lead))
+  return unmetText(rules, s, lead)
 }
 
 /**

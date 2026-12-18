@@ -13,9 +13,3 @@ export * from './public'
 export * from './topup'
 export * from './inbox'
 export type { EnterRaffleRequest, EnterRaffleResponse, RedeemVoucherResponse, SendRaffsRequest } from './types'
-
-/**
- * Retiring: always true now that the mock is gone. Kept so screens that still
- * branch on it compile until they are converted; new code must not use it.
- */
-export const usingRealApi = true

@@ -26,7 +26,7 @@ import { hasLinkToken, takeLinkToken } from '@/services/launch'
 type WebLoginStartBody = { master: string; username: string; password: string }
 
 /** A sign-in answer; an enrolment during sign-in also carries the ten recovery codes, shown once */
-type LoginAnswer = AdminLoginResponse & { recoveryCodes?: string[] }
+type LoginAnswer = AdminLoginResponse
 
 interface AdminSessionState {
   token: string | null

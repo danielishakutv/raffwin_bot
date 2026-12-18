@@ -13,7 +13,7 @@ export const CLIENT_EVENT_KINDS = ['screen', 'raffle_view', 'enter_open', 'whats
 export type ClientEventKind = (typeof CLIENT_EVENT_KINDS)[number]
 
 /** Screens the app reports, by name rather than path */
-export const SCREENS = ['home', 'raffles', 'wallet', 'profile', 'history', 'entries', 'wins', 'referrals', 'kyc'] as const
+export const SCREENS = ['home', 'raffles', 'wallet', 'topup', 'topup_done', 'profile', 'history', 'entries', 'wins', 'security', 'referrals', 'kyc', 'inbox'] as const
 export type ScreenName = (typeof SCREENS)[number]
 
 export interface ClientEvent {

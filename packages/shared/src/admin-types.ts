@@ -70,6 +70,11 @@ export interface AdminLoginResponse {
   admin: AdminMe
   /** Set when this sign-in trusted the device: keep it on this device only (never send it anywhere else) */
   deviceToken?: string | null
+  /**
+   * Only after a sign-in that enrolled an authenticator (method 'enrol'): the
+   * ten single-use recovery codes, shown once and never again
+   */
+  recoveryCodes?: string[]
 }
 
 /** A device an admin has trusted (Settings > My devices) */

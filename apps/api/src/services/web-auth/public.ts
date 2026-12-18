@@ -16,8 +16,9 @@ import type { PublicConfig, PublicRaffle, Raffle } from '@raffwin/shared'
 import type { AppContext } from '../../context'
 import { users } from '../../db/schema'
 import { HttpError } from '../../lib/http-error'
-import { signToken, UNSUBSCRIBE_PURPOSE, verifyToken } from '../../lib/signed-token'
-import { getPaystack } from '../integrations'
+import { UNSUBSCRIBE_PURPOSE, verifyToken } from '../../lib/signed-token'
+import { unsubscribeToken as signUnsubscribe, unsubscribeUrl } from '../messaging/unsubscribe'
+import { topupAvailability } from '../topup/terms'
 import { getForPlayer, listForPlayer } from '../raffles'
 import { channelWorks } from './delivery'
 
@@ -55,11 +56,11 @@ export function clearPublicCache(ctx: AppContext): void {
 
 export function publicConfig(ctx: AppContext): Promise<PublicConfig> {
   return cached(ctx, 'config', CONFIG_CACHE_MS, async () => {
-    const [phone, email, paystack] = await Promise.all([channelWorks(ctx, 'sms'), channelWorks(ctx, 'email'), getPaystack(ctx)])
+    const [phone, email, topup] = await Promise.all([channelWorks(ctx, 'sms'), channelWorks(ctx, 'email'), topupAvailability(ctx)])
     return {
       signup: { phone, email },
-      // Paystack must be usable in this environment and the app must have an address for the return page (spec 8.2.3)
-      topup: { enabled: paystack !== null && Boolean(ctx.config.PUBLIC_APP_URL) },
+      // The same rule the top-up routes apply: Paystack usable here, an app address, the topup switch on (spec 8.2.3)
+      topup: { enabled: topup.enabled },
       env: ctx.config.NODE_ENV,
       botUsername: ctx.config.BOT_TOKEN ? ctx.config.BOT_USERNAME : null,
     }
@@ -91,15 +92,13 @@ export function publicRaffle(ctx: AppContext, id: string): Promise<PublicRaffle>
 
 /** The signed token for a player's unsubscribe link: HMAC with JWT_SECRET, naming the player only */
 export function unsubscribeToken(ctx: Pick<AppContext, 'config'>, userId: string): string {
-  return signToken(ctx.config.JWT_SECRET, UNSUBSCRIBE_PURPOSE, userId)
+  // One signer for the link the emails carry (services/messaging/unsubscribe.ts) and this route
+  return signUnsubscribe(ctx.config, userId)
 }
 
 /** The one-click link a marketing email carries, or null while the app has no public address */
 export function unsubscribeLink(ctx: Pick<AppContext, 'config'>, userId: string): string | null {
-  if (!ctx.config.PUBLIC_APP_URL) return null
-  const url = new URL('/api/v1/public/unsubscribe', ctx.config.PUBLIC_APP_URL)
-  url.searchParams.set('u', unsubscribeToken(ctx, userId))
-  return url.toString()
+  return unsubscribeUrl(ctx.config, userId)
 }
 
 /** Turns contact_email off for the player the token names; false when the token is not one of ours */

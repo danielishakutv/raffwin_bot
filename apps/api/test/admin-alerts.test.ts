@@ -9,11 +9,25 @@ import { randomBytes } from 'node:crypto'
 import { and, eq } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
 import { adminAlerts, adminUsers, auditLog, outboundMessages } from '../src/db/schema'
+import { hashPassword, issueTicket } from '../src/admin/session'
 import { acknowledgeAlert, listAlerts, queueAlertDeliveries, raiseAdminAlert } from '../src/services/admin-alerts'
-import { isolatedSchema, telegramId, testApp } from './helpers'
+import { initData, isolatedSchema, telegramId, testApp } from './helpers'
 
 const schema = await isolatedSchema('alerts')
-const { ctx, db, clock } = testApp({}, { schema })
+const { ctx, db, clock, http } = testApp({}, { schema })
+
+/** An admin with a live session, for the HTTP routes */
+async function signedIn(role: string) {
+  const tg = telegramId()
+  const [row] = await db
+    .insert(adminUsers)
+    .values({ telegramId: tg, telegramUsername: `tg${tg}`, username: `s${tg}`, name: `Signed ${role}`, role, passwordHash: await hashPassword('pw') })
+    .returning({ id: adminUsers.id })
+  const ticket = await issueTicket(ctx, row!.id, tg)
+  const res = await http.post('/admin/v1/auth/ticket').send({ ticket, initData: initData({ id: tg }) })
+  expect(res.status, JSON.stringify(res.body)).toBe(200)
+  return { id: row!.id, auth: { authorization: `Bearer ${res.body.token as string}` } }
+}
 
 async function admin(role: string, opts: { email?: string | null; verified?: boolean; telegram?: boolean; status?: 'active' | 'disabled' } = {}) {
   const tag = randomBytes(4).toString('hex')
@@ -120,5 +134,40 @@ describe('admin alerts', () => {
   it('an alert is never deleted', async () => {
     const a = await alert()
     await expect(db.delete(adminAlerts).where(eq(adminAlerts.id, a.id))).rejects.toThrow()
+  })
+})
+
+describe('GET /admin/v1/alerts and POST /admin/v1/alerts/:id/acknowledge', () => {
+  it('lists open alerts for overview.read, acknowledges once for alerts.receive, and refuses the rest', async () => {
+    const finance = await signedIn('finance')
+    const viewer = await signedIn('viewer')
+    const a = await alert(`http:${randomBytes(4).toString('hex')}`)
+
+    expect((await http.get('/admin/v1/alerts')).status).toBe(401)
+    const list = await http.get('/admin/v1/alerts').set(viewer.auth)
+    expect(list.status).toBe(200)
+    expect(list.headers['cache-control']).toBe('no-store')
+    expect(list.body.open).toBeGreaterThanOrEqual(1)
+    expect(list.body.items.map((i: { id: string }) => i.id)).toContain(a.id)
+    expect((await http.get('/admin/v1/alerts?state=nonsense').set(viewer.auth)).status).toBe(400)
+
+    // A viewer can read alerts but is not one of the admins who answer for them
+    expect((await http.post(`/admin/v1/alerts/${a.id}/acknowledge`).set(viewer.auth).send({ note: 'Seen it' })).status).toBe(403)
+    expect((await http.post(`/admin/v1/alerts/${a.id}/acknowledge`).set(finance.auth).send({ note: '' })).status).toBe(400)
+    expect((await http.post('/admin/v1/alerts/not-a-uuid/acknowledge').set(finance.auth).send({ note: 'Checked it' })).status).toBe(404)
+
+    const ack = await http.post(`/admin/v1/alerts/${a.id}/acknowledge`).set(finance.auth).send({ note: 'Refunded in Paystack' })
+    expect(ack.status, JSON.stringify(ack.body)).toBe(200)
+    expect(ack.body).toMatchObject({ id: a.id, ackNote: 'Refunded in Paystack' })
+    const again = await http.post(`/admin/v1/alerts/${a.id}/acknowledge`).set(finance.auth).send({ note: 'Refunded twice?' })
+    expect(again.status).toBe(400)
+
+    const open = await http.get('/admin/v1/alerts').set(viewer.auth)
+    expect(open.body.items.map((i: { id: string }) => i.id)).not.toContain(a.id)
+    const all = await http.get('/admin/v1/alerts?state=all&limit=100').set(viewer.auth)
+    expect(all.body.items.map((i: { id: string }) => i.id)).toContain(a.id)
+    const audited = await db.select().from(auditLog).where(and(eq(auditLog.action, 'alert.acknowledge'), eq(auditLog.targetId, a.id)))
+    expect(audited).toHaveLength(1)
+    expect(audited[0]?.adminId).toBe(finance.id)
   })
 })

@@ -8,9 +8,8 @@
  *     sk_live_ keys only, staging sk_test_ only);
  *   - PUBLIC_APP_URL is set (the callback address and the placeholder email
  *     domain come from it);
- *   - the feature switch `topup` is on, once the registry has one.
+ *   - the feature switch `topup` is on (for this player, when one is named).
  */
-import { FEATURES, type FeatureKey } from '@raffwin/shared'
 import { TOPUP_METHODS, type TopupOptions } from '@raffwin/shared/topup'
 import type { AppContext } from '../../context'
 import type { UserRow } from '../../db/schema'
@@ -35,16 +34,6 @@ export async function paystackFor(ctx: AppContext): Promise<Paystack | null> {
   return { settings, client: new PaystackClient(settings.secretKey) }
 }
 
-/**
- * The feature switch for top-up. The registry (@raffwin/shared features.ts)
- * has no `topup` entry yet; until it does, top-up depends on Paystack alone.
- */
-async function topupSwitchOn(ctx: AppContext, userId: string | null): Promise<boolean> {
-  const key = 'topup'
-  if (!(key in FEATURES)) return true
-  return isFeatureOn(ctx.db, key as FeatureKey, userId)
-}
-
 export interface TopupAvailability {
   enabled: boolean
   paystack: Paystack | null
@@ -57,7 +46,7 @@ export async function topupAvailability(ctx: AppContext, userId: string | null =
   if (!ctx.config.PUBLIC_APP_URL) return { enabled: false, paystack: null, reason: 'PUBLIC_APP_URL is not set' }
   const paystack = await paystackFor(ctx)
   if (!paystack) return { enabled: false, paystack: null, reason: 'Paystack is not set up' }
-  if (!(await topupSwitchOn(ctx, userId))) return { enabled: false, paystack, reason: 'the topup switch is off' }
+  if (!(await isFeatureOn(ctx.db, 'topup', userId))) return { enabled: false, paystack, reason: 'the topup switch is off' }
   return { enabled: true, paystack, reason: null }
 }
 

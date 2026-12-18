@@ -144,10 +144,11 @@ describe('fixtures', () => {
     expect((await emailOnly.get('/v1/bootstrap')).body.profile).toMatchObject({ phone: null, email: emailOnly.email, signupChannel: 'email' })
   })
 
-  it('a web account is never offered the bot admin sign-in', async () => {
+  it('the bot admin sign-in from the app is retired for every account', async () => {
+    // The bot no longer runs the chat sign-in, so the route that started it is gone (spec 3.6, 4.1)
     const w = await webMember(app)
     const res = await w.post('/v1/admin-signin')
-    expect(res.status).toBe(403)
+    expect(res.status).toBe(404)
   })
 })
 

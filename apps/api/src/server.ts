@@ -45,6 +45,7 @@ const handle = createDb(config.DATABASE_URL, {
 const botApi = config.BOT_TOKEN ? new Api(config.BOT_TOKEN, { timeoutSeconds: 15 }) : null
 
 function toInlineButton(b: NotificationButton): InlineKeyboardButton {
+  if (b.url) return { text: b.text, url: b.url }
   if (b.webApp) return { text: b.text, web_app: { url: b.webApp } }
   return { text: b.text, callback_data: b.callbackData ?? b.text }
 }

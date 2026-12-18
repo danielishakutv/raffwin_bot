@@ -24,7 +24,7 @@
  * referrer's.
  */
 import { randomUUID } from 'node:crypto'
-import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm'
 import {
   bonusRaffs,
   MAX_BONUS_PERCENT,
@@ -39,7 +39,7 @@ import {
 } from '@raffwin/relay'
 import type { AppContext } from '../context'
 import { uniqueViolation } from '../db/client'
-import { adminUsers, purchases, rateQuotes, securityEvents, users, type PurchaseRow, type UserRow } from '../db/schema'
+import { adminRoles, adminUsers, purchases, rateQuotes, securityEvents, users, type PurchaseRow, type UserRow } from '../db/schema'
 import { recordSecurityEvent } from '../lib/security-events'
 import { escapeHtml } from '../lib/html'
 import { post, type Tx } from './ledger'
@@ -113,10 +113,14 @@ export async function flagPayment(ctx: AppContext, f: FlagRequest): Promise<{ re
       '',
       'Check it in Paystack, then refund it there or credit the player with an admin credit.',
     ].join('\n')
+    // Roles are editable now: whoever's live role holds alerts.receive is told, as for every other admin alert
     const admins = await ctx.db
       .select({ telegramId: adminUsers.telegramId })
       .from(adminUsers)
-      .where(and(eq(adminUsers.status, 'active'), inArray(adminUsers.role, ['super_admin', 'finance']), isNotNull(adminUsers.telegramId)))
+      .innerJoin(adminRoles, eq(adminRoles.key, adminUsers.role))
+      .where(
+        and(eq(adminUsers.status, 'active'), isNull(adminRoles.archivedAt), sql`${adminRoles.permissions} ? 'alerts.receive'`, isNotNull(adminUsers.telegramId)),
+      )
     for (const a of admins) {
       try {
         await ctx.sendTelegram(a.telegramId as number, text)

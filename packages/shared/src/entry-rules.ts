@@ -134,7 +134,7 @@ export const CONDITIONS: Record<ConditionKind, KindInfo> = {
     need: (n) => `Invite at least ${plural(n, 'friend')} who join`,
     have: (s) => `you have ${s.referrals.toLocaleString('en-NG')}`,
   },
-  phone_verified: { label: 'Has a verified phone number', numeric: false, need: () => 'Share your phone number from Telegram' },
+  phone_verified: { label: 'Has a verified phone number', numeric: false, need: () => 'Add and verify your phone number in Profile' },
   kyc_complete: { label: 'Has completed verification (KYC)', numeric: false, need: () => 'Complete your verification in Profile' },
   never_won: { label: 'Has never won a prize', numeric: false, need: () => 'Only for players who have not won a prize yet' },
 }

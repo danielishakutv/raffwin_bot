@@ -1116,6 +1116,8 @@ export interface NotificationButton {
   webApp?: string
   /** Sent back to the bot as a callback query */
   callbackData?: string
+  /** An ordinary link (a one-time account link, a web page): opens in the browser, not as a Mini App */
+  url?: string
 }
 
 /**

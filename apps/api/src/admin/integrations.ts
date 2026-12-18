@@ -6,7 +6,7 @@
  *
  *   termii     a test text message to `to` (a Nigerian mobile number)
  *   zeptomail  a test email to `to`
- *   paystack   reads the balance: GET {PAYSTACK_API_URL}/balance with the secret key
+ *   paystack   reads the balance (GET /balance) through providers/paystack.ts
  *
  * The test message goes through the same channel the outbox uses and is
  * recorded in outbound_messages (purpose 'test'); the result is stored on the
@@ -17,34 +17,33 @@ import type { IntegrationKey, IntegrationTestBody, IntegrationTestResult } from 
 import type { AppContext } from '../context'
 import { ProviderError, toProviderError } from '../lib/channels'
 import { HttpError } from '../lib/http-error'
+import { PaystackClient } from '../providers/paystack'
 import { getPaystack, listIntegrations, recordIntegrationTest } from '../services/integrations'
 import { sendDirect } from '../services/messaging/outbound'
 import { plainEmail } from '../services/messaging/render'
-import { kindForStatus, providerFetch, providerMessage } from '../services/messaging/provider-http'
 
 const TEST_SMS = 'Raffle Win: this is a test message from Settings > Integrations. Text messages are working.'
 const TEST_EMAIL_SUBJECT = 'Raffle Win: test email'
 const TEST_EMAIL_BODY = 'This is a test email from Settings > Integrations in the Raffle Win admin.\n\nEmail is working.'
 
 /**
- * Paystack's balance, the one read the test button makes. Done here with one
- * fetch because the payments package's Paystack client is not part of this
- * package; same rules: 15 s, no redirects, errors without the key or address.
+ * Paystack's balance, the one read the test button makes, through the same
+ * client the payments code uses (fixed address, 15 s, no redirects, errors
+ * that carry neither the key nor the address). A refusal names the key.
  */
 async function paystackBalance(ctx: AppContext): Promise<string> {
   const settings = await getPaystack(ctx)
   if (!settings) throw new ProviderError('not_configured', 'Paystack is not set up.', { provider: 'paystack' })
-  const url = `${ctx.config.PAYSTACK_API_URL.replace(/\/+$/, '')}/balance`
-  const res = await providerFetch('paystack', url, { method: 'GET', headers: { authorization: `Bearer ${settings.secretKey}` } })
-  const body = (res.body ?? {}) as { status?: unknown; message?: unknown; data?: { currency?: unknown; balance?: unknown }[] }
-  if (res.status < 200 || res.status >= 300 || body.status !== true) {
-    const kind = kindForStatus(res.status) ?? 'rejected'
-    const said = providerMessage(body.message, `Paystack answered ${res.status}.`)
-    throw new ProviderError(kind, kind === 'rejected' ? `Paystack refused the secret key: ${said}` : `Paystack had a problem: ${said}`, { provider: 'paystack', status: res.status })
+  let balances
+  try {
+    balances = await new PaystackClient(settings.secretKey).balance()
+  } catch (error) {
+    const failure = toProviderError(error, 'paystack')
+    if (failure.kind === 'rejected') throw new ProviderError('rejected', `Paystack refused the secret key: ${failure.message}.`, { provider: 'paystack' })
+    throw failure
   }
-  const ngn = body.data?.find((d) => d.currency === 'NGN') ?? body.data?.[0]
-  const kobo = Number(ngn?.balance)
-  const amount = Number.isFinite(kobo) ? `${typeof ngn?.currency === 'string' ? ngn.currency : 'NGN'} ${(kobo / 100).toLocaleString('en-NG', { minimumFractionDigits: 2 })}` : 'not shown'
+  const ngn = balances.find((b) => b.currency === 'NGN') ?? balances[0]
+  const amount = ngn ? `${ngn.currency} ${(ngn.balanceKobo / 100).toLocaleString('en-NG', { minimumFractionDigits: 2 })}` : 'not shown'
   return `Paystack answered (${settings.mode} key). Balance: ${amount}.`
 }
 
