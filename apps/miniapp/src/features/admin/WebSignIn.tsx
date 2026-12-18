@@ -102,7 +102,7 @@ export function WebSignIn({ reason }: { reason: string | null }) {
             <Button type="submit" variant="solid" className="mt-1 w-full" busy={busy}>
               Continue
             </Button>
-            <p className="text-center text-[12px] leading-snug text-neutral-500">Next you enter a code from your authenticator app, or one we email you.</p>
+            <p className="text-center text-[12px] leading-snug text-neutral-500">Next you confirm it is you with a second step: a code from your authenticator app, email or Telegram.</p>
             <Button
               variant="ghost"
               size="sm"

@@ -262,7 +262,8 @@ export function ContactKindPicker({
           )
         })}
       </div>
-      {(unavailable.phone || unavailable.email) && (
+      {/* Both off: the page's own notice already says no code can be sent, so no channel is suggested */}
+      {(unavailable.phone || unavailable.email) && !(unavailable.phone && unavailable.email) && (
         <p className="text-[13px] text-mist">
           {unavailable.phone ? 'Phone codes are not available right now, so use your email.' : 'Email codes are not available right now, so use your phone number.'}
         </p>
