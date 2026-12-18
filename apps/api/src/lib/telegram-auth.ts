@@ -12,7 +12,8 @@
  */
 import { createHmac, timingSafeEqual } from 'node:crypto'
 
-export type SignedDataFailure = 'malformed' | 'missing_hash' | 'bad_hash' | 'missing_auth_date' | 'expired' | 'future'
+/** no_bot: this server has no BOT_TOKEN (optional since 17 Dec 2026), so nothing Telegram signed can be checked */
+export type SignedDataFailure = 'malformed' | 'missing_hash' | 'bad_hash' | 'missing_auth_date' | 'expired' | 'future' | 'no_bot'
 
 export type SignedDataResult =
   | { ok: true; fields: Map<string, string>; authDate: number }
@@ -40,9 +41,11 @@ export function signTelegramData(fields: Record<string, string>, botToken: strin
 
 export function verifyTelegramData(
   raw: string,
-  botToken: string,
+  botToken: string | undefined,
   options: { maxAgeSeconds: number; now?: number },
 ): SignedDataResult {
+  // Without a bot token nothing can be verified, so nothing is accepted
+  if (!botToken) return { ok: false, reason: 'no_bot' }
   let params: URLSearchParams
   try {
     params = new URLSearchParams(raw)

@@ -564,6 +564,9 @@ function toSummary(u: UserRow, referredByUsername: string | null, tagIds: string
     email: u.email,
     status: u.status,
     balance: u.balanceCache,
+    emailVerified: u.email !== null && u.emailVerifiedAt !== null,
+    hasPassword: u.passwordHash !== null,
+    claimedAt: u.claimedAt?.toISOString() ?? null,
     signedUpAt: u.signedUpAt?.toISOString() ?? null,
     lastSeenAt: u.lastSeenAt?.toISOString() ?? null,
     referredByUsername,
@@ -662,10 +665,14 @@ export async function userDetail(ctx: AppContext, id: string): Promise<AdminUser
     .orderBy(desc(notifications.createdAt))
     .limit(30)
   const [delivery] = await ctx.db.select().from(deliveryPoints).where(eq(deliveryPoints.userId, id))
-  const [admin] = await ctx.db
-    .select({ name: adminUsers.name, role: adminUsers.role, status: adminUsers.status })
-    .from(adminUsers)
-    .where(eq(adminUsers.telegramId, row.u.telegramId))
+  // An admin is matched to a player by Telegram account; a web-only player has none
+  const playerTelegramId = row.u.telegramId
+  const [admin] = playerTelegramId === null
+    ? []
+    : await ctx.db
+        .select({ name: adminUsers.name, role: adminUsers.role, status: adminUsers.status })
+        .from(adminUsers)
+        .where(eq(adminUsers.telegramId, playerTelegramId))
   // The streak is current while its last claim was today or yesterday (Lagos days)
   const today = lagosDay(ctx.now())
   const yesterday = lagosDay(ctx.now() - 86_400_000)

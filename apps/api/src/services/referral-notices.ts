@@ -38,7 +38,7 @@ async function reachableReferrer(db: Db, referrerId: string): Promise<{ id: stri
     .select({ id: users.id, telegramId: users.telegramId, status: users.status, botBlockedAt: users.botBlockedAt })
     .from(users)
     .where(eq(users.id, referrerId))
-  if (!r || r.status !== 'active' || r.botBlockedAt) return null
+  if (!r || r.status !== 'active' || r.botBlockedAt || r.telegramId === null) return null
   if (!(await isFeatureOn(db, 'referral_alerts', r.id))) return null
   return { id: r.id, telegramId: r.telegramId }
 }

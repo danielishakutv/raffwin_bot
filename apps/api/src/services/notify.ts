@@ -11,7 +11,7 @@
  * Rows are never deleted, so the admin can always see what a player was sent
  * and why something did not arrive.
  */
-import { and, asc, eq, gt, inArray, isNull, lt, lte, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, lte, sql, type SQL } from 'drizzle-orm'
 import type { AppContext } from '../context'
 import type { Db } from '../db/client'
 import {
@@ -85,6 +85,13 @@ export function openAppButton(ctx: Pick<AppContext, 'config'>, label = 'Open Raf
   return { text: label, webApp: route ? `${base}#/${route}` : base }
 }
 
+/**
+ * The bot's sender claims, reclaims and pauses only channel 'telegram' rows:
+ * sms and email rows belong to their own senders (spec 3.3), inapp rows are
+ * stored already sent.
+ */
+const telegramRows = () => eq(notifications.channel, 'telegram')
+
 /* Broadcasts ----------------------------------------------------------------- */
 
 /** As stored in broadcasts.audience: usernames are resolved to user ids before it is saved. */
@@ -93,6 +100,10 @@ export type StoredAudience =
   | { type: 'no_phone' }
   | { type: 'inactive'; days: number }
   | { type: 'users'; userIds: string[] }
+  /** Joined on Telegram, no password yet (spec 3.6) */
+  | { type: 'telegram_unclaimed' }
+  /** Holding at least one Raff */
+  | { type: 'has_balance' }
 
 export interface BroadcastInput {
   kind: BroadcastKind
@@ -143,7 +154,8 @@ const BROADCAST_NOTIFICATION_KIND: Record<BroadcastKind, NotificationKind> = {
 /** Who a broadcast reaches, as SQL over users. Blocked and suspended players never are. */
 function audienceWhere(ctx: AppContext, b: BroadcastRow): SQL {
   const audience = b.audience as StoredAudience
-  const parts: SQL[] = [eq(users.status, 'active'), isNull(users.botBlockedAt)]
+  // Only players the bot can reach: other channels are fanned out by the web app's messaging
+  const parts: SQL[] = [eq(users.status, 'active'), isNull(users.botBlockedAt), isNotNull(users.telegramId)]
   switch (audience.type) {
     case 'all':
       break
@@ -159,6 +171,12 @@ function audienceWhere(ctx: AppContext, b: BroadcastRow): SQL {
       // One array parameter, however long the list (inArray binds one parameter per id, and
       // Postgres takes at most 65535); an empty list matches nobody
       parts.push(sql`${users.id} = any(${sql.param(audience.userIds)}::uuid[])`)
+      break
+    case 'telegram_unclaimed':
+      parts.push(isNull(users.passwordHash))
+      break
+    case 'has_balance':
+      parts.push(gt(users.balanceCache, 0))
       break
     default:
       throw new Error(`broadcast ${b.id}: unknown audience ${JSON.stringify(audience)}`)
@@ -387,7 +405,7 @@ export async function sendPendingOnce(
   const reclaimed = await ctx.db
     .update(notifications)
     .set({ status: 'pending', lockedAt: null })
-    .where(and(eq(notifications.status, 'sending'), lt(notifications.lockedAt, new Date(ctx.now() - STALE_CLAIM_MS))))
+    .where(and(telegramRows(), eq(notifications.status, 'sending'), lt(notifications.lockedAt, new Date(ctx.now() - STALE_CLAIM_MS))))
     .returning({ id: notifications.id })
   if (reclaimed.length) ctx.log.warn({ count: reclaimed.length }, 'outbox: took back messages a sender claimed and never finished')
 
@@ -396,7 +414,7 @@ export async function sendPendingOnce(
     const [due] = await ctx.db
       .select({ n: sql<number>`count(*)::int` })
       .from(notifications)
-      .where(and(eq(notifications.status, 'pending'), lte(notifications.notBefore, dueBy())))
+      .where(and(telegramRows(), eq(notifications.status, 'pending'), lte(notifications.notBefore, dueBy())))
     if (due && due.n > 0) ctx.log.warn({ due: due.n }, 'outbox: messages are due but this process cannot send (no bot configured)')
     return counts
   }
@@ -407,7 +425,7 @@ export async function sendPendingOnce(
   const dueIds = ctx.db
     .select({ id: notifications.id })
     .from(notifications)
-    .where(and(eq(notifications.status, 'pending'), lte(notifications.notBefore, dueBy())))
+    .where(and(telegramRows(), eq(notifications.status, 'pending'), lte(notifications.notBefore, dueBy())))
     .orderBy(KIND_RANK, asc(notifications.notBefore))
     .limit(max)
     .for('update', { skipLocked: true })
@@ -436,8 +454,12 @@ export async function sendPendingOnce(
   for (let i = 0; i < claimed.length; i++) {
     const n = claimed[i]!
     const who = byId.get(n.userId)
+    // Rows for a player without Telegram are not queued today; one would be skipped, never sent
+    const chatId = n.telegramId
     const skipReason = !who
       ? 'no account'
+      : chatId === null
+        ? 'no telegram'
       : who.status !== 'active'
         ? 'suspended'
         : who.botBlockedAt
@@ -445,8 +467,8 @@ export async function sendPendingOnce(
           : who.remindersOptOutAt && OPT_OUT_KINDS.has(n.kind)
             ? 'opted out'
             : null
-    if (skipReason) {
-      await finish(n.id, { status: 'skipped', error: skipReason })
+    if (skipReason || chatId === null) {
+      await finish(n.id, { status: 'skipped', error: skipReason ?? 'no telegram' })
       counts.skipped += 1
       continue
     }
@@ -468,7 +490,7 @@ export async function sendPendingOnce(
     if (sentOne && gapMs > 0) await new Promise((resolve) => setTimeout(resolve, gapMs))
     sentOne = true
     try {
-      const result = await send(n.telegramId, n.text, { html: true, buttons: n.buttons ?? undefined })
+      const result = await send(chatId, n.text, { html: true, buttons: n.buttons ?? undefined })
       await finish(n.id, { status: 'sent', sentAt: now(), telegramMessageId: result?.messageId ?? null, error: null })
       counts.sent += 1
     } catch (error) {
@@ -487,7 +509,7 @@ export async function sendPendingOnce(
         await ctx.db
           .update(notifications)
           .set({ notBefore })
-          .where(and(eq(notifications.status, 'pending'), lte(notifications.notBefore, dueBy())))
+          .where(and(telegramRows(), eq(notifications.status, 'pending'), lte(notifications.notBefore, dueBy())))
         counts.retried += rest.length
         ctx.log.warn({ retryAfter: failure.retryAfterSeconds, waiting: rest.length }, 'outbox: Telegram asked the bot to slow down')
         break

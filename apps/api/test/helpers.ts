@@ -9,6 +9,7 @@ import type { AppContext } from '../src/context'
 import { createDb } from '../src/db/client'
 import { runMigrations } from '../src/db/migrate'
 import { AccessTokens } from '../src/lib/access-token'
+import { fakeEmail, fakeSms, withChannels } from '../src/lib/channels'
 import { signTelegramData } from '../src/lib/telegram-auth'
 
 export const BOT_TOKEN = '1234567890:TEST-token-for-signing-initdata-only'
@@ -44,6 +45,14 @@ export async function isolatedSchema(label: string): Promise<string> {
   return schema
 }
 
+/**
+ * The app on the run's schema (or opts.schema), with:
+ *   TELEGRAM_LOGIN=full, so the Telegram sign-in tests keep working;
+ *   recording fakes on ctx.channels.sms and ctx.channels.email (also returned
+ *   as `sms` and `email`): read sms.codeFor(phone) / email.codeFor(address)
+ *   for the one-time code a flow sent, or script a failure with failNext.
+ * ctx.sendTelegram and ctx.channels.telegram are one slot (withChannels).
+ */
 export function testApp(overrides: Partial<Record<keyof Config, string>> = {}, opts: { schema?: string } = {}) {
   const handle = createDb(inject('testDatabaseUrl'), { searchPath: opts.schema ?? inject('testSchema'), max: 4 })
   afterAll(() => handle.close())
@@ -55,18 +64,24 @@ export function testApp(overrides: Partial<Record<keyof Config, string>> = {}, o
     JWT_SECRET: 'x'.repeat(48),
     IP_HASH_SALT: 'test-salt-test-salt',
     ADMIN_DATA_KEY: TEST_ADMIN_DATA_KEY,
+    TELEGRAM_LOGIN: 'full',
     ...overrides,
   })
   const clock = new Clock()
-  const ctx: AppContext = {
-    config,
-    db: handle.db,
-    log: pino({ level: process.env.TEST_LOG ?? 'silent' }),
-    tokens: new AccessTokens(config.JWT_SECRET, config.ACCESS_TOKEN_TTL_SECONDS),
-    now: clock.now,
-  }
+  const sms = fakeSms(clock.now)
+  const email = fakeEmail(clock.now)
+  const ctx: AppContext = withChannels(
+    {
+      config,
+      db: handle.db,
+      log: pino({ level: process.env.TEST_LOG ?? 'silent' }),
+      tokens: new AccessTokens(config.JWT_SECRET, config.ACCESS_TOKEN_TTL_SECONDS),
+      now: clock.now,
+    },
+    { sms, email },
+  )
   const app = createApp(ctx, { rateLimits: { global: 10_000, auth: 10_000 } })
-  return { app, ctx, clock, http: supertest(app), db: handle.db }
+  return { app, ctx, clock, http: supertest(app), db: handle.db, sms, email }
 }
 
 let nextTelegramId = 7_000_000_000 + Math.floor(Math.random() * 1_000_000) * 100

@@ -141,7 +141,7 @@ export interface Transaction {
 /**
  * The naira price of a Raff for one clock hour. Admins set a base and a
  * movement range; each hour moves up or down from that base (never from the
- * previous hour). Raffs are sold on the sales site, not in the Mini App.
+ * previous hour). Raffs are bought in the app (Wallet > Add Raffs) at this hour's price.
  */
 export interface RateQuote {
   id: string
@@ -205,6 +205,11 @@ export interface LiveSnapshot {
   }[]
   /** Wait this long before the next poll (the server slows apps down when busy, speeds them up near a draw) */
   pollMs?: number
+  /**
+   * Unread messages in the player's inbox, for the bell (spec 3.4). Always sent
+   * once the inbox exists; optional only so a server from before it still parses.
+   */
+  unreadInbox?: number
 }
 
 /** One page of a cursor-paginated list. nextCursor is null on the last page. */
@@ -241,32 +246,44 @@ export interface ContactPrefs {
   email: boolean
 }
 
+/** How an account first came to exist: opened in Telegram (before 17 Dec 2026), or signed up on the web */
+export type SignupChannel = 'telegram' | 'phone' | 'email'
+
 /**
- * A player. There is no sign-up: the account exists from the first open of
- * the bot, with the Telegram name and username. Phone and delivery point are
- * given only on the KYC page, when a prize needs delivering.
+ * A player. Since the move to the web (17 Dec 2026) an account is made at
+ * sign-up with a verified phone or email and a password; accounts from the
+ * Telegram era keep their row and get a password when claimed. Phone and
+ * email are only ever verified values. The delivery point is given on the KYC
+ * page, when a prize needs delivering.
  */
 export interface Profile {
   id: string
   fullName: string
   username: string
-  /** Normalised E.164 Nigerian number from Telegram's contact share, or null before KYC */
+  /** Verified E.164 Nigerian number (+234...), or null while the account has none */
   phone: string | null
-  /** True when the number came from Telegram's contact share, not typed in */
+  /** True when the account has a verified phone (a code typed back, or Telegram's contact share before the web) */
   phoneVerified: boolean
+  /** Verified, lower-case; null while the account has none */
   email: string | null
+  /** True when the account has a verified email */
+  emailVerified: boolean
+  /** False only for a Telegram-era account that has not set a password yet (it asks for one) */
+  hasPassword: boolean
+  signupChannel: SignupChannel
   createdAt: string
+  /** The Telegram account of a Telegram-era player; null for accounts made on the web */
   telegramId: number | null
-  /** This user's own code, used in https://t.me/<bot>/app?startapp=ref_<code> */
+  /** This user's own code, used in https://<app>/r/<code> */
   referralCode: string
   delivery: DeliveryPoint | null
   /** Name, verified phone and delivery point all given: prizes can be released */
   kycComplete: boolean
-  /** Shows the admin entry; the admin API still checks the account and a TOTP code itself */
+  /** Always false for an account with no Telegram id: the admin lives on its own host and the player app shows no admin card */
   isAdmin: boolean
   contactPrefs: ContactPrefs
   verification: Verification
-  /** The bot may send reminders and offers to this player (they can turn it off) */
+  /** Reminders and come-back offers may be sent to this player (they can turn it off) */
   remindersOn: boolean
   /** The admin's tags on this player (ids only: names are for admins), for raffle eligibility */
   tagIds: string[]
@@ -283,9 +300,9 @@ export interface KycInput {
   city: string
   motorPark: string
   /**
-   * The signed `response` string from WebApp.requestContact. The API checks
-   * its hash with the bot token, so the phone is the one Telegram holds for
-   * this account. Not needed again once the phone is verified.
+   * Old Telegram clients only: the signed `response` string from
+   * WebApp.requestContact. Still accepted (spec 1.6); the web client never
+   * sends it, because KYC needs a phone already verified on the account.
    */
   contactProof?: string
   /** Mock API only: a typed number for the demo, where Telegram cannot share one */

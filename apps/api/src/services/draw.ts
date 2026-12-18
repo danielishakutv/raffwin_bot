@@ -422,7 +422,8 @@ async function drawConsolation(ctx: AppContext, tx: Tx, raffle: RaffleRow, plan:
   const button = openAppButton(ctx, 'See my win')
   for (const r of results) {
     const person = byId.get(r.userId)
-    if (!person) continue
+    // No Telegram account: the bot cannot tell them (the web app's messaging will)
+    if (!person || person.telegramId === null) continue
     const how =
       kind === 'raffs'
         ? `${r.raffs.toLocaleString('en-NG')} Raffs are already in your balance.`
@@ -553,7 +554,8 @@ async function drawWinners(ctx: AppContext, tx: Tx, raffle: RaffleRow, prizes: P
   const button = openAppButton(ctx, 'See my win')
   for (const r of results) {
     const person = byId.get(r.userId)
-    if (!person) continue
+    // No Telegram account: the bot cannot tell them (the web app's messaging will)
+    if (!person || person.telegramId === null) continue
     const lines = [
       `<b>You won!</b> ${escapeHtml(r.prizeItem)} in the ${escapeHtml(raffle.prizeName)} raffle, with ticket ${r.ticket}.`,
       '',

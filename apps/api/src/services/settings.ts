@@ -4,8 +4,15 @@
  */
 import { eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
+import { DEFAULT_EMAIL_KINDS, DEFAULT_SMS_KINDS } from '@raffwin/shared/messaging'
 import type { Db } from '../db/client'
-import { settings } from '../db/schema'
+import { NOTIFICATION_KINDS, settings } from '../db/schema'
+
+/** A list of notification kinds, each at most once */
+const kindList = z
+  .array(z.enum(NOTIFICATION_KINDS))
+  .max(NOTIFICATION_KINDS.length)
+  .refine((list) => new Set(list).size === list.length, 'A kind is listed twice')
 
 const SETTINGS = {
   /*
@@ -84,6 +91,26 @@ const SETTINGS = {
   /** Send Raffs: smallest transfer, and most Raffs one player may send per Lagos day */
   'transfers.min_raffs': z.number().int().min(1).max(1_000_000).default(1),
   'transfers.daily_max_raffs': z.number().int().min(1).max(10_000_000).default(1000),
+
+  /*
+   * Web sign-in (spec 1.3 and 8.1.8). The per-destination limits (3 an hour,
+   * 8 a day) are fixed in @raffwin/shared/web-auth; these are the ones an
+   * owner may need to raise on a busy day.
+   */
+  /** One-time codes asked for from one connection (IP hash) per hour, by SMS and email together */
+  'auth.ip_hourly_cap': z.number().int().min(1).max(10_000).default(30),
+  /** Code texts per Lagos day to numbers on no account (sign-ups); reaching it raises alert sms_daily_cap */
+  'auth.sms_daily_cap': z.number().int().min(0).max(1_000_000).default(500),
+  /** Code texts per Lagos day to numbers already on an account (resets, claims, contact changes) */
+  'auth.sms_daily_cap_known': z.number().int().min(0).max(1_000_000).default(500),
+
+  /*
+   * Which player messages also go by email or SMS (spec 3.3). Telegram and the
+   * in-app inbox follow their own rules; admin broadcasts go on the channels
+   * ticked whatever these say (spec 8.3.3).
+   */
+  'messaging.email_kinds': kindList.default([...DEFAULT_EMAIL_KINDS]),
+  'messaging.sms_kinds': kindList.default([...DEFAULT_SMS_KINDS]),
 } as const
 
 export type SettingKey = keyof typeof SETTINGS

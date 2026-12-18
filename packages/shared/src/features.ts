@@ -19,10 +19,10 @@ export interface FeatureDefinition {
   description: string
   /** Before a super admin has touched the switch */
   defaultEnabled: boolean
-  /** player: something players see and use; automation: something the bot or server does */
+  /** player: something players see and use; automation: something the server does by itself (messages, offers) */
   audience: 'player' | 'automation'
   /**
-   * Suggested bot message to every player when the feature is turned on for
+   * Suggested message to every player when the feature is turned on for
    * everyone (the admin can edit it, or send nothing). Null = nothing to announce.
    */
   announce: string | null
@@ -51,22 +51,22 @@ export const FEATURES = {
     announce: null,
   },
   reminders: {
-    name: 'Bot reminders',
-    description: 'The bot reminds players who have not opened the app for 6 to 10 hours (randomised), with a different message each time. Never during quiet hours.',
+    name: 'Reminders',
+    description: 'Players who have not opened the app for 6 to 10 hours (randomised) get a reminder, with a different message each time. Never during quiet hours.',
     defaultEnabled: true,
     audience: 'automation',
     announce: null,
   },
   comeback_offer: {
     name: 'Come-back offer',
-    description: 'After 2 days away, the bot offers 1 free Raff, credited the next time the player opens the app.',
+    description: 'After 2 days away, a player is offered 1 free Raff, credited the next time they open the app.',
     defaultEnabled: true,
     audience: 'automation',
     announce: null,
   },
   new_raffle_alerts: {
     name: 'New raffle alerts',
-    description: 'The bot messages players when a new raffle opens.',
+    description: 'Players are told when a new raffle opens.',
     defaultEnabled: true,
     audience: 'automation',
     announce: null,
@@ -74,7 +74,7 @@ export const FEATURES = {
   draw_reminders: {
     name: 'Draw reminders',
     description:
-      'The bot messages 1 hour, 30 minutes and 5 minutes before each draw: entrants hear how many tickets they hold; everyone else with new raffle alerts on gets a last chance to enter (never in quiet hours).',
+      'Messages go out 1 hour, 30 minutes and 5 minutes before each draw: entrants hear how many tickets they hold; everyone else with new raffle alerts on gets a last chance to enter (never in quiet hours).',
     defaultEnabled: true,
     audience: 'automation',
     announce: null,
@@ -82,7 +82,7 @@ export const FEATURES = {
   referral_alerts: {
     name: 'Referral alerts',
     description:
-      'The bot tells a referrer when someone joins with their link (what they can earn) and when one of their referrals tops up with a purchase or voucher (up to 10% of it, earned as the Raffs are spent on entries).',
+      'A referrer is told when someone joins with their link (what they can earn) and when one of their referrals tops up with a purchase or voucher (up to 10% of it, earned as the Raffs are spent on entries).',
     defaultEnabled: true,
     audience: 'automation',
     announce: null,
@@ -96,7 +96,7 @@ export const FEATURES = {
   },
   require_phone_for_entry: {
     name: 'Phone needed to enter',
-    description: 'Players must share their phone number through Telegram before entering a raffle, so winners can always be reached.',
+    description: 'Players must add and verify their phone number before entering a raffle, so winners can always be reached. While text messages are not set up, a verified email is enough.',
     defaultEnabled: true,
     audience: 'player',
     announce: null,

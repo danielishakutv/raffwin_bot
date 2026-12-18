@@ -183,6 +183,8 @@ async function notifyRecipient(ctx: AppContext, from: UserRow, to: UserRow, raff
   const lines = [`<b>@${escapeHtml(from.username ?? 'a player')} sent you ${raffs} ${raffs === 1 ? 'Raff' : 'Raffs'}</b>`]
   if (note) lines.push(`"${escapeHtml(note)}"`)
   lines.push('They are already in your Raffle Win balance.')
+  // No Telegram account: the bot cannot tell them (the web app's messaging will)
+  if (to.telegramId === null) return
   const button = openAppButton(ctx, 'Open my wallet', 'wallet')
   try {
     await enqueue(ctx.db, {

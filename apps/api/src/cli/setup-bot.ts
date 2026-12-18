@@ -13,8 +13,8 @@ import { loadConfig } from '../config'
 
 async function main() {
   const config = loadConfig()
-  if (!config.PUBLIC_APP_URL || !config.TELEGRAM_WEBHOOK_SECRET) {
-    console.error('PUBLIC_APP_URL and TELEGRAM_WEBHOOK_SECRET must be set in the env file.')
+  if (!config.BOT_TOKEN || !config.PUBLIC_APP_URL || !config.TELEGRAM_WEBHOOK_SECRET) {
+    console.error('BOT_TOKEN, PUBLIC_APP_URL and TELEGRAM_WEBHOOK_SECRET must be set in the env file.')
     process.exit(2)
   }
   const appUrl = config.PUBLIC_APP_URL

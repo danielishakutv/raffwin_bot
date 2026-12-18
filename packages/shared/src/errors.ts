@@ -1,5 +1,5 @@
 /**
- * Every error code the API can return. The Mini App switches on these, so a
+ * Every error code the API can return. The app switches on these, so a
  * code is only ever added here, never renamed.
  */
 export const API_ERROR_CODES = [
@@ -34,7 +34,7 @@ export const API_ERROR_CODES = [
   'SERVER_ERROR',
   /** That feature is switched off (for everyone, or for this player) */
   'FEATURE_OFF',
-  /** Share your phone number through Telegram first (entering a raffle, sending Raffs) */
+  /** Add and verify a phone number first (entering a raffle, sending Raffs, saving KYC); the app opens the add-phone flow */
   'PHONE_REQUIRED',
   /** Already claimed (today's streak bonus, an offer) */
   'ALREADY_CLAIMED',
@@ -42,6 +42,18 @@ export const API_ERROR_CODES = [
   'LIMIT_REACHED',
   /** This raffle is not open to this player (tags), or the player may not enter raffles */
   'NOT_ELIGIBLE',
+  /**
+   * A sign-in with a phone or email and a password was refused (wrong details,
+   * or the identifier is locked). Deliberately not AUTH_INVALID: that one means
+   * "this session is dead" and signs the app out.
+   */
+  'LOGIN_FAILED',
+  /** A one-time code is wrong, used up or expired */
+  'CODE_INVALID',
+  /** That verified phone or email already belongs to another account (said only after a code proved control of it) */
+  'CONTACT_IN_USE',
+  /** Admin: an authenticator app must be set up before anything else is allowed */
+  'TOTP_REQUIRED',
 ] as const
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number]

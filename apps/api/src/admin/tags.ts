@@ -28,7 +28,7 @@ export type TagActor = Pick<AdminUserRow, 'id' | 'role' | 'telegramId'>
  * add or remove a tag that keeps players out of raffles (it is a block by
  * another name), and nobody changes the tags on their own player account.
  */
-function checkTagChange(actor: TagActor, changing: { name: string; blocksEntries: boolean }[], targetTelegramIds: number[]): void {
+function checkTagChange(actor: TagActor, changing: { name: string; blocksEntries: boolean }[], targetTelegramIds: (number | null)[]): void {
   const blocking = changing.find((t) => t.blocksEntries)
   if (blocking && !can(actor.role, 'users.suspend')) throw new HttpError('FORBIDDEN', `Only admins who can suspend players may add or remove "${blocking.name}".`)
   if (actor.telegramId !== null && targetTelegramIds.includes(actor.telegramId)) throw new HttpError('FORBIDDEN', 'You cannot change the tags on your own player account. Ask another admin.')
@@ -195,7 +195,7 @@ export async function tagMembers(
   if (!tag) throw new HttpError('NOT_FOUND', 'No such tag.')
   if (action === 'add' && tag.archivedAt) throw new HttpError('INVALID_INPUT', `"${tag.name}" is archived. Restore it first.`)
   const lines = [...new Set(players.map((p) => p.trim()).filter(Boolean))]
-  const found = new Map<string, { id: string; telegramId: number }>()
+  const found = new Map<string, { id: string; telegramId: number | null }>()
   const ambiguous: string[] = []
   for (const line of lines) {
     const who = identify(line)

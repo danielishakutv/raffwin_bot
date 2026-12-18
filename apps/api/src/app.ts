@@ -118,14 +118,16 @@ function limiter(ctx: AppContext, perMinute: number, name: string): RequestHandl
 
 /**
  * POST /telegram/webhook (Apache serves it as /api/telegram/webhook). Mounted
- * only when the env names a secret; a request without that secret is recorded
+ * only when the env names a secret and a bot token; a request without that secret is recorded
  * and refused before grammY sees it.
  */
 function mountBotWebhook(ctx: AppContext, app: Express): void {
   const secret = ctx.config.TELEGRAM_WEBHOOK_SECRET
   const appUrl = ctx.config.PUBLIC_APP_URL
-  if (!secret || !appUrl) return
-  const bot = createBot({ token: ctx.config.BOT_TOKEN, appUrl, envLabel: ctx.config.NODE_ENV, log: ctx.log, app: ctx })
+  // No BOT_TOKEN (optional since the web app): there is no bot to hand updates to
+  const token = ctx.config.BOT_TOKEN
+  if (!secret || !appUrl || !token) return
+  const bot = createBot({ token, appUrl, envLabel: ctx.config.NODE_ENV, log: ctx.log, app: ctx })
   const handle = webhookCallback(bot, 'express', { secretToken: secret, onTimeout: 'return', timeoutMilliseconds: 9_000 })
   app.post('/telegram/webhook', async (req, res, next) => {
     const given = req.get('x-telegram-bot-api-secret-token') ?? ''

@@ -8,6 +8,8 @@ import { CONDITION_KINDS, CONDITIONS, RULE_PURPOSES } from './entry-rules'
 import { FALLBACKS, GUARD_MODES } from './guard'
 import { IMAGE_BACKDROPS, IMAGE_FITS, IMAGE_PADDING_MAX, IMAGE_SIZES, IMAGE_ZOOM_MAX, MAX_RAFFLE_IMAGES } from './image-style'
 import { MAX_PRIZES, ordinal } from './prizes'
+import { BROADCAST_CHANNELS } from './messaging'
+import { SMS_MAX_CHARS } from './sms'
 
 export const RAFFLE_KINDS = ['phone', 'laptop', 'tv', 'earbuds', 'powerbank', 'voucher', 'console'] as const
 
@@ -193,10 +195,10 @@ export type TagBody = z.infer<typeof tagBody>
 /** A player's tags, replaced as a whole */
 export const userTagsBody = z.object({ tagIds: z.array(z.string().uuid()).max(30), reason: z.string().trim().min(3, 'Say why (3 letters or more)').max(300) })
 
-/** Add a tag to, or take it from, many players at once: usernames (@ for all-digit ones), phones or Telegram ids */
+/** Add a tag to, or take it from, many players at once: player ids, usernames (@ for all-digit ones), phones, emails or Telegram ids */
 export const tagMembersBody = z.object({
   action: z.enum(['add', 'remove']),
-  players: z.array(z.string().trim().min(2).max(60)).min(1).max(500),
+  players: z.array(z.string().trim().min(2).max(254)).min(1).max(500),
   reason: z.string().trim().min(3, 'Say why (3 letters or more)').max(300),
 })
 
@@ -304,29 +306,45 @@ export const expenseBody = z.object({
 
 /* Browser (desktop) sign-in --------------------------------------------------- */
 
-/** POST /admin/v1/auth/web/start: the same secrets as the bot sign-in */
-// Secrets are trimmed, as the bot sign-in trims what it reads: a space picked up
-// by copy and paste or a phone keyboard must not make a right password wrong
+/** POST /admin/v1/auth/web/start: the master password, the admin's username and password */
+// Secrets are trimmed: a space picked up by copy and paste or a phone keyboard
+// must not make a right password wrong
 export const webLoginStartBody = z.object({
   master: z.string().trim().min(1).max(200),
   username: z.string().trim().min(1).max(64),
   password: z.string().trim().min(1).max(200),
 })
 
-/** POST /admin/v1/auth/web/verify: the code the bot sent to the admin's Telegram */
-export const webLoginVerifyBody = z.object({
-  challengeId: z.string().uuid(),
-  code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code from the bot'),
-  /** Trust this browser from now on: next time only the admin password is asked (admin/devices.ts) */
-  rememberDevice: z.boolean().optional().default(false),
-})
+/**
+ * POST /admin/v1/auth/web/verify: the second step (spec 4.1). `code` is the
+ * 6 digits from the authenticator app, the email or the old bot, whichever the
+ * challenge named. An admin with an authenticator may give `recoveryCode`
+ * instead of `code` (one of the ten issued at enrolment, each usable once).
+ */
+export const webLoginVerifyBody = z
+  .object({
+    challengeId: z.string().uuid(),
+    code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code').optional(),
+    /** XXXXX-XXXXX, typed with or without the dash, in any case */
+    recoveryCode: z
+      .string()
+      .trim()
+      .min(8)
+      .max(24)
+      .transform((v) => v.replace(/[\s-]/g, '').toUpperCase())
+      .pipe(z.string().regex(/^[A-Z0-9]{10}$/, 'A recovery code is 10 letters and digits'))
+      .optional(),
+    /** Trust this browser from now on: next time only the admin password is asked (admin/devices.ts) */
+    rememberDevice: z.boolean().optional().default(false),
+  })
+  .refine((b) => (b.code === undefined) !== (b.recoveryCode === undefined), { message: 'Enter the 6-digit code', path: ['code'] })
 
 /* Features -------------------------------------------------------------------- */
 
 /** PUT /admin/v1/features/:key */
 export const featureToggleBody = z.object({
   enabled: z.boolean(),
-  /** Message every player through the bot (only when turning on) */
+  /** Tell every player (only when turning on) */
   announce: z.boolean().default(false),
   /** The announcement text; defaults to the feature's suggested text */
   message: z.string().trim().min(5).max(3000).optional(),
@@ -335,41 +353,84 @@ export const featureToggleBody = z.object({
 
 /** POST /admin/v1/features/:key/overrides */
 export const featureOverrideBody = z.object({
-  /** Username (with or without @) or Telegram id */
-  user: z.string().trim().min(2).max(41),
+  /** The player id, a username (with or without @), a phone, an email or a Telegram id */
+  user: z.string().trim().min(2).max(254),
   enabled: z.boolean(),
   note: z.string().trim().min(3, 'Say why, in a few words').max(300),
-  /** Tell that player through the bot (only when enabling) */
+  /** Tell that player (only when enabling) */
   notify: z.boolean().default(false),
   message: z.string().trim().min(5).max(3000).optional(),
 })
 
 /* Messages -------------------------------------------------------------------- */
 
-export const BROADCAST_AUDIENCES = ['all', 'no_phone', 'inactive', 'users'] as const
+export const BROADCAST_AUDIENCES = ['all', 'no_phone', 'inactive', 'users', 'telegram_unclaimed', 'has_balance'] as const
 
 export const broadcastAudience = z.discriminatedUnion('type', [
   z.object({ type: z.literal('all') }),
-  /** Players who have not shared a phone number yet */
+  /** Players with no verified phone number yet */
   z.object({ type: z.literal('no_phone') }),
   /** Players who have not opened the app for at least this many days */
   z.object({ type: z.literal('inactive'), days: z.number().int().min(1).max(365) }),
-  /** Named players: usernames (with or without @) or Telegram ids */
-  z.object({ type: z.literal('users'), users: z.array(z.string().trim().min(2).max(41)).min(1).max(500) }),
+  /** Named players: player ids, usernames (with or without @), phones, emails or Telegram ids */
+  z.object({ type: z.literal('users'), users: z.array(z.string().trim().min(2).max(254)).min(1).max(500) }),
+  /** People who joined on Telegram and have not set a password yet */
+  z.object({ type: z.literal('telegram_unclaimed') }),
+  /** Players holding at least one Raff */
+  z.object({ type: z.literal('has_balance') }),
 ])
 
-/** POST /admin/v1/broadcasts: a notice or announcement sent by the bot to players' private chats */
-export const broadcastBody = z.object({
-  /** Bold first line; optional */
-  title: z.string().trim().max(120).default(''),
-  /** Plain text; line breaks kept. Sent escaped, so nothing in it is treated as markup. */
-  text: z.string().trim().min(2, 'Write the message').max(3500),
-  /** Adds an "Open Raffle Win" button under the message */
-  openButton: z.boolean().default(true),
-  audience: broadcastAudience,
-  /** true: send only to the admin's own Telegram, to see how it looks */
-  test: z.boolean().default(false),
-})
+const BROADCAST_CHANNEL_VALUES = BROADCAST_CHANNELS
+const BROADCAST_SMS_MAX = SMS_MAX_CHARS
+
+/**
+ * POST /admin/v1/broadcasts and POST /admin/v1/broadcasts/preview: a notice or
+ * announcement, on exactly the channels ticked, to every audience member who
+ * can be reached on each (spec 3.5 and 8.3.3).
+ */
+export const broadcastBody = z
+  .object({
+    /** Bold first line, the inbox heading; optional */
+    title: z.string().trim().max(120).default(''),
+    /** Plain text; line breaks kept. Sent escaped, so nothing in it is treated as markup. */
+    text: z.string().trim().min(2, 'Write the message').max(3500),
+    /** Adds an "Open Raffle Win" button (a link, on SMS and email) under the message */
+    openButton: z.boolean().default(true),
+    audience: broadcastAudience,
+    /** At least one. 'telegram' reaches every legacy player who has not blocked the bot, claimed or not. */
+    // Left out = ['telegram'], what every announcement was before the web
+    // platform, so a client from before it keeps working; the web form always
+    // sends the channels ticked.
+    channels: z
+      .array(z.enum(BROADCAST_CHANNEL_VALUES))
+      .min(1, 'Choose at least one channel')
+      .max(BROADCAST_CHANNEL_VALUES.length)
+      .refine((list) => new Set(list).size === list.length, 'A channel is chosen twice')
+      .default(['telegram']),
+    /** The text message, written for SMS (plain, at most three pages). Required when 'sms' is chosen. */
+    smsText: z.string().trim().max(BROADCAST_SMS_MAX, `At most ${BROADCAST_SMS_MAX} characters (three pages)`).optional(),
+    /** Required when 'email' is chosen */
+    emailSubject: z.string().trim().max(150).optional(),
+    /**
+     * Each Telegram message carries that player's own one-time account link.
+     * Only with channels exactly ['telegram'] (the link is never stored, and
+     * never put in an SMS, an email or the inbox).
+     */
+    claimLink: z.boolean().default(false),
+    /** true: send only to the admin, to see how it looks (their Telegram, or testPhone / testEmail) */
+    test: z.boolean().default(false),
+    /** Where a test SMS goes; defaults to the phone on the admin's own account */
+    testPhone: z.string().trim().max(20).optional(),
+    /** Where a test email goes; defaults to the admin's own email */
+    testEmail: z.string().trim().max(254).optional(),
+  })
+  .superRefine((b, ctx) => {
+    if (b.channels.includes('sms') && !b.smsText) ctx.addIssue({ code: 'custom', path: ['smsText'], message: 'Write the text message' })
+    if (b.channels.includes('email') && !b.emailSubject) ctx.addIssue({ code: 'custom', path: ['emailSubject'], message: 'Write the email subject' })
+    if (b.claimLink && !(b.channels.length === 1 && b.channels[0] === 'telegram')) {
+      ctx.addIssue({ code: 'custom', path: ['claimLink'], message: 'Account links can only go by Telegram, on its own' })
+    }
+  })
 
 /** PUT /admin/v1/engagement: reminders, come-back offer, streak rewards, transfer caps */
 export const engagementBody = z
@@ -436,7 +497,7 @@ export const resetBody = reasonBody.extend({
 })
 
 export const deletePlayerBody = reasonBody.extend({
-  /** The player's username (or Telegram id when they never chose one), typed again */
+  /** The player's username, typed again */
   confirm: z.string().trim().max(64),
 })
 
@@ -449,7 +510,7 @@ export const analyticsQuery = z.object({
     .default(30),
 })
 
-/* Password reset through Telegram ---------------------------------------- */
+/* Password reset through Telegram (the email form is in admin-web.ts) ------ */
 
 const resetLink = { token: z.string().min(30).max(100), initData: z.string().min(1).max(8192) }
 export const resetCheckBody = z.object(resetLink)

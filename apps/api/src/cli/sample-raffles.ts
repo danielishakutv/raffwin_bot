@@ -12,6 +12,7 @@ import { loadConfig } from '../config'
 import type { AppContext } from '../context'
 import { createDb } from '../db/client'
 import { AccessTokens } from '../lib/access-token'
+import { withChannels } from '../lib/channels'
 
 const DAY = 86_400_000
 
@@ -28,13 +29,13 @@ async function main() {
     process.exit(2)
   }
   const handle = createDb(config.DATABASE_URL, { max: 2 })
-  const ctx: AppContext = {
+  const ctx: AppContext = withChannels({
     config,
     db: handle.db,
     log: pino({ level: 'warn' }),
     tokens: new AccessTokens(config.JWT_SECRET, config.ACCESS_TOKEN_TTL_SECONDS),
     now: Date.now,
-  }
+  })
   try {
     for (const s of SAMPLES) {
       const body = raffleBody.parse({

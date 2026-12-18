@@ -29,16 +29,27 @@ import {
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 const updatedAt = () => timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 
+/** How an account first came to exist: opened in Telegram, or signed up on the web with a phone or an email. */
+export const SIGNUP_CHANNELS = ['telegram', 'phone', 'email'] as const
+
 /**
- * One row per Telegram account, created the first time it opens the Mini App.
- * The Raffle Win profile (username, name, email, verified phone) is filled at
- * sign-up; until then signed_up_at is null and the app shows the sign-up form.
+ * One row per player. Until 17 Dec 2026 every account was a Telegram account
+ * (telegram_id set, no password). Since the move to the web an account is a
+ * verified phone or email plus a password, and telegram_id is null for it.
+ *
+ * A legacy account is a row with telegram_id set and password_hash null: its
+ * balance and history stay on the row, and it becomes a web account the moment
+ * its owner sets a password (claimed_at).
+ *
+ * phone and email only ever hold VERIFIED values. What a player typed into the
+ * old profile form without proof was moved to email_unverified by migration 0028.
  */
 export const users = pgTable(
   'users',
   {
     id: uuid('id').primaryKey().defaultRandom(),
-    telegramId: bigint('telegram_id', { mode: 'number' }).notNull(),
+    /** Null for accounts made on the web. Unique where set (a unique index allows many nulls). */
+    telegramId: bigint('telegram_id', { mode: 'number' }),
     // What Telegram reported on the latest auth; display only, never trusted for identity
     tgUsername: text('tg_username'),
     tgFirstName: text('tg_first_name'),
@@ -50,9 +61,21 @@ export const users = pgTable(
     // Raffle Win profile, set at sign-up. Usernames are stored lower-case.
     username: text('username'),
     fullName: text('full_name'),
+    /** Verified only, lower-case; unique (users_email_key on lower(email)) */
     email: text('email'),
+    emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
+    /** An address typed before emails were verified (moved here by migration 0028). Never used to sign in or to send. */
+    emailUnverified: text('email_unverified'),
+    /** Verified only, E.164 (+234...); unique (users_phone_key) */
     phone: text('phone'),
     phoneVerifiedAt: timestamp('phone_verified_at', { withTimezone: true }),
+
+    /** argon2id (admin/session.ts hashPassword). Null = a legacy Telegram account nobody has claimed yet. */
+    passwordHash: text('password_hash'),
+    passwordSetAt: timestamp('password_set_at', { withTimezone: true }),
+    /** When a legacy Telegram account got its password (and so stopped being messaged by the bot) */
+    claimedAt: timestamp('claimed_at', { withTimezone: true }),
+    signupChannel: text('signup_channel', { enum: SIGNUP_CHANNELS }).notNull().default('telegram'),
 
     status: text('status', { enum: ['active', 'suspended', 'banned'] }).notNull().default('active'),
     referralCode: text('referral_code').notNull(),
@@ -95,6 +118,8 @@ export const users = pgTable(
     uniqueIndex('users_username_key').on(t.username).where(sql`${t.username} is not null`),
     // One verified phone, one account (section 5)
     uniqueIndex('users_phone_key').on(t.phone).where(sql`${t.phone} is not null`),
+    // One verified email, one account. Created by migration 0028 after the unverified addresses were moved away.
+    uniqueIndex('users_email_key').on(sql`lower(${t.email})`).where(sql`${t.email} is not null`),
     uniqueIndex('users_referral_code_key').on(t.referralCode),
     index('users_referred_by_idx').on(t.referredByUserId),
   ],
@@ -121,7 +146,14 @@ export const sessions = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
     revokedReason: text('revoked_reason'),
+    /**
+     * First set when the session authenticates a request (requireAuth). Null on a
+     * session made by a rotation means its answer never reached the client, so
+     * the token before it may be rotated again (spec 8.1.3).
+     */
     lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    /** What the player sees under "Signed-in devices", e.g. "Chrome on Android" */
+    deviceLabel: text('device_label'),
     createdAt: createdAt(),
   },
   (t) => [
@@ -172,7 +204,8 @@ export const securityEvents = pgTable(
     occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull().defaultNow(),
     severity: text('severity', { enum: ['low', 'medium', 'high', 'critical'] }).notNull(),
     category: text('category', {
-      enum: ['auth', 'initdata', 'webhook', 'ratelimit', 'waf', 'fraud', 'admin', 'integrity', 'relay'],
+      // TypeScript only (no database CHECK): 'account', 'payment' and 'messaging' arrived with the web platform
+      enum: ['auth', 'initdata', 'webhook', 'ratelimit', 'waf', 'fraud', 'admin', 'integrity', 'relay', 'account', 'payment', 'messaging'],
     }).notNull(),
     /** Short machine name of what happened, e.g. initdata_bad_hash */
     kind: text('kind').notNull(),
@@ -189,6 +222,8 @@ export const securityEvents = pgTable(
   (t) => [
     index('security_events_occurred_idx').on(t.occurredAt),
     index('security_events_fingerprint_idx').on(t.fingerprint, t.occurredAt),
+    // Sign-in locks count failures of one kind inside a short window (spec 8.1.5)
+    index('security_events_kind_idx').on(t.kind, t.occurredAt),
   ],
 )
 
@@ -561,11 +596,15 @@ export const ledger = pgTable(
   ],
 )
 
+/** Where a purchase was paid: the separate sales site (through the relay), or a top-up order inside the app */
+export const PURCHASE_ORIGINS = ['sales_site', 'in_app'] as const
+
 /**
- * Raffs bought on the sales site, credited through the relay. Insert-only.
+ * Raffs bought with naira: on the sales site (credited through the relay) or
+ * inside the app (a settled payment_orders row). Insert-only.
  * The payment reference is unique: a repeat of the same payment can never
  * credit twice. Amounts are what the buyer was quoted, checked against the
- * hourly quote they name (services/purchases.ts).
+ * hourly quote they name (services/purchases.ts, services/topup).
  */
 export const purchases = pgTable(
   'purchases',
@@ -576,9 +615,11 @@ export const purchases = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id),
-    telegramId: bigint('telegram_id', { mode: 'number' }).notNull(),
-    /** The sales site's quote */
+    /** Null for a buyer with no Telegram account */
+    telegramId: bigint('telegram_id', { mode: 'number' }),
+    /** The sales site's quote, or the payment_orders id for an in-app top-up */
     quoteId: uuid('quote_id').notNull(),
+    origin: text('origin', { enum: PURCHASE_ORIGINS }).notNull().default('sales_site'),
     nairaKobo: integer('naira_kobo').notNull(),
     rateId: uuid('rate_id')
       .notNull()
@@ -677,8 +718,16 @@ export const referralEarnings = pgTable(
 
 /* Admin ------------------------------------------------------------------- */
 
+/** The five roles every installation starts with (seeded into admin_roles by migration 0028) */
 export const ADMIN_ROLES = ['super_admin', 'raffle_manager', 'finance', 'support', 'viewer'] as const
-export type AdminRole = (typeof ADMIN_ROLES)[number]
+export type BuiltInAdminRole = (typeof ADMIN_ROLES)[number]
+/**
+ * A role key: one of the built-in ones or a role made in Settings > Roles
+ * (admin_roles.key). 'super_admin' is the system role and is compared literally.
+ */
+export type AdminRole = string
+/** The one role that always holds every permission and can never be edited, renamed or archived */
+export const SUPER_ADMIN_ROLE = 'super_admin'
 
 export const adminUsers = pgTable(
   'admin_users',
@@ -698,14 +747,30 @@ export const adminUsers = pgTable(
     username: text('username'),
     /** argon2id; null = this admin works from Telegram only */
     passwordHash: text('password_hash'),
-    /** Optional contact, stored lower-case */
+    /** Stored lower-case. Written only by admin creation and the admin's own change-email flow (spec 8.4.2) */
     email: text('email'),
+    /** Set when a code sent to the address was typed back (a sign-in code or the change-email code) */
+    emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
+    /** Optional, E.164: where a test SMS from the announcement form goes */
+    phone: text('phone'),
     name: text('name').notNull(),
-    /** Not used since 16 Oct (no codes); kept nullable rather than dropped */
+    /** The CONFIRMED authenticator secret, AES-256-GCM with ADMIN_DATA_KEY (lib/admin-crypto.ts). Enrolled = totp_confirmed_at is set. */
     totpSecretEnc: text('totp_secret_enc'),
     /** Last accepted TOTP time step, so one code cannot be used twice */
     totpLastStep: bigint('totp_last_step', { mode: 'number' }),
-    role: text('role', { enum: ADMIN_ROLES }).notNull(),
+    totpConfirmedAt: timestamp('totp_confirmed_at', { withTimezone: true }),
+    /** A secret offered by /me/totp/start and not yet confirmed with a code; replaced by every new start */
+    totpPendingSecretEnc: text('totp_pending_secret_enc'),
+    totpPendingAt: timestamp('totp_pending_at', { withTimezone: true }),
+    /** Times the "protect this account" card was dismissed; after three the admin must enrol (spec 8.4.4) */
+    totpPromptDismissals: integer('totp_prompt_dismissals').notNull().default(0),
+    /**
+     * Set by the server-shell command admin:reset-2fa: this admin may finish one
+     * sign-in by enrolling an authenticator (method 'enrol'). Cleared when used.
+     */
+    enrolAllowed: boolean('enrol_allowed').notNull().default(false),
+    /** A key of admin_roles. No foreign key: an admin whose role has no live row simply has no permissions. */
+    role: text('role').$type<AdminRole>().notNull(),
     status: text('status', { enum: ['active', 'disabled'] }).notNull().default('active'),
     failedLogins: integer('failed_logins').notNull().default(0),
     lockedUntil: timestamp('locked_until', { withTimezone: true }),
@@ -745,6 +810,8 @@ export const adminSessions = pgTable(
     channel: text('channel', { enum: ['telegram', 'browser'] }).notNull().default('telegram'),
     /** The trusted device that opened it (admin_devices); null = a full sign-in. Revoking the device ends it. */
     deviceId: uuid('device_id'),
+    /** How the second step of the sign-in was done: totp, recovery, email, telegram, enrol; null for a trusted device or a session from before 17 Dec */
+    secondStep: text('second_step'),
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex('admin_sessions_token_key').on(t.tokenHash), index('admin_sessions_admin_idx').on(t.adminId)],
@@ -790,11 +857,13 @@ export const adminTickets = pgTable(
   (t) => [uniqueIndex('admin_tickets_token_key').on(t.tokenHash)],
 )
 
+export const ADMIN_RESET_METHODS = ['telegram', 'email'] as const
+
 /**
- * Password reset through Telegram (owner, 15 Dec): a one-time link the bot
- * sends to the Telegram account bound to an admin. Opening it in the Mini App
- * (fresh initData from that same account) lets the admin set a new password,
- * and a super admin also the master password. 15 minutes, single use.
+ * Admin password reset: a one-time link, 15 minutes, single use. Sent by email
+ * (method 'email', telegram_id null) since the web platform; the Telegram form
+ * of 15 Dec (the bot sends it to the bound account, the page presents initData
+ * from that same account) keeps working while a bot token is configured.
  */
 export const adminPasswordResets = pgTable(
   'admin_password_resets',
@@ -803,8 +872,11 @@ export const adminPasswordResets = pgTable(
     adminId: uuid('admin_id')
       .notNull()
       .references(() => adminUsers.id),
-    telegramId: bigint('telegram_id', { mode: 'number' }).notNull(),
+    /** The bound Telegram account the link was sent to; null for a link sent by email */
+    telegramId: bigint('telegram_id', { mode: 'number' }),
+    method: text('method', { enum: ADMIN_RESET_METHODS }).notNull().default('telegram'),
     tokenHash: text('token_hash').notNull(),
+    ipHash: text('ip_hash'),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     usedAt: timestamp('used_at', { withTimezone: true }),
     createdAt: createdAt(),
@@ -966,6 +1038,13 @@ export const featureFlagOverrides = pgTable(
 export const BROADCAST_KINDS = ['announcement', 'feature', 'raffle_new', 'raffle_cancelled', 'raffle_drawn', 'raffle_soon'] as const
 
 /**
+ * How a message reaches a player: the old bot's private chat (legacy players
+ * only), the in-app inbox, a text message, or an email.
+ */
+export const NOTIFICATION_CHANNELS = ['telegram', 'inapp', 'sms', 'email'] as const
+export type NotificationChannel = (typeof NOTIFICATION_CHANNELS)[number]
+
+/**
  * One message to many players. Created by an admin (notice, announcement), by
  * turning a feature on, or by a raffle opening. A worker fans it out into
  * notifications in batches (cursor_user_id), so a million players never means
@@ -986,6 +1065,18 @@ export const broadcasts = pgTable(
     /** Fan-out progress: users are queued in id order after this one */
     cursorUserId: uuid('cursor_user_id'),
     total: integer('total').notNull().default(0),
+    /**
+     * The channels an admin ticked: the fan-out writes one notification per
+     * ticked channel the player can be reached on. Broadcasts from before the
+     * web platform, and system ones until they say otherwise, are Telegram only.
+     */
+    channels: jsonb('channels').$type<NotificationChannel[]>().notNull().default(['telegram']),
+    /** The text message, when 'sms' is among the channels (plain, at most 459 characters = 3 pages) */
+    smsText: text('sms_text'),
+    /** The subject line, when 'email' is among the channels */
+    emailSubject: text('email_subject'),
+    /** Telegram only: each message carries that player's own one-time account link ({claim_link} in the text) */
+    claimLink: boolean('claim_link').notNull().default(false),
     /** What caused it, e.g. raffle + <id> or feature + <key> */
     refType: text('ref_type'),
     refId: text('ref_id'),
@@ -1028,10 +1119,12 @@ export interface NotificationButton {
 }
 
 /**
- * The bot's outbox: one row per message to one player. The sender claims
- * pending rows (FOR UPDATE SKIP LOCKED), sends at a pace Telegram accepts, and
- * records the outcome. Never deleted, so the admin can always see what each
- * player was sent and why something failed.
+ * The player outbox: one row per message to one player ON ONE CHANNEL. The
+ * sender claims pending rows (FOR UPDATE SKIP LOCKED), sends at a pace the
+ * channel's provider accepts, and records the outcome. A row on channel 'inapp'
+ * is the player's inbox: it is stored already 'sent' and only read_at changes.
+ * Never deleted, so the admin can always see what each player was sent and why
+ * something failed.
  */
 export const notifications = pgTable(
   'notifications',
@@ -1040,9 +1133,16 @@ export const notifications = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id),
-    /** Private chat id = the player's Telegram id */
-    telegramId: bigint('telegram_id', { mode: 'number' }).notNull(),
+    /** Private chat id = the player's Telegram id; null on every channel but 'telegram' */
+    telegramId: bigint('telegram_id', { mode: 'number' }),
+    channel: text('channel', { enum: NOTIFICATION_CHANNELS }).notNull().default('telegram'),
+    /** Where it goes on this channel: the E.164 phone for sms, the address for email; null for telegram and inapp */
+    destination: text('destination'),
     kind: text('kind', { enum: NOTIFICATION_KINDS }).notNull(),
+    /** Plain text: the inbox heading and the email subject */
+    title: text('title'),
+    /** Where tapping it leads: an in-app path (/wallet) for the inbox, a full address on sms and email */
+    link: text('link'),
     /** Which reminder text (r01..) or template produced it */
     templateKey: text('template_key'),
     /** Telegram HTML, ready to send */
@@ -1050,7 +1150,7 @@ export const notifications = pgTable(
     /** Inline keyboard rows */
     buttons: jsonb('buttons').$type<NotificationButton[][]>(),
     broadcastId: uuid('broadcast_id').references(() => broadcasts.id),
-    /** Makes an enqueue idempotent per player, e.g. raffle_new:<raffleId> */
+    /** Makes an enqueue idempotent per player and channel, e.g. raffle_new:<raffleId> */
     dedupeKey: text('dedupe_key'),
     status: text('status', { enum: ['pending', 'sending', 'sent', 'failed', 'skipped'] }).notNull().default('pending'),
     attempts: integer('attempts').notNull().default(0),
@@ -1060,14 +1160,27 @@ export const notifications = pgTable(
     lockedAt: timestamp('locked_at', { withTimezone: true }),
     sentAt: timestamp('sent_at', { withTimezone: true }),
     telegramMessageId: bigint('telegram_message_id', { mode: 'number' }),
+    /** The SMS or email provider's id for the message, when it gave one */
+    providerMessageId: text('provider_message_id'),
+    /** SMS only: units the provider charged (pages x recipients = 1 here) */
+    units: integer('units'),
     error: text('error'),
+    /** Inbox only: when the player opened it */
+    readAt: timestamp('read_at', { withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [
     index('notifications_due_idx').on(t.status, t.notBefore),
+    // Each channel's sender claims its own due rows
+    index('notifications_channel_due_idx').on(t.channel, t.status, t.notBefore),
     index('notifications_user_idx').on(t.userId, t.createdAt),
     index('notifications_broadcast_idx').on(t.broadcastId, t.status),
-    uniqueIndex('notifications_dedupe_key').on(t.userId, t.dedupeKey).where(sql`${t.dedupeKey} is not null`),
+    // The same event may go out once per channel (migration 0028 replaced the per-player index)
+    uniqueIndex('notifications_dedupe_key').on(t.userId, t.channel, t.dedupeKey).where(sql`${t.dedupeKey} is not null`),
+    // GET /v1/inbox: one player's inbox, newest first
+    index('notifications_inbox_idx').on(t.userId, t.createdAt, t.id).where(sql`${t.channel} = 'inapp'`),
+    // The bell's unread count on every poll
+    index('notifications_unread_idx').on(t.userId).where(sql`${t.channel} = 'inapp' and ${t.readAt} is null`),
   ],
 )
 
@@ -1207,6 +1320,10 @@ export const raffleReminders = pgTable(
   (t) => [uniqueIndex('raffle_reminders_once_key').on(t.raffleId, t.stage, t.deadline)],
 )
 
+/** How the second step of an admin sign-in is done (spec 4.1), strongest first */
+export const ADMIN_SECOND_STEPS = ['totp', 'email', 'telegram', 'enrol'] as const
+export type AdminSecondStep = (typeof ADMIN_SECOND_STEPS)[number]
+
 export const adminWebLogins = pgTable(
   'admin_web_logins',
   {
@@ -1214,8 +1331,13 @@ export const adminWebLogins = pgTable(
     adminId: uuid('admin_id')
       .notNull()
       .references(() => adminUsers.id),
-    /** sha256 of challenge id + code */
-    codeHash: text('code_hash').notNull(),
+    /** sha256 of challenge id + code, for a code sent by email or Telegram; null for 'totp' and 'enrol' (the authenticator makes the code) */
+    codeHash: text('code_hash'),
+    method: text('method', { enum: ADMIN_SECOND_STEPS }).notNull().default('telegram'),
+    /** 'enrol' only: the authenticator secret offered with this challenge (AES-256-GCM); it becomes the admin's on a right code */
+    enrolSecretEnc: text('enrol_secret_enc'),
+    /** Where the code went, already masked, for the "sent to" line */
+    sentTo: text('sent_to'),
     ipHash: text('ip_hash'),
     userAgent: text('user_agent'),
     attempts: integer('attempts').notNull().default(0),
@@ -1282,3 +1404,519 @@ export const playerEvents = pgTable(
   },
   (t) => [index('player_events_at_idx').on(t.at), index('player_events_kind_ref_idx').on(t.kind, t.refId), index('player_events_user_idx').on(t.userId)],
 )
+
+/* ============================================================================
+ * The web platform (migration 0028, decision of 17 Dec 2026): accounts by
+ * phone or email, in-app payments, multi-channel messaging, provider keys,
+ * admin alerts, editable roles, the Books. docs/WEB-APP-SCHEMA.md is the
+ * reference for every table below.
+ * ========================================================================== */
+
+/** What a one-time code is for. 'admin_email' belongs to an admin (admin_id), the rest to a player. */
+export const AUTH_CHALLENGE_PURPOSES = ['signup', 'claim', 'claim_contact', 'reset', 'contact', 'admin_email'] as const
+export type AuthChallengePurpose = (typeof AUTH_CHALLENGE_PURPOSES)[number]
+
+/** A one-time code goes by text message or by email, never through the bot */
+export const CODE_CHANNELS = ['sms', 'email'] as const
+export type CodeChannel = (typeof CODE_CHANNELS)[number]
+
+/**
+ * What a challenge carries until its code is typed back. Set to null the
+ * moment the challenge is used or found expired, so a password hash never
+ * outlives the ten minutes it is needed for.
+ */
+export interface AuthChallengePayload {
+  /** argon2id of the password chosen at sign-up, claim or first password */
+  passwordHash?: string
+  fullName?: string
+  /** The referral code the person arrived with */
+  ref?: string | null
+  /** account_claim_tokens.id, for a claim that had to verify a contact first */
+  claimTokenId?: string
+  [key: string]: unknown
+}
+
+/**
+ * One-time codes (spec 1.3 and 8.1.7): 6 digits, 10 minutes, 5 wrong tries,
+ * at most 3 sends. A row is written for EVERY start request, also when nothing
+ * can verify (code_hash null), so limits, resend and timing look the same
+ * whether or not the identifier is known.
+ */
+export const authChallenges = pgTable(
+  'auth_challenges',
+  {
+    /** The challengeId the client holds */
+    id: uuid('id').primaryKey().defaultRandom(),
+    purpose: text('purpose', { enum: AUTH_CHALLENGE_PURPOSES }).notNull(),
+    channel: text('channel', { enum: CODE_CHANNELS }).notNull(),
+    /** E.164 phone or lower-case email the code went to */
+    destination: text('destination').notNull(),
+    /** The account concerned, when there is one: always for 'contact', 'claim' and 'claim_contact'; for 'reset' when the identifier is known */
+    userId: uuid('user_id').references(() => users.id),
+    /** 'admin_email' only: the admin changing their own address */
+    adminId: uuid('admin_id').references(() => adminUsers.id),
+    /** sha256("<id>:<code>"); null = no code will ever verify this challenge */
+    codeHash: text('code_hash'),
+    payload: jsonb('payload').$type<AuthChallengePayload>(),
+    /** Wrong or right tries so far; raised BEFORE the comparison, 5 end the challenge */
+    attempts: integer('attempts').notNull().default(0),
+    /** Messages sent for this challenge (the first and every resend); at most 3 */
+    sendCount: integer('send_count').notNull().default(1),
+    lastSentAt: timestamp('last_sent_at', { withTimezone: true }).notNull().defaultNow(),
+    /** The destination was on an account when the challenge was made: which daily SMS cap it draws on (spec 8.1.8) */
+    destinationKnown: boolean('destination_known').notNull().default(false),
+    ipHash: text('ip_hash'),
+    userAgent: text('user_agent'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    /** Set in the transaction that creates the account, sets the password or saves the contact */
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('auth_challenges_destination_idx').on(t.destination, t.createdAt),
+    index('auth_challenges_ip_idx').on(t.ipHash, t.createdAt),
+    index('auth_challenges_user_idx').on(t.userId, t.createdAt),
+    index('auth_challenges_channel_idx').on(t.channel, t.createdAt),
+  ],
+)
+
+export const CLAIM_TOKEN_SOURCES = ['bot', 'broadcast', 'admin'] as const
+
+/**
+ * One-time account links for people who joined on Telegram
+ * (https://<app>/claim#t=<token>, spec 1.5 and 8.1.13): 14 days, one use, only
+ * the sha256 stored. The token itself exists only in the message that carries
+ * it: never in notifications.text, the audit log or outbound_messages.
+ * Live = used_at, voided_at both null and not expired. Marked used in the
+ * transaction that sets the password, never when the link is only looked at.
+ */
+export const accountClaimTokens = pgTable(
+  'account_claim_tokens',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    tokenHash: text('token_hash').notNull(),
+    source: text('source', { enum: CLAIM_TOKEN_SOURCES }).notNull(),
+    /** The Telegram notification whose send minted it; a retry of that row voids this token and mints another */
+    notificationId: uuid('notification_id'),
+    /** 'admin' only: who asked for the link (POST /admin/v1/users/:id/claim-link) */
+    createdByAdminId: uuid('created_by_admin_id').references(() => adminUsers.id),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    /** Replaced by a newer link before it was used */
+    voidedAt: timestamp('voided_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex('account_claim_tokens_token_key').on(t.tokenHash),
+    index('account_claim_tokens_user_idx').on(t.userId, t.createdAt),
+    index('account_claim_tokens_notification_idx').on(t.notificationId).where(sql`${t.notificationId} is not null`),
+  ],
+)
+
+export const OUTBOUND_CHANNELS = ['sms', 'email', 'telegram'] as const
+export type OutboundChannel = (typeof OUTBOUND_CHANNELS)[number]
+export const OUTBOUND_STATUSES = ['pending', 'sending', 'sent', 'failed', 'skipped'] as const
+
+/**
+ * Every message sent OUTSIDE the player outbox (spec 3.1): one-time codes,
+ * notices about a changed contact, admin sign-in codes and reset links, test
+ * sends, admin alerts. Two uses of one table:
+ *   a record   written after a direct send (lib/outbound.ts sendDirect), with
+ *              status 'sent' or 'failed'. Codes and one-time links are masked
+ *              in body before the row is written.
+ *   a queue    written 'pending' (admin alerts) and sent by the messaging
+ *              worker, which claims rows the way the player outbox does.
+ * Never deleted.
+ */
+export const outboundMessages = pgTable(
+  'outbound_messages',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    channel: text('channel', { enum: OUTBOUND_CHANNELS }).notNull(),
+    /** Why it was sent: auth_code, contact_notice, admin_code, admin_reset, admin_alert, test, ... (OUTBOUND_PURPOSES in @raffwin/shared/messaging) */
+    purpose: text('purpose').notNull(),
+    /** E.164 phone, email address, or the Telegram id as text */
+    destination: text('destination').notNull(),
+    toName: text('to_name'),
+    /** Email only */
+    subject: text('subject'),
+    /** Plain text. For a record: what was sent, with code digits and one-time links masked. For a queued row: what to send. */
+    body: text('body').notNull(),
+    /** Extras a queued row needs to be rendered, e.g. { link, linkLabel } */
+    meta: jsonb('meta').$type<Record<string, unknown>>().notNull().default({}),
+    status: text('status', { enum: OUTBOUND_STATUSES }).notNull().default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    notBefore: timestamp('not_before', { withTimezone: true }).notNull().defaultNow(),
+    lockedAt: timestamp('locked_at', { withTimezone: true }),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    providerMessageId: text('provider_message_id'),
+    /** SMS only: units charged */
+    units: integer('units'),
+    /** ProviderError.kind of the last failure */
+    errorKind: text('error_kind'),
+    error: text('error'),
+    /** The player it concerns, if any (no foreign key: Delete player clears these rows by this id) */
+    userId: uuid('user_id'),
+    /** The admin it went to, if any */
+    adminId: uuid('admin_id'),
+    /** The admin_alerts row it delivers, if any */
+    alertId: uuid('alert_id'),
+    /** What it belongs to, e.g. auth_challenge + <id> */
+    refType: text('ref_type'),
+    refId: text('ref_id'),
+    /** Makes a queued row idempotent per channel, e.g. alert:<alertId>:<adminId> */
+    dedupeKey: text('dedupe_key'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('outbound_messages_due_idx').on(t.status, t.notBefore),
+    index('outbound_messages_created_idx').on(t.createdAt),
+    index('outbound_messages_purpose_idx').on(t.purpose, t.createdAt),
+    index('outbound_messages_user_idx').on(t.userId).where(sql`${t.userId} is not null`),
+    index('outbound_messages_alert_idx').on(t.alertId).where(sql`${t.alertId} is not null`),
+    uniqueIndex('outbound_messages_dedupe_key').on(t.channel, t.dedupeKey).where(sql`${t.dedupeKey} is not null`),
+  ],
+)
+
+export const INTEGRATION_KEYS = ['paystack', 'termii', 'zeptomail'] as const
+export type IntegrationKey = (typeof INTEGRATION_KEYS)[number]
+
+/**
+ * Provider settings a super admin enters in Settings > Integrations (spec 3.2).
+ * One row per provider, seeded by migration 0028. Secrets are one JSON object
+ * { name: value } sealed with AES-256-GCM (lib/admin-crypto.ts, ADMIN_DATA_KEY);
+ * secret_hints keeps the last 4 characters of each for the "Set, ends in 4f2a"
+ * line. No route, log line or audit row ever carries a secret.
+ * Read and written only through services/integrations.ts.
+ */
+export const integrations = pgTable('integrations', {
+  key: text('key', { enum: INTEGRATION_KEYS }).primaryKey(),
+  /** Not secret: base URLs, sender ids, from address, public key */
+  config: jsonb('config').$type<Record<string, unknown>>().notNull().default({}),
+  secretsEnc: text('secrets_enc'),
+  secretHints: jsonb('secret_hints').$type<Record<string, string>>().notNull().default({}),
+  enabled: boolean('enabled').notNull().default(false),
+  /** The last press of "Send test" */
+  lastTestAt: timestamp('last_test_at', { withTimezone: true }),
+  lastTestOk: boolean('last_test_ok'),
+  lastTestMessage: text('last_test_message'),
+  /** Sends that failed in a row; 5 raise an admin alert, a success sets it back to 0 */
+  consecutiveFailures: integer('consecutive_failures').notNull().default(0),
+  lastFailureAt: timestamp('last_failure_at', { withTimezone: true }),
+  lastFailureMessage: text('last_failure_message'),
+  lastSuccessAt: timestamp('last_success_at', { withTimezone: true }),
+  updatedByAdminId: uuid('updated_by_admin_id').references(() => adminUsers.id),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+})
+
+export const ALERT_SEVERITIES = ['low', 'medium', 'high', 'critical'] as const
+export type AlertSeverity = (typeof ALERT_SEVERITIES)[number]
+
+/**
+ * Things an admin must look at (spec 3.7 and 8.3.6): flagged, refunded or
+ * disputed payments, a payment with no order, the daily SMS cap, a provider
+ * that keeps failing, a provider key that cannot be read, at-risk decisions.
+ * Shown at the top of the admin Overview until acknowledged with a note, and
+ * delivered to admins whose role holds alerts.receive (services/admin-alerts.ts).
+ * Never deleted.
+ */
+export const adminAlerts = pgTable(
+  'admin_alerts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    /** Short machine name, e.g. payment_flagged (ADMIN_ALERT_KINDS in @raffwin/shared/admin-web) */
+    kind: text('kind').notNull(),
+    severity: text('severity', { enum: ALERT_SEVERITIES }).notNull(),
+    title: text('title').notNull(),
+    /** Plain text, no secrets: it is emailed as written */
+    body: text('body').notNull(),
+    data: jsonb('data').$type<Record<string, unknown>>().notNull().default({}),
+    /** Raise-once key, e.g. sms_daily_cap:2026-12-17 or payment_refunded:<orderId> */
+    dedupeKey: text('dedupe_key'),
+    /** When the email and Telegram deliveries were queued in outbound_messages; null = still to queue (always after the raising transaction committed) */
+    deliveriesQueuedAt: timestamp('deliveries_queued_at', { withTimezone: true }),
+    acknowledgedAt: timestamp('acknowledged_at', { withTimezone: true }),
+    acknowledgedByAdminId: uuid('acknowledged_by_admin_id').references(() => adminUsers.id),
+    ackNote: text('ack_note'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('admin_alerts_open_idx').on(t.createdAt).where(sql`${t.acknowledgedAt} is null`),
+    index('admin_alerts_created_idx').on(t.createdAt),
+    index('admin_alerts_unqueued_idx').on(t.createdAt).where(sql`${t.deliveriesQueuedAt} is null`),
+    uniqueIndex('admin_alerts_dedupe_key').on(t.dedupeKey).where(sql`${t.dedupeKey} is not null`),
+  ],
+)
+
+/**
+ * pending            committed before Paystack is called; waiting for the payment
+ * paid               settled: one purchases row, one ledger credit
+ * flagged            money arrived but was not credited (flag_reason); an admin resolves it
+ * resolved_credited  an admin credited a flagged order (at that hour's rate, no bonus)
+ * resolved_refunded  an admin recorded that it was refunded outside
+ * failed             Paystack's initialize call failed; no payment page was ever shown
+ * abandoned          24 hours without a payment
+ */
+export const PAYMENT_ORDER_STATUSES = ['pending', 'paid', 'flagged', 'resolved_credited', 'resolved_refunded', 'failed', 'abandoned'] as const
+export type PaymentOrderStatus = (typeof PAYMENT_ORDER_STATUSES)[number]
+export const PAYMENT_METHODS = ['transfer', 'card', 'other'] as const
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number]
+export const PAYMENT_RESOLUTIONS = ['credit', 'refunded'] as const
+
+/**
+ * A top-up started inside the app (spec section 2 and 8.2). The row is the
+ * quote: rate, price, base and bonus are fixed here at creation and never
+ * recomputed. The only code that turns it into Raffs is settle (services/topup),
+ * under this row's lock. Never deleted.
+ */
+export const paymentOrders = pgTable(
+  'payment_orders',
+  {
+    /** Also purchases.quote_id of the purchase it becomes */
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    /** rw_<32 hex>: ours on the shared Paystack account. Sent to initialize exactly once. */
+    reference: text('reference').notNull(),
+    /** One per press of Pay; a repeat with the same values returns the same order */
+    idempotencyKey: uuid('idempotency_key').notNull(),
+    method: text('method', { enum: PAYMENT_METHODS }).notNull(),
+    nairaKobo: integer('naira_kobo').notNull(),
+    rateId: uuid('rate_id')
+      .notNull()
+      .references(() => rateQuotes.id),
+    nairaPerRaffKobo: integer('naira_per_raff_kobo').notNull(),
+    baseRaffs: integer('base_raffs').notNull(),
+    bonusRaffs: integer('bonus_raffs').notNull(),
+    /** The package's percent the bonus came from; 0 for another amount */
+    bonusPercent: integer('bonus_percent').notNull().default(0),
+    packageLabel: text('package_label'),
+    status: text('status', { enum: PAYMENT_ORDER_STATUSES }).notNull().default('pending'),
+    /** The email given to Paystack: the player's verified one, else u<user id>@pay.<app host> */
+    paystackEmail: text('paystack_email').notNull(),
+    /** From initialize; null until it answered (and for ever on a 'failed' order) */
+    authorizationUrl: text('authorization_url'),
+    accessCode: text('access_code'),
+    initializedAt: timestamp('initialized_at', { withTimezone: true }),
+    /** Why initialize failed (the ProviderError kind and message, never a key or URL) */
+    initError: text('init_error'),
+    /** created_at + 2 h: a payment Paystack dates later than this is flagged late_payment, not credited */
+    creditUntil: timestamp('credit_until', { withTimezone: true }).notNull(),
+    /** The last verify call for this order (status poll at most every 5 s; the reconcile loop takes the oldest first) */
+    lastCheckedAt: timestamp('last_checked_at', { withTimezone: true }),
+    checkCount: integer('check_count').notNull().default(0),
+    /** What the last verify said, e.g. success, abandoned, failed (it never changes the order by itself unless success) */
+    lastVerifyStatus: text('last_verify_status'),
+
+    /* What Paystack reported when the money was seen (verify) ----------------- */
+    paystackId: bigint('paystack_id', { mode: 'number' }),
+    /** card, bank_transfer, ussd ... */
+    paystackChannel: text('paystack_channel'),
+    /** 'live' or 'test'; production credits 'live' only */
+    paystackDomain: text('paystack_domain'),
+    paidKobo: integer('paid_kobo'),
+    paidCurrency: text('paid_currency'),
+    /** Paystack's fee for the payment, absorbed by Raffle Win; for Finance */
+    feesKobo: integer('fees_kobo'),
+    /** Paystack's paid_at */
+    paidAt: timestamp('paid_at', { withTimezone: true }),
+
+    /* Outcome ------------------------------------------------------------------ */
+    /** The purchases row, once 'paid' or 'resolved_credited' */
+    purchaseId: uuid('purchase_id').references(() => purchases.id),
+    /** Raffs actually credited: base + bonus when settled, the admin's figure when resolved */
+    creditedRaffs: integer('credited_raffs'),
+    creditedAt: timestamp('credited_at', { withTimezone: true }),
+    /** What settled it: webhook, status (the player's poll), reconcile, admin */
+    settledVia: text('settled_via'),
+    /** late_payment, amount_mismatch, test_payment, account_suspended, details_mismatch (PAYMENT_FLAG_REASONS in @raffwin/shared/topup) */
+    flagReason: text('flag_reason'),
+    flagDetail: text('flag_detail'),
+    flaggedAt: timestamp('flagged_at', { withTimezone: true }),
+    resolution: text('resolution', { enum: PAYMENT_RESOLUTIONS }),
+    resolveReason: text('resolve_reason'),
+    resolvedByAdminId: uuid('resolved_by_admin_id').references(() => adminUsers.id),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    /** Paystack told us of a refund or a dispute (webhook); no Raffs are taken back automatically */
+    refundedAt: timestamp('refunded_at', { withTimezone: true }),
+    disputedAt: timestamp('disputed_at', { withTimezone: true }),
+    ipHash: text('ip_hash'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('payment_orders_reference_key').on(t.reference),
+    uniqueIndex('payment_orders_idempotency_key').on(t.userId, t.idempotencyKey),
+    index('payment_orders_user_idx').on(t.userId, t.createdAt),
+    index('payment_orders_status_idx').on(t.status, t.createdAt),
+    // The reconcile loop: pending orders, oldest check first
+    index('payment_orders_reconcile_idx').on(t.lastCheckedAt).where(sql`${t.status} = 'pending'`),
+    // One purchase, one order
+    uniqueIndex('payment_orders_purchase_key').on(t.purchaseId).where(sql`${t.purchaseId} is not null`),
+  ],
+)
+
+/**
+ * Paystack webhook events for our references (rw_...), stored once each
+ * (payload_hash). Events for anybody else's reference on the shared account
+ * are answered 200 and never stored. Insert-only.
+ */
+export const paymentEvents = pgTable(
+  'payment_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    provider: text('provider').notNull().default('paystack'),
+    /** charge.success, refund.processed, charge.dispute.create ... */
+    event: text('event').notNull(),
+    reference: text('reference').notNull(),
+    /** The order with that reference, when there is one (none = alert unmatched_payment) */
+    orderId: uuid('order_id').references(() => paymentOrders.id),
+    /** sha256 of the raw body: a redelivery is not stored twice */
+    payloadHash: text('payload_hash').notNull(),
+    payload: jsonb('payload').notNull(),
+    ipHash: text('ip_hash'),
+    receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('payment_events_payload_hash_key').on(t.payloadHash),
+    index('payment_events_reference_idx').on(t.reference, t.receivedAt),
+    index('payment_events_order_idx').on(t.orderId).where(sql`${t.orderId} is not null`),
+  ],
+)
+
+/**
+ * Admin roles (spec 4.2): which permissions a role holds. Seeded by migration
+ * 0028 with the five built-in roles. 'super_admin' is the system role: code
+ * treats it as holding every permission whatever this row says, and it cannot
+ * be edited, renamed or archived. Archived, never deleted.
+ */
+export const adminRoles = pgTable(
+  'admin_roles',
+  {
+    /** Slug of the name at creation; what admin_users.role holds. Never changes. */
+    key: text('key').primaryKey(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    /** Permission keys; anything not in the code's catalogue is ignored when read */
+    permissions: jsonb('permissions').$type<string[]>().notNull().default([]),
+    isSystem: boolean('is_system').notNull().default(false),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    createdByAdminId: uuid('created_by_admin_id').references(() => adminUsers.id),
+    updatedByAdminId: uuid('updated_by_admin_id').references(() => adminUsers.id),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex('admin_roles_name_key').on(sql`lower(${t.name})`)],
+)
+
+/**
+ * The ten single-use recovery codes issued when an admin confirms an
+ * authenticator (spec 4.1). Only sha256 hashes. One is spent with
+ *   UPDATE ... SET used_at WHERE admin_id AND code_hash AND used_at IS NULL AND voided_at IS NULL RETURNING
+ * A new enrolment or admin:reset-2fa voids the old set; rows are never deleted.
+ */
+export const adminRecoveryCodes = pgTable(
+  'admin_recovery_codes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    adminId: uuid('admin_id')
+      .notNull()
+      .references(() => adminUsers.id),
+    codeHash: text('code_hash').notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    voidedAt: timestamp('voided_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex('admin_recovery_codes_code_key').on(t.adminId, t.codeHash), index('admin_recovery_codes_admin_idx').on(t.adminId)],
+)
+
+export const BOOK_ACCOUNT_KINDS = ['bank', 'cash', 'wallet', 'processor', 'other'] as const
+export const BOOK_DIRECTIONS = ['in', 'out'] as const
+
+/**
+ * The Books (spec 4.3 and 8.4.7): money received or spent OUTSIDE Raffle Win.
+ * An account is a bank account, a cash box, a crypto wallet, the Paystack
+ * balance. Balance = opening + in - out over entries that are not voided.
+ * Archived, never deleted; never cleared by any data reset.
+ */
+export const bookAccounts = pgTable(
+  'book_accounts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    kind: text('kind', { enum: BOOK_ACCOUNT_KINDS }).notNull(),
+    currency: text('currency').notNull().default('NGN'),
+    /** May change only while the account has no entries */
+    openingBalanceKobo: bigint('opening_balance_kobo', { mode: 'number' }).notNull().default(0),
+    note: text('note').notNull().default(''),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    createdByAdminId: uuid('created_by_admin_id').references(() => adminUsers.id),
+    updatedByAdminId: uuid('updated_by_admin_id').references(() => adminUsers.id),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex('book_accounts_name_key').on(sql`lower(${t.name})`).where(sql`${t.archivedAt} is null`)],
+)
+
+/**
+ * One movement on a book account. Never edited or deleted: a mistake is voided
+ * with a reason and entered again. The trigger book_entries_void_only refuses
+ * every DELETE and every UPDATE except the one that sets the three void
+ * columns, once, from null. A transfer is two entries (out of one account,
+ * into another) sharing transfer_group_id, written and voided together.
+ */
+export const bookEntries = pgTable(
+  'book_entries',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => bookAccounts.id),
+    direction: text('direction', { enum: BOOK_DIRECTIONS }).notNull(),
+    /** bigint: sums are read with Number(), never cast to int */
+    amountKobo: bigint('amount_kobo', { mode: 'number' }).notNull(),
+    /** BOOK_CATEGORIES in @raffwin/shared/admin-web; validated in code, not by the database */
+    category: text('category').notNull(),
+    /** Lagos calendar day the money moved, YYYY-MM-DD; never in the future */
+    occurredOn: date('occurred_on', { mode: 'string' }).notNull(),
+    counterparty: text('counterparty'),
+    note: text('note').notNull(),
+    /** The bank's or the processor's reference */
+    reference: text('reference'),
+    /** The raffle it was for. Deliberately NO foreign key: a raffle may be deleted by a reset, the books never are. */
+    raffleId: uuid('raffle_id'),
+    transferGroupId: uuid('transfer_group_id'),
+    /** One per press of Save. A transfer's second leg uses derivedUuid(key) (lib/crypto.ts). */
+    idempotencyKey: uuid('idempotency_key').notNull(),
+    createdByAdminId: uuid('created_by_admin_id')
+      .notNull()
+      .references(() => adminUsers.id),
+    createdAt: createdAt(),
+    voidedAt: timestamp('voided_at', { withTimezone: true }),
+    voidedByAdminId: uuid('voided_by_admin_id').references(() => adminUsers.id),
+    voidReason: text('void_reason'),
+  },
+  (t) => [
+    uniqueIndex('book_entries_idempotency_key').on(t.createdByAdminId, t.idempotencyKey),
+    index('book_entries_account_idx').on(t.accountId, t.occurredOn, t.createdAt),
+    index('book_entries_occurred_idx').on(t.occurredOn, t.createdAt),
+    index('book_entries_transfer_idx').on(t.transferGroupId).where(sql`${t.transferGroupId} is not null`),
+  ],
+)
+
+export type AuthChallengeRow = typeof authChallenges.$inferSelect
+export type AccountClaimTokenRow = typeof accountClaimTokens.$inferSelect
+export type OutboundMessageRow = typeof outboundMessages.$inferSelect
+export type IntegrationRow = typeof integrations.$inferSelect
+export type AdminAlertRow = typeof adminAlerts.$inferSelect
+export type PaymentOrderRow = typeof paymentOrders.$inferSelect
+export type PaymentEventRow = typeof paymentEvents.$inferSelect
+export type AdminRoleRow = typeof adminRoles.$inferSelect
+export type AdminRecoveryCodeRow = typeof adminRecoveryCodes.$inferSelect
+export type BookAccountRow = typeof bookAccounts.$inferSelect
+export type BookEntryRow = typeof bookEntries.$inferSelect

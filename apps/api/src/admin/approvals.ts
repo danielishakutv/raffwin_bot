@@ -381,7 +381,9 @@ async function bulkAdjust(ctx: AppContext, tx: Tx, p: Payloads['balance_adjustme
 }
 
 /** "You received 500 Raffs from Raffle Win", to the player's bot chat (sent by the outbox). */
-async function tellCredit(ctx: AppContext, tx: Tx, user: { id: string; telegramId: number }, raffs: number, ledgerId: string, balance: number): Promise<boolean> {
+async function tellCredit(ctx: AppContext, tx: Tx, user: { id: string; telegramId: number | null }, raffs: number, ledgerId: string, balance: number): Promise<boolean> {
+  // No Telegram account: the bot cannot tell them (other channels arrive with the web app's messaging)
+  if (user.telegramId === null) return false
   const amount = `${raffs.toLocaleString('en-NG')} ${raffs === 1 ? 'Raff' : 'Raffs'}`
   const button = openAppButton(ctx, 'Open my wallet', 'wallet')
   const queued = await enqueue(tx, {

@@ -125,6 +125,8 @@ export async function createFromPlayer(
 ): Promise<{ admin: AdminAccount; password: string }> {
   const [player] = await ctx.db.select({ id: users.id, telegramId: users.telegramId, tgUsername: users.tgUsername }).from(users).where(eq(users.id, userId))
   if (!player) throw new HttpError('NOT_FOUND', 'No such player.')
+  // A web-only player has no Telegram account to sign in to the bot with
+  if (player.telegramId === null) throw new HttpError('INVALID_INPUT', 'This player has no Telegram account, so they cannot be made an admin this way.')
   const [existing] = await ctx.db.select({ name: adminUsers.name }).from(adminUsers).where(eq(adminUsers.telegramId, player.telegramId))
   if (existing) throw new HttpError('INVALID_INPUT', `This Telegram account is already the admin ${existing.name}.`)
   const tgUsername = player.tgUsername?.toLowerCase() ?? null

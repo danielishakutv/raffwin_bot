@@ -424,7 +424,7 @@ export async function startWebLogin(ctx: AppContext, req: Request): Promise<Admi
   // Recorded on purpose: someone holding all three secrets is worth an admin's attention,
   // and it counts toward this connection's hourly limit, which also caps codes sent from here
   await ctx.db.transaction((tx) => webEvent(ctx, tx, meta, 'admin_web_code_sent', 'medium', { adminId: a.id, challengeId }, 'none'))
-  return { challengeId, expiresAt, sentTo: maskedTelegram(a.telegramUsername) }
+  return { challengeId, expiresAt, method: 'telegram', sentTo: maskedTelegram(a.telegramUsername) }
 }
 
 type VerifyOutcome =
@@ -436,6 +436,9 @@ type VerifyOutcome =
 /** Step 2: the code from the bot. Unused, unexpired, fewer than 5 wrong tries -> a browser session. */
 export async function verifyWebLogin(ctx: AppContext, req: Request): Promise<AdminLogin> {
   const body = webLoginVerifyBody.parse(req.body)
+  // Recovery codes come with the admin sign-in package (spec 4.1); this sign-in takes the code from the bot only
+  const code = body.code
+  if (code === undefined) throw new HttpError('INVALID_INPUT', 'Enter the 6-digit code from the bot.', { code: 'Enter the 6-digit code' })
   const base = requestMeta(ctx, req)
   const meta: WebMeta = { ...base, ipKey: ipKeyOf(ctx, req, base) }
   const now = ctx.now()
@@ -446,7 +449,7 @@ export async function verifyWebLogin(ctx: AppContext, req: Request): Promise<Adm
       await webEvent(ctx, tx, meta, 'admin_web_rate_limited', 'high', { step: 'verify' })
       return { kind: 'ip_limited' }
     }
-    const outcome = await checkCode(ctx, tx, meta, body.challengeId, body.code, now, body.rememberDevice)
+    const outcome = await checkCode(ctx, tx, meta, body.challengeId, code, now, body.rememberDevice)
     if (outcome.kind === 'ok') return outcome
     const details = {
       challengeId: body.challengeId,
@@ -503,7 +506,8 @@ async function checkCode(
   if (c.usedAt) return { kind: 'used', adminId: c.adminId }
   if (c.expiresAt.getTime() <= now) return { kind: 'expired', adminId: c.adminId }
   if (c.attempts >= MAX_CODE_ATTEMPTS) return { kind: 'burned', adminId: c.adminId }
-  if (!sameHex(c.codeHash, codeHash(c.id, code))) {
+  // A challenge without a code hash (an authenticator sign-in) is never answered by a sent code
+  if (c.codeHash === null || !sameHex(c.codeHash, codeHash(c.id, code))) {
     const attempts = c.attempts + 1
     await tx.update(adminWebLogins).set({ attempts }).where(eq(adminWebLogins.id, c.id))
     const lockedOut = wrong.n + 1 >= WRONG_CODES_PER_ADMIN_PER_HOUR

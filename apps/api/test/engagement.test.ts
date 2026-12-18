@@ -40,7 +40,10 @@ const DAY = 24 * HOUR
 
 /* Fixtures ------------------------------------------------------------------- */
 
-async function player(overrides: Partial<typeof users.$inferInsert> = {}): Promise<UserRow> {
+/** A Telegram player: telegramId is always set here (the column is nullable since web accounts) */
+type TelegramPlayer = UserRow & { telegramId: number }
+
+async function player(overrides: Partial<typeof users.$inferInsert> = {}): Promise<TelegramPlayer> {
   const now = new Date(ctx.now())
   const [row] = await db
     .insert(users)
@@ -55,8 +58,8 @@ async function player(overrides: Partial<typeof users.$inferInsert> = {}): Promi
       ...overrides,
     })
     .returning()
-  if (!row) throw new Error('user insert failed')
-  return row
+  if (!row || row.telegramId === null) throw new Error('user insert failed')
+  return { ...row, telegramId: row.telegramId }
 }
 
 async function reload(id: string): Promise<UserRow> {

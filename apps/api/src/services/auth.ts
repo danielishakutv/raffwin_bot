@@ -260,7 +260,8 @@ async function referrerFor(ctx: AppContext, code: string, meta: RequestMeta): Pr
   return null
 }
 
-async function createSession(ctx: AppContext, userId: string, familyId: string, meta: RequestMeta): Promise<SessionTokens> {
+/** A new refresh-token session (and access token) for a signed-in player; exported for the web sign-in routes and test fixtures */
+export async function createSession(ctx: AppContext, userId: string, familyId: string, meta: RequestMeta): Promise<SessionTokens> {
   const now = ctx.now()
   const refreshToken = newRefreshToken()
   const refreshTokenExpiresAt = now + ctx.config.REFRESH_TOKEN_TTL_DAYS * 86_400_000

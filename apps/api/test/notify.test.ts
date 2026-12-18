@@ -43,7 +43,10 @@ const { ctx, db, clock } = testApp({ PUBLIC_APP_URL: APP_URL })
 
 /* Fixtures ------------------------------------------------------------------ */
 
-async function player(overrides: Partial<typeof users.$inferInsert> = {}): Promise<UserRow> {
+/** A Telegram player: telegramId is always set here (the column is nullable since web accounts) */
+type TelegramPlayer = UserRow & { telegramId: number }
+
+async function player(overrides: Partial<typeof users.$inferInsert> = {}): Promise<TelegramPlayer> {
   const now = new Date(ctx.now())
   const [row] = await db
     .insert(users)
@@ -57,8 +60,8 @@ async function player(overrides: Partial<typeof users.$inferInsert> = {}): Promi
       ...overrides,
     })
     .returning()
-  if (!row) throw new Error('user insert failed')
-  return row
+  if (!row || row.telegramId === null) throw new Error('user insert failed')
+  return { ...row, telegramId: row.telegramId }
 }
 
 interface SentCall {
@@ -92,7 +95,7 @@ async function rowById(id: string) {
 }
 
 /** Queues one message and returns its row id. */
-async function queue(user: UserRow, kind: (typeof notifications.$inferInsert)['kind'] = 'announcement', notBefore?: Date) {
+async function queue(user: TelegramPlayer, kind: (typeof notifications.$inferInsert)['kind'] = 'announcement', notBefore?: Date) {
   const dedupeKey = `t:${randomBytes(6).toString('hex')}`
   expect(await enqueue(db, { userId: user.id, telegramId: user.telegramId, kind, text: `hello ${kind}`, dedupeKey, notBefore })).toBe(
     'queued',

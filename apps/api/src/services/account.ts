@@ -33,6 +33,9 @@ export function toProfile(user: UserRow, delivery: DeliveryPointRow | null, isAd
     phone: user.phone,
     phoneVerified: user.phoneVerifiedAt !== null,
     email: user.email,
+    emailVerified: user.email !== null && user.emailVerifiedAt !== null,
+    hasPassword: user.passwordHash !== null,
+    signupChannel: user.signupChannel,
     createdAt: user.signedUpAt.toISOString(),
     telegramId: user.telegramId,
     referralCode: user.referralCode,
@@ -61,6 +64,8 @@ async function loadDelivery(ctx: AppContext, userId: string): Promise<DeliveryPo
  * needs the full bot sign-in.
  */
 export async function isAdminAccount(ctx: AppContext, user: Pick<UserRow, 'telegramId' | 'tgUsername'>): Promise<boolean> {
+  // Admin accounts are bound to Telegram; an account made on the web is never one here
+  if (user.telegramId === null) return false
   const tgUsername = user.tgUsername?.toLowerCase() ?? null
   const [row] = await ctx.db
     .select({ id: adminUsers.id })

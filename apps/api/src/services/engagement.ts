@@ -198,8 +198,9 @@ export async function runEngagementOnce(ctx: AppContext): Promise<EngagementCoun
 }
 
 /** Who may get a bot nudge at all: active, reachable, not opted out, with an account. */
+/** Reminders and offers go by the bot today, so only players with a Telegram account are reached */
 function reachable() {
-  return and(eq(users.status, 'active'), isNull(users.botBlockedAt), isNull(users.remindersOptOutAt), isNotNull(users.signedUpAt))
+  return and(eq(users.status, 'active'), isNull(users.botBlockedAt), isNull(users.remindersOptOutAt), isNotNull(users.signedUpAt), isNotNull(users.telegramId))
 }
 
 async function makeComebackOffers(ctx: AppContext, s: EngagementSettings, counts: EngagementCounts): Promise<Set<string>> {
@@ -232,7 +233,7 @@ async function makeComebackOffers(ctx: AppContext, s: EngagementSettings, counts
       const made = await ctx.db.transaction(async (tx) => {
         const [u] = await tx.select().from(users).where(eq(users.id, id)).for('update')
         // Opened the app, opted out or blocked the bot since the list was read
-        if (!u || !u.lastSeenAt || u.lastSeenAt > cutoff || u.status !== 'active' || u.botBlockedAt || u.remindersOptOutAt) {
+        if (!u || u.telegramId === null || !u.lastSeenAt || u.lastSeenAt > cutoff || u.status !== 'active' || u.botBlockedAt || u.remindersOptOutAt) {
           return false
         }
         const sendAt = inQuietHours(nowMs, s.quietStartHour, s.quietEndHour) ? afterQuietHours(nowMs, s) : nowMs
@@ -305,7 +306,8 @@ async function queueDueReminders(
       .where(and(reachable(), lte(users.nextReminderAt, now), sql`${featureSql('reminders')} = true`))
       .orderBy(asc(users.nextReminderAt))
       .limit(TICK_LIMIT)
-  ).filter((u) => !skip.has(u.id))
+    // reachable() already leaves out players without Telegram; this narrows the type
+  ).filter((u): u is typeof u & { telegramId: number } => u.telegramId !== null && !skip.has(u.id))
   if (due.length === 0) return
 
   // Only if the schedule is still the one read here: an app open in between resets it, and wins

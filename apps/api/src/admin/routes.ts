@@ -66,6 +66,7 @@ import { fetchRemoteImage, storeUpload } from '../services/media'
 import { forgetRaffles } from '../lib/shared-cache'
 import type { Period } from './finance'
 import { checkPasswordReset, completePasswordReset } from './password-reset'
+import { DEFAULT_ROLES } from '@raffwin/shared/admin-web'
 
 const uuid = z.string().uuid()
 
@@ -81,10 +82,17 @@ function toMe(user: ReturnType<typeof adminOf>['user'], channel: AdminChannel, t
     name: user.name,
     telegramId: user.telegramId,
     role: user.role,
+    // Built-in names until roles are read from admin_roles (roles package)
+    roleName: DEFAULT_ROLES.find((r) => r.key === user.role)?.name ?? user.role,
     permissions: permissionsOf(user.role),
     channel,
     atRisk: user.riskFlaggedAt !== null,
     trustedDevice,
+    email: user.email,
+    emailVerified: user.email !== null && user.emailVerifiedAt !== null,
+    totpEnrolled: user.totpConfirmedAt !== null,
+    // The protect card and forced enrolment arrive with the admin sign-in package; nothing is shown or forced yet
+    protect: { show: false, dismissals: user.totpPromptDismissals, mustEnrol: false },
   }
 }
 

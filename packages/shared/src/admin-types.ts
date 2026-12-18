@@ -6,28 +6,58 @@ import type { Audience, SystemTag, TagColor } from './audience'
 import type { EntryCondition, RulePurpose } from './entry-rules'
 import type { ImageStyle, RaffleImage } from './image-style'
 
-export type AdminRole = 'super_admin' | 'raffle_manager' | 'finance' | 'support' | 'viewer'
+/**
+ * A role key (admin_roles.key): one of the five every installation starts
+ * with, or a role made in Settings > Roles. Compare with 'super_admin' for the
+ * system role; ask `permissions` for everything else.
+ */
+export type AdminRole = string
+/** The roles seeded at install (DEFAULT_ROLES in admin-web.ts has their permissions) */
+export const BUILT_IN_ADMIN_ROLES = ['super_admin', 'raffle_manager', 'finance', 'support', 'viewer'] as const
+export type BuiltInAdminRole = (typeof BUILT_IN_ADMIN_ROLES)[number]
 
 export interface AdminMe {
   id: string
   name: string
   telegramId: number | null
   role: AdminRole
+  /** The role's name as it reads now (roles can be renamed) */
+  roleName: string
   permissions: string[]
-  /** How this session signed in: the bot's Open admin button, or the browser sign-in with a code from the bot */
+  /** How this session signed in: the old bot's Open admin button, or the browser sign-in */
   channel: 'telegram' | 'browser'
   /** Two admins marked this account at risk: no trusted devices, full checks on every sign-in */
   atRisk: boolean
   /** This session came from a trusted device */
   trustedDevice: boolean
+  /** The admin's own email, or null while they have none (My account asks for it) */
+  email: string | null
+  emailVerified: boolean
+  /** An authenticator app is set up on this account */
+  totpEnrolled: boolean
+  /**
+   * The "Protect this account with an authenticator app" card: shown after a
+   * sign-in without one. dismissals counts how often it was closed; once
+   * mustEnrol is true every route but /me/* and /auth/logout answers
+   * TOTP_REQUIRED until an authenticator is confirmed.
+   */
+  protect: { show: boolean; dismissals: number; mustEnrol: boolean }
 }
 
-/** POST /admin/v1/auth/web/start: secrets accepted, a 6-digit code went to the admin's bound Telegram */
+/**
+ * POST /admin/v1/auth/web/start: the three secrets were accepted; this says
+ * what the second step is (spec 4.1). The same shape as
+ * AdminSecondStepChallenge in admin-web.ts.
+ */
 export interface AdminWebLoginChallenge {
   challengeId: string
   expiresAt: number
-  /** Where the code went, masked, e.g. "@tok***" */
-  sentTo: string
+  /** totp: the authenticator app; email or telegram: a code was sent; enrol: set up an authenticator now */
+  method: 'totp' | 'email' | 'telegram' | 'enrol'
+  /** Where a code went, masked, e.g. "a***i@example.com" or "@tok***"; absent for totp and enrol */
+  sentTo?: string
+  /** method 'enrol' only */
+  enrol?: { secret: string; otpauthUri: string }
 }
 
 /** POST /admin/v1/auth/telegram */
@@ -180,19 +210,26 @@ export interface AdminTag {
 
 export interface AdminUserSummary {
   id: string
-  telegramId: number
+  /** Null for an account made on the web */
+  telegramId: number | null
   username: string | null
   fullName: string | null
   phone: string | null
+  /** Verified addresses only */
   email: string | null
+  emailVerified: boolean
+  /** False = a Telegram-era account nobody has claimed yet (it cannot sign in on the web) */
+  hasPassword: boolean
+  /** When a Telegram-era account got its password; null for web accounts and unclaimed ones */
+  claimedAt: string | null
   status: 'active' | 'suspended' | 'banned'
   balance: number
   signedUpAt: string | null
   lastSeenAt: string | null
   referredByUsername: string | null
-  /** True when the phone came from Telegram's signed contact share (app or bot chat) */
+  /** True when the phone was proved: a code typed back, or Telegram's signed contact share */
   phoneVerified: boolean
-  /** The player blocked the bot (or deleted their account): bot messages cannot reach them */
+  /** The player blocked the old bot (or deleted their Telegram account): bot messages cannot reach them */
   botBlocked: boolean
   /** Tags on this player */
   tagIds: string[]
@@ -269,7 +306,7 @@ export interface AdminFeatureOverride {
   id: string
   userId: string
   username: string | null
-  telegramId: number
+  telegramId: number | null
   enabled: boolean
   note: string
   createdAt: string
@@ -294,6 +331,8 @@ export type NotificationKind =
 
 export interface AdminNotification {
   id: string
+  /** telegram, inapp, sms or email */
+  channel: 'telegram' | 'inapp' | 'sms' | 'email'
   kind: NotificationKind
   /** Which reminder text (r01..r16) or template, when there is one */
   templateKey: string | null
@@ -315,15 +354,23 @@ export interface AdminBroadcast {
   openButton: boolean
   /** Human-readable audience, e.g. "Everyone" or "Inactive 3+ days" */
   audienceLabel: string
+  /** The channels it went on */
+  channels: ('telegram' | 'inapp' | 'sms' | 'email')[]
+  smsText: string | null
+  emailSubject: string | null
+  /** Each Telegram message carried that player's own account link */
+  claimLink: boolean
   status: 'fanning_out' | 'sending' | 'done' | 'cancelled'
-  /** Players queued so far */
+  /** Messages queued so far, over every channel */
   total: number
   sent: number
-  /** Telegram refused or errored after retries */
+  /** The provider refused or errored after retries */
   failed: number
-  /** Not attempted: stopped by an admin, the player blocked the bot, or was suspended */
+  /** Not attempted: stopped by an admin, the player could not be reached, or was suspended */
   skipped: number
   pending: number
+  /** The same counts per channel; a channel with no message yet is left out */
+  byChannel?: Partial<Record<'telegram' | 'inapp' | 'sms' | 'email', { total: number; sent: number; failed: number; skipped: number; pending: number }>>
   createdBy: string | null
   createdAt: string
   finishedAt: string | null
@@ -730,6 +777,8 @@ export interface AdminAnalytics {
 
 /** A password reset link opened in the Mini App: who it is for (POST /admin/v1/auth/reset/check) */
 export interface AdminResetInfo {
+  /** The account has an authenticator: the reset must carry a code from it, or a recovery code */
+  needsTotp?: boolean
   name: string
   /** The admin username for sign-in; shown because it is sometimes forgotten too */
   username: string | null

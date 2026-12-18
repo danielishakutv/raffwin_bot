@@ -63,7 +63,7 @@ export function canEnter(audience: Pick<Audience, 'exclude'> & { include: (strin
 /** What a player is told when they cannot enter */
 export function ineligibleText(e: Eligibility, audience?: PublicAudience): string {
   if (e.ok) return ''
-  if (e.reason === 'blocked') return 'Your account cannot enter raffles right now. Send /paysupport to the bot if you think this is a mistake.'
+  if (e.reason === 'blocked') return 'Your account cannot enter raffles right now. Contact support if you think this is a mistake.'
   const names = (audience?.include ?? []).map((t) => t.name).filter((n): n is string => !!n)
   if (e.reason === 'not_included' && names.length) return `This raffle is only for ${names.join(' or ')} players.`
   return 'This raffle is not open to your account.'

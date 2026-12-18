@@ -76,7 +76,7 @@ export async function markRewardSent(ctx: AppContext, adminId: string, id: strin
       ? await tx.select({ id: users.id, telegramId: users.telegramId }).from(users).where(eq(users.id, row.userId))
       : []
     const [raffle] = await tx.select({ prizeName: raffles.prizeName }).from(raffles).where(eq(raffles.id, row.raffleId))
-    if (winner) {
+    if (winner && winner.telegramId !== null) {
       const what = row.kind === 'data' ? `${naira(row.amountNaira)} data` : `${naira(row.amountNaira)} airtime`
       await enqueue(tx, {
         userId: winner.id,

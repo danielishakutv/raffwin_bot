@@ -89,6 +89,7 @@ export function toAdminNotification(n: NotificationRow, username: string | null)
   return {
     id: n.id,
     kind: n.kind,
+    channel: n.channel,
     templateKey: n.templateKey,
     username,
     text: n.text,
@@ -116,6 +117,10 @@ function audienceLabel(b: Pick<BroadcastRow, 'audience' | 'refType' | 'kind'>): 
       if (b.kind === 'raffle_cancelled') return `The raffle's ${n} entrant${n === 1 ? '' : 's'}`
       return `${n} named player${n === 1 ? '' : 's'}`
     }
+    case 'telegram_unclaimed':
+      return 'Telegram players without a password yet'
+    case 'has_balance':
+      return 'Players holding Raffs'
     default:
       return 'Unknown audience'
   }
@@ -144,6 +149,10 @@ async function toAdminBroadcasts(ctx: AppContext, rows: { b: BroadcastRow; creat
       title: b.title,
       text: b.text,
       openButton: b.openButton,
+      channels: b.channels,
+      smsText: b.smsText,
+      emailSubject: b.emailSubject,
+      claimLink: b.claimLink,
       audienceLabel: audienceLabel(b),
       status: b.status,
       total: b.total,
@@ -221,8 +230,9 @@ export async function createAdminBroadcast(ctx: AppContext, admin: AdminUserRow,
 }
 
 async function sendTest(ctx: AppContext, admin: AdminUserRow, body: BroadcastBody): Promise<AdminBroadcast> {
-  if (admin.telegramId === null) throw new HttpError('INVALID_INPUT', 'Your admin account has no Telegram account bound yet.')
-  const [player] = await ctx.db.select().from(users).where(eq(users.telegramId, admin.telegramId))
+  const chatId = admin.telegramId
+  if (chatId === null) throw new HttpError('INVALID_INPUT', 'Your admin account has no Telegram account bound yet.')
+  const [player] = await ctx.db.select().from(users).where(eq(users.telegramId, chatId))
   const button = body.openButton ? openAppButton(ctx) : null
 
   if (!player) {
@@ -230,7 +240,7 @@ async function sendTest(ctx: AppContext, admin: AdminUserRow, body: BroadcastBod
     const send = ctx.sendTelegram
     if (!send) throw new HttpError('NOT_READY', 'This server cannot message Telegram right now, so the test was not sent.')
     try {
-      await send(admin.telegramId, broadcastText(body), { html: true, buttons: button ? [[button]] : undefined })
+      await send(chatId, broadcastText(body), { html: true, buttons: button ? [[button]] : undefined })
     } catch (error) {
       ctx.log.error({ err: error, adminId: admin.id }, 'test broadcast: the bot could not message the admin')
       throw new HttpError('SERVER_ERROR', 'The bot could not message your Telegram account. Open the bot, press Start, then try again.')
@@ -245,6 +255,10 @@ async function sendTest(ctx: AppContext, admin: AdminUserRow, body: BroadcastBod
       title: body.title,
       text: body.text,
       openButton: body.openButton,
+      channels: ['telegram'],
+      smsText: null,
+      emailSubject: null,
+      claimLink: false,
       audienceLabel: 'Test: your own Telegram',
       status: 'done',
       total: 1,
@@ -271,7 +285,8 @@ async function sendTest(ctx: AppContext, admin: AdminUserRow, body: BroadcastBod
     // Queued straight away (no waiting for the scheduler's fan-out): the sender picks it up within seconds
     await enqueue(tx, {
       userId: player.id,
-      telegramId: player.telegramId,
+      // The player was found by this Telegram id
+      telegramId: chatId,
       kind: 'announcement',
       text: broadcastText(b),
       buttons: button ? [[button]] : null,

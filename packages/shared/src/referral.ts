@@ -42,11 +42,28 @@ export function parseStartParam(raw: string | null | undefined): StartParam | nu
 }
 
 /**
- * The invite link players share. `?start=` always works: Telegram sends the bot
- * `/start ref_<code>`, the bot remembers the code, and the first app open is bound.
- * (`?startapp=` links, which open the app directly, are also accepted, but they
- * only carry the code when the bot's Main Mini App is set in BotFather.)
+ * The invite link players share: https://<app>/r/<code>. The app stores the
+ * code for 30 days and sends it as `ref` at sign-up (spec 1.7).
+ * `publicAppUrl` is the app's own address (PUBLIC_APP_URL), with or without a
+ * trailing slash.
  */
-export function referralLink(botUsername: string, code: string): string {
+export function referralLink(publicAppUrl: string, code: string): string {
+  return `${publicAppUrl.replace(/\/+$/, '')}/r/${code}`
+}
+
+/** The code in a /r/<code> path, upper-cased; null when it is not a referral code */
+export function parseReferralPath(path: string): string | null {
+  const m = /^\/r\/([A-Za-z0-9]{1,32})\/?$/.exec(path)
+  if (!m || !m[1]) return null
+  const code = m[1].toUpperCase()
+  return isReferralCode(code) ? code : null
+}
+
+/**
+ * The old invite link through the bot (https://t.me/<bot>?start=ref_<code>).
+ * Still understood: the bot answers it with the web link carrying the same
+ * code. Only used where no public app address is configured.
+ */
+export function telegramReferralLink(botUsername: string, code: string): string {
   return `https://t.me/${botUsername.replace(/^@/, '')}?start=ref_${code}`
 }

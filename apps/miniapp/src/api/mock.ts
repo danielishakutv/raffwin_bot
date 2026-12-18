@@ -32,7 +32,7 @@ import { getTelegramUser } from '@/services/telegram'
 import { DEMO_ENTRANTS, TAKEN_USERNAMES, seedHistoryForUser } from '@/data/seed'
 import { getRaffleStatus, isEnterable } from '@/data/raffleStatus'
 import { getRateProvider, type RateQuote } from '@/services/rates'
-import { referralLink } from '@raffwin/shared'
+import { telegramReferralLink } from '@raffwin/shared'
 import { env } from '@/services/env'
 import { loadDb, mutateDb, newId, resetDb } from './db'
 import { ApiError } from './errors'
@@ -65,6 +65,9 @@ function ensureProfile(): Profile {
     phone: null,
     phoneVerified: false,
     email: null,
+    emailVerified: false,
+    hasPassword: false,
+    signupChannel: 'telegram',
     createdAt: new Date(now).toISOString(),
     telegramId: tg?.id ?? null,
     referralCode: 'DEMO2345',
@@ -717,7 +720,7 @@ export async function getReferralSummary(): Promise<ReferralSummary> {
   const lifetime = DEMO_FRIENDS.reduce((sum, f) => sum + f.raffsEarned, 0)
   return {
     code: profile.referralCode,
-    link: referralLink(env.botUsername, profile.referralCode),
+    link: telegramReferralLink(env.botUsername, profile.referralCode),
     peopleReferred: DEMO_FRIENDS.length,
     activeThisMonth: DEMO_FRIENDS.filter((f) => f.entries > 0).length,
     lifetimeRaffs: lifetime,

@@ -27,6 +27,25 @@ const STATUS: Record<ApiErrorCode, number> = {
   ALREADY_CLAIMED: 409,
   LIMIT_REACHED: 409,
   NOT_ELIGIBLE: 403,
+  // Web platform (17 Dec 2026)
+  LOGIN_FAILED: 401,
+  CODE_INVALID: 400,
+  CONTACT_IN_USE: 409,
+  TOTP_REQUIRED: 403,
+}
+
+/** The HTTP status a code answers with, unless the error names another (HttpErrorOptions.status) */
+export function statusOf(code: ApiErrorCode): number {
+  return STATUS[code]
+}
+
+export interface HttpErrorOptions {
+  /**
+   * Answer with this status instead of the code's usual one. For the rare case
+   * the spec names both, e.g. a payment provider that did not answer is
+   * NOT_READY with 502 (spec 8.2.6), while NOT_READY is otherwise 409.
+   */
+  status?: number
 }
 
 /** An error the client is meant to see: code, user-facing message, HTTP status. */
@@ -35,11 +54,11 @@ export class HttpError extends Error {
   readonly status: number
   readonly fields?: Record<string, string>
 
-  constructor(code: ApiErrorCode, message: string, fields?: Record<string, string>) {
+  constructor(code: ApiErrorCode, message: string, fields?: Record<string, string>, options: HttpErrorOptions = {}) {
     super(message)
     this.name = 'HttpError'
     this.code = code
-    this.status = STATUS[code]
+    this.status = options.status ?? STATUS[code]
     this.fields = fields
   }
 }

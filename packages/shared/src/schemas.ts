@@ -6,7 +6,7 @@
  * about what a valid username or name is.
  */
 import { z } from 'zod'
-import { USERNAME_RE, validateEmail, validateFullName, validateUsername } from './validation'
+import { USERNAME_RE, validateFullName, validateUsername } from './validation'
 import { CLIENT_EVENT_KINDS } from './analytics'
 
 /** Wraps a form validator (message or null) as a zod refinement. */
@@ -24,13 +24,6 @@ const username = z
   .transform((v) => v.trim().toLowerCase())
   .superRefine(rule(validateUsername))
   .pipe(z.string().regex(USERNAME_RE))
-const email = z
-  .string()
-  .max(254)
-  .superRefine(rule(validateEmail))
-  .transform((v) => v.trim().toLowerCase())
-  .nullable()
-
 export const telegramAuthBody = z.object({
   initData: z.string().min(1).max(8192),
 })
@@ -45,15 +38,23 @@ export const kycBody = z.object({
   state: z.string().trim().min(2, 'Choose your state').max(40),
   city: z.string().trim().min(2, 'Enter your city or town').max(80),
   motorPark: z.string().trim().min(3, 'Enter the motor park nearest to you').max(120),
-  /** The signed string from WebApp.requestContact; required until the phone is verified */
+  /**
+   * Old Telegram clients only: the signed string from WebApp.requestContact.
+   * The web client never sends it; KYC needs a phone already verified on the
+   * account (spec 1.6 and 8.1.14).
+   */
   contactProof: z.string().min(1).max(4096).optional(),
 })
 
 export const usernameQuery = z.object({ username: z.string().max(40) })
 
-/** Strict: the verified phone (or anything else) is refused, not silently dropped. */
+/**
+ * Strict: the phone, the email (or anything else) is refused, not silently
+ * dropped. Phone and email change only through /v1/account/contact/* (spec 1.6),
+ * because they are sign-in names and are always verified.
+ */
 export const profilePatchBody = z
-  .object({ fullName, username, email })
+  .object({ fullName, username })
   .partial()
   .strict()
   .refine((v) => Object.keys(v).length > 0, { message: 'Nothing to update' })
@@ -81,12 +82,12 @@ export const cursorQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(30),
 })
 
-/** PUT /v1/phone: the phone alone, from Telegram's signed contact share (sign-up step, or later) */
+/** PUT /v1/phone: old Telegram clients only (Telegram's signed contact share); the web adds a phone through /v1/account/contact/* */
 export const phoneBody = z.object({
   contactProof: z.string().min(1).max(4096),
 })
 
-/** PUT /v1/profile/reminders: whether the bot may send this player reminders and offers */
+/** PUT /v1/profile/reminders: whether this player may be sent reminders and offers */
 export const remindersBody = z.object({ on: z.boolean() })
 
 /** GET /v1/transfers/recipient */

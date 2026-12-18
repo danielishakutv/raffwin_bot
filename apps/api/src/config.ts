@@ -9,14 +9,30 @@ const bool = z
   .enum(['true', 'false', '1', '0'])
   .transform((v) => v === 'true' || v === '1')
 
+/** An empty value in the env file means "not set", as if the line were absent */
+const unsetIfEmpty = (v: unknown) => (v === '' ? undefined : v)
+
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'staging', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3100),
   /** Bind address. Production sits behind Apache on the same host, so loopback only. */
   HOST: z.string().default('127.0.0.1'),
   DATABASE_URL: z.string().url(),
-  /** Token of the bot that hosts the Mini App; initData is signed with it. */
-  BOT_TOKEN: z.string().regex(/^\d+:[A-Za-z0-9_-]{30,}$/, 'BOT_TOKEN does not look like a BotFather token'),
+  /**
+   * Token of the old Telegram bot. Optional since the move to the web (17 Dec
+   * 2026): it is kept only to reach the people who joined on Telegram (the
+   * bot's move notice, the "Telegram old users" channel, legacy sign-in with
+   * initData). Unset = nothing Telegram is mounted or sent, and anything
+   * Telegram signed is refused.
+   */
+  BOT_TOKEN: z.preprocess(unsetIfEmpty, z.string().regex(/^\d+:[A-Za-z0-9_-]{30,}$/, 'BOT_TOKEN does not look like a BotFather token').optional()),
+  /**
+   * Sign-in with Telegram initData (POST /v1/auth/telegram, spec 1.5 and 8.1.12):
+   *   legacy (default)  existing accounts that have no password yet; never creates one
+   *   off               refused for everyone
+   *   full              the old behaviour (finds or creates the account); tests only
+   */
+  TELEGRAM_LOGIN: z.enum(['legacy', 'off', 'full']).default('legacy'),
   BOT_USERNAME: z.string().regex(/^[A-Za-z0-9_]{5,32}$/).default('raffwin_bot'),
   /** HS256 key for access tokens. Generate with: node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))" */
   JWT_SECRET: z.string().min(43, 'JWT_SECRET must be at least 32 random bytes (43 base64url characters)'),
@@ -65,10 +81,22 @@ const schema = z.object({
   LIVE_POLL_MS: z.coerce.number().int().min(2000).max(60_000).default(6000),
 
   /**
-   * The Mini App's own address, e.g. https://test.example.com/ - the
-   * bot's buttons open it, and the webhook lives at <it>/api/telegram/webhook.
+   * The player app's own address, e.g. https://test.example.com/ - links in
+   * messages, referral and account links, the Paystack callback and the bot's
+   * buttons point at it; the webhooks live at <it>/api/...
    */
-  PUBLIC_APP_URL: z.string().url().startsWith('https://', 'Telegram only opens Mini Apps over https').optional(),
+  PUBLIC_APP_URL: z.preprocess(unsetIfEmpty, z.string().url().startsWith('https://', 'PUBLIC_APP_URL must be an https address').optional()),
+  /**
+   * The admin's own address (its own host), e.g. https://admin.example.com/.
+   * Admin password reset links point at it. Unset = <PUBLIC_APP_URL>/admin,
+   * which the player app forwards to the admin.
+   */
+  ADMIN_APP_URL: z.preprocess(unsetIfEmpty, z.string().url().startsWith('https://', 'ADMIN_APP_URL must be an https address').optional()),
+  /**
+   * Paystack's API. Always the default in staging and production; tests and
+   * local runs may point it at a local stub (http allowed there only).
+   */
+  PAYSTACK_API_URL: z.string().url().default('https://api.paystack.co'),
   /** Telegram sends it back in X-Telegram-Bot-Api-Secret-Token on every update. Unset = no webhook route. */
   TELEGRAM_WEBHOOK_SECRET: z
     .string()
@@ -84,8 +112,13 @@ const schema = z.object({
   ADMIN_MASTER_PASSWORD_HASH: z.string().startsWith('$argon2id$').optional(),
   /** The hidden bot command that starts admin sign-in (never listed in the bot's menu) */
   ADMIN_BOT_COMMAND: z.string().regex(/^[a-z0-9_]{4,32}$/, 'ADMIN_BOT_COMMAND: 4-32 of a-z 0-9 _').default('staffdesk'),
-  /** Optional, 32 random bytes base64url: reserved for encrypting admin secrets at rest (unused since codes were dropped) */
-  ADMIN_DATA_KEY: z.string().length(43, 'ADMIN_DATA_KEY must be 32 random bytes, base64url (43 characters)').optional(),
+  /**
+   * 32 random bytes, base64url: encrypts secrets at rest (provider keys in
+   * integrations, authenticator secrets). Optional (spec 8.3.5): without it the
+   * API starts, nothing secret can be saved, and stored secrets count as not
+   * configured.
+   */
+  ADMIN_DATA_KEY: z.preprocess(unsetIfEmpty, z.string().length(43, 'ADMIN_DATA_KEY must be 32 random bytes, base64url (43 characters)').optional()),
   ADMIN_SESSION_HOURS: z.coerce.number().int().min(1).max(24).default(8),
   ADMIN_IDLE_MINUTES: z.coerce.number().int().min(5).max(240).default(30),
   /** Super admins stay signed in longer between requests (the phone suspends the app in the background) */
@@ -130,10 +163,18 @@ const schema = z.object({
   PG_DUMP_BIN: z.string().min(1).default('pg_dump'),
 })
 
+// Rules that need two variables at once
+const checked = schema.superRefine((c, ctx) => {
+  const relaxed = c.NODE_ENV === 'development' || c.NODE_ENV === 'test'
+  if (!relaxed && !c.PAYSTACK_API_URL.startsWith('https://')) {
+    ctx.addIssue({ code: 'custom', path: ['PAYSTACK_API_URL'], message: 'PAYSTACK_API_URL must be https outside development and test' })
+  }
+})
+
 export type Config = z.infer<typeof schema>
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const parsed = schema.safeParse(env)
+  const parsed = checked.safeParse(env)
   if (!parsed.success) {
     const lines = parsed.error.issues.map((i) => `  ${i.path.join('.') || '(root)'}: ${i.message}`)
     throw new Error(`Invalid API environment:\n${lines.join('\n')}`)

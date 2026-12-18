@@ -111,7 +111,7 @@ export async function toggleFeature(ctx: AppContext, adminId: string, key: Featu
   return getFeature(ctx, key)
 }
 
-function toOverride(o: FeatureOverrideRow, user: { username: string | null; telegramId: number }, createdBy: string | null): AdminFeatureOverride {
+function toOverride(o: FeatureOverrideRow, user: { username: string | null; telegramId: number | null }, createdBy: string | null): AdminFeatureOverride {
   return {
     id: o.id,
     userId: o.userId,
@@ -155,7 +155,8 @@ export async function addOverride(ctx: AppContext, adminId: string, key: Feature
   const row = await ctx.db.transaction(async (tx) => {
     const o = await setOverride(tx, key, player.id, body.enabled, body.note, adminId)
     let notified: 'queued' | 'duplicate' | null = null
-    if (body.notify && body.enabled) {
+    // Only a player with a Telegram account can be told by the bot
+    if (body.notify && body.enabled && player.telegramId !== null) {
       const button = openAppButton(ctx)
       notified = await enqueue(tx, {
         userId: player.id,

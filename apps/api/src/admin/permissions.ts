@@ -3,7 +3,7 @@
  * the schema (ADMIN_ROLES). Sensitive changes are only ever *requested* by a
  * permission here and executed when a second admin approves (approvals.ts).
  */
-import type { AdminRole } from '../db/schema'
+import type { AdminRole, BuiltInAdminRole } from '../db/schema'
 
 export const PERMISSIONS = [
   'overview.read',
@@ -67,7 +67,12 @@ const READ: Permission[] = [
   'vouchers.read',
 ]
 
-const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<Permission>> = {
+/**
+ * The five built-in roles. Roles made in Settings > Roles (admin_roles, spec
+ * 4.5) are read from the database by the roles package; until then any other
+ * role key holds no permission at all, which fails closed.
+ */
+const ROLE_PERMISSIONS: Record<BuiltInAdminRole, ReadonlySet<Permission>> = {
   viewer: new Set(READ),
   support: new Set([...READ, 'users.suspend', 'users.tag']),
   raffle_manager: new Set([...READ, 'raffles.write', 'raffles.cancel.request', 'users.tag', 'analytics.read']),
@@ -75,10 +80,14 @@ const ROLE_PERMISSIONS: Record<AdminRole, ReadonlySet<Permission>> = {
   super_admin: new Set(PERMISSIONS),
 }
 
+function permissionSet(role: AdminRole): ReadonlySet<Permission> {
+  return Object.hasOwn(ROLE_PERMISSIONS, role) ? ROLE_PERMISSIONS[role as BuiltInAdminRole] : new Set()
+}
+
 export function can(role: AdminRole, permission: Permission): boolean {
-  return ROLE_PERMISSIONS[role].has(permission)
+  return permissionSet(role).has(permission)
 }
 
 export function permissionsOf(role: AdminRole): Permission[] {
-  return [...ROLE_PERMISSIONS[role]]
+  return [...permissionSet(role)]
 }
