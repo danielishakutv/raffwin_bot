@@ -18,7 +18,7 @@ interface SheetProps {
 
 /**
  * Bottom sheet. Slides up with a springy bounce, drags down to dismiss from
- * the handle, scrolls inside, and respects the Telegram safe area.
+ * the handle, scrolls inside, and respects the phone's safe area (notch and home bar).
  */
 export function Sheet({ open, onClose, title, children, heightClass = 'max-h-[92dvh]', className }: SheetProps) {
   const controls = useDragControls()

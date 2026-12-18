@@ -6,7 +6,8 @@ import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist']),
+  // Retired files (*.retired) are kept for reference only and never built or linted
+  globalIgnores(['dist', 'dev-dist', '**/*.retired']),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [

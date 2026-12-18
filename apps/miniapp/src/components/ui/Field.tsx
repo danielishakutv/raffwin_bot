@@ -1,4 +1,3 @@
-import { AnimatePresence, motion } from 'framer-motion'
 import { Check, ChevronDown, Minus, Plus } from 'lucide-react'
 import type { ComponentProps, ReactNode } from 'react'
 import { cn } from './cn'
@@ -26,33 +25,20 @@ export function Field({ label, htmlFor, hint, error, success, children, classNam
         {label}
       </label>
       {children}
-      <AnimatePresence initial={false} mode="wait">
-        {error ? (
-          <motion.p
-            key="error"
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            className="text-[13px] font-medium text-coral"
-          >
-            {error}
-          </motion.p>
-        ) : success ? (
-          <motion.p
-            key="success"
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            className="flex items-center gap-1 text-[13px] font-medium text-mint"
-          >
-            {success}
-          </motion.p>
-        ) : hint ? (
-          <p key="hint" className="text-[13px] text-haze">
-            {hint}
-          </p>
-        ) : null}
-      </AnimatePresence>
+      {/* The message fades in under its field (CSS, so the sign-in screens need no animation library) */}
+      {error ? (
+        <p key="error" role="alert" className="field-msg-in text-[13px] font-medium text-coral">
+          {error}
+        </p>
+      ) : success ? (
+        <p key="success" className="field-msg-in flex items-center gap-1 text-[13px] font-medium text-mint">
+          {success}
+        </p>
+      ) : hint ? (
+        <p key="hint" className="text-[13px] text-haze">
+          {hint}
+        </p>
+      ) : null}
     </div>
   )
 }
@@ -149,16 +135,15 @@ export function Toggle({ checked, onChange, label, description, disabled }: Togg
           checked ? 'bg-mint' : 'bg-white/15',
         )}
       >
-        <motion.span
-          layout
-          transition={{ type: 'spring', stiffness: 600, damping: 30 }}
+        <span
           className={cn(
-            'absolute flex h-5 w-5 items-center justify-center rounded-full bg-white shadow',
-            checked ? 'left-[26px]' : 'left-1',
+            'absolute left-1 flex h-5 w-5 items-center justify-center rounded-full bg-white shadow',
+            'transition-transform duration-200 ease-[cubic-bezier(0.34,1.56,0.64,1)]',
+            checked && 'translate-x-[22px]',
           )}
         >
           {checked && <Check size={12} className="text-ink" strokeWidth={3} />}
-        </motion.span>
+        </span>
       </span>
     </button>
   )
@@ -192,18 +177,10 @@ export function Stepper({ value, min = 1, max = 99, onChange, className }: Stepp
         <Minus size={20} />
       </button>
       <div className="relative flex h-12 min-w-[72px] items-center justify-center overflow-hidden rounded-field surface-2">
-        <AnimatePresence mode="popLayout" initial={false}>
-          <motion.span
-            key={value}
-            initial={{ y: 14, opacity: 0, scale: 0.8 }}
-            animate={{ y: 0, opacity: 1, scale: 1 }}
-            exit={{ y: -14, opacity: 0, scale: 0.8 }}
-            transition={{ type: 'spring', stiffness: 500, damping: 28 }}
-            className="nums text-2xl font-bold"
-          >
-            {value}
-          </motion.span>
-        </AnimatePresence>
+        {/* A new key per value replays the pop on every change */}
+        <span key={value} className="nums animate-pop-in text-2xl font-bold" aria-live="polite">
+          {value}
+        </span>
       </div>
       <button type="button" aria-label="More" className={btn} onClick={() => set(value + 1)} disabled={value >= max}>
         <Plus size={20} />

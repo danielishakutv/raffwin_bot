@@ -15,7 +15,6 @@
 import { useEffect } from 'react'
 import * as api from '@/api'
 import { errorMessage } from '@/api/errors'
-import { getWebApp } from '@/services/telegram'
 import { useAppStore } from '@/store/useAppStore'
 
 /** Until the first answer says otherwise */
@@ -39,10 +38,11 @@ export function pollDelay(serverMs: number, failures: number, idleForMs: number,
   const jitter = 0.85 + random * 0.3
   return Math.min(MAX_MS, Math.round(serverMs * idle * jitter))
 }
-/** Failures in a row before the player is told updates are paused */
-const TELL_AFTER = 3
+/** Failures in a row before the offline banner says updates are paused (spec 5.2: two) */
+const TELL_AFTER = 2
 
 export function useLiveSync(): void {
+  // booted is true only while signed in with the player's data loaded; signing out stops the loop
   const booted = useAppStore((s) => s.booted)
 
   useEffect(() => {
@@ -90,17 +90,14 @@ export function useLiveSync(): void {
         },
       )
     }
+    // Browsers and installed apps both report coming back to the foreground this way
     document.addEventListener('visibilitychange', comeBack)
-    // Telegram (Bot API 8.0+) also tells us when the Mini App is reopened from the background
-    const wa = getWebApp()
-    wa?.onEvent('activated', comeBack)
 
     return () => {
       stopped = true
       window.clearTimeout(timer)
       for (const e of seen) window.removeEventListener(e, noteInteraction, { capture: true })
       document.removeEventListener('visibilitychange', comeBack)
-      wa?.offEvent('activated', comeBack)
     }
   }, [booted])
 }

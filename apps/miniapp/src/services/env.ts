@@ -18,25 +18,25 @@ export const env = {
   isProduction: appEnv === 'production',
   isStaging: appEnv === 'staging',
   isDevelopment: appEnv === 'development',
-  /** Bot that hosts the Mini App, without the @ */
-  botUsername: (import.meta.env.VITE_BOT_USERNAME ?? 'raffwin_bot').replace(/^@/, ''),
   /**
-   * Dev bypass for the Telegram gate. Hard-disabled for production builds so a
-   * stray env var in a deployment can never open the app to plain browsers.
+   * The old Telegram bot, without the @. Only the admin's LIVE/TEST banner and
+   * the claim screens still name it; GET /v1/public/config is the live answer
+   * to "is the bot still running".
    */
-  allowBrowser: import.meta.env.VITE_ALLOW_BROWSER === 'true' && appEnv !== 'production',
+  botUsername: (import.meta.env.VITE_BOT_USERNAME ?? 'raffwin_bot').replace(/^@/, ''),
   version: import.meta.env.VITE_APP_VERSION ?? '0.0.0',
   basePath: import.meta.env.BASE_URL,
   /**
-   * Base URL of the Raffle Win API: /api on the same host in deployed builds.
-   * Empty means the in-browser mock API (the GitHub Pages demo).
+   * Base URL of the Raffle Win API: /api on the same host. Development uses
+   * /api too, and the Vite dev server proxies it to the local API.
    */
-  apiUrl: (import.meta.env.VITE_API_URL ?? '').trim().replace(/\/+$/, ''),
+  apiUrl: (import.meta.env.VITE_API_URL ?? '/api').trim().replace(/\/+$/, ''),
   /**
    * Where the desktop admin lives, e.g. https://super.example.com/ (live build only).
-   * Empty: the admin opens at #/admin on whatever host serves the app.
+   * Empty: the admin opens at /admin on whatever host serves the app.
    */
   adminUrl: (import.meta.env.VITE_ADMIN_URL ?? '').trim(),
 } as const
 
+/** Retiring: the old bot's chat link, used only by screens not yet converted to the web. */
 export const botLink = `https://t.me/${env.botUsername}`

@@ -1,19 +1,10 @@
-import { useEffect } from 'react'
-import { getWebApp } from '@/services/telegram'
-
 /**
- * Shows Telegram's native back button while `visible` is true and routes its
- * click to `onBack`. No-op outside Telegram.
+ * RETIRING: Telegram's native back button. The web has the browser's own Back
+ * (every sub-screen is a route, so history back works) and each sub-screen has
+ * a PageHeader with a back arrow. Kept as a no-op so screens that still call
+ * it compile until they are converted; new code must not use it.
  */
 export function useBackButton(visible: boolean, onBack: () => void): void {
-  useEffect(() => {
-    const button = getWebApp()?.BackButton
-    if (!button || !visible) return
-    button.show()
-    button.onClick(onBack)
-    return () => {
-      button.offClick(onBack)
-      button.hide()
-    }
-  }, [visible, onBack])
+  void visible
+  void onBack
 }

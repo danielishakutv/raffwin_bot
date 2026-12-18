@@ -13,7 +13,7 @@ function untilNext(ms: number): string {
 /**
  * This hour's Naira value of one Raff, with the time until the next rate.
  * The rate moves every clock hour within the admin's range (Settings > Rate
- * and sales). Information only: Raffs are not sold in the Mini App, so this
+ * and sales). Information only: buying Raffs has its own screen (Add Raffs), so this
  * never links anywhere.
  *
  * Three honest states: the rate; "Updating rate" while a new hour's rate is
