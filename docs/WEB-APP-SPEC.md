@@ -675,7 +675,11 @@ reports it instead of making it, unless its brief says otherwise.
    (`GET /v1/public/unsubscribe?u=<signed token>`, HMAC with `JWT_SECRET`, turns
    `contact_email` off and shows a plain confirmation page). `reminder` is not written to
    the inbox, and engagement skips a player with no Telegram and no opted-in verified
-   email. An `inapp` row with `not_before` in the future is hidden from the inbox until then.
+   email. So that email reaches them, the default `messaging.email_kinds` also lists
+   `reminder`, `comeback` and `raffle_new` (section 3.3's list plus these three), and
+   Settings > Engagement edits `messaging.email_kinds` and `messaging.sms_kinds` (a
+   marketing kind is refused for SMS). An `inapp` row with `not_before` in the future is
+   hidden from the inbox until then.
 3. **Admin broadcasts** go on exactly the channels ticked, to every audience member with
    that verified contact, whatever `messaging.sms_kinds` and `messaging.email_kinds` say;
    email still honours the unsubscribe.

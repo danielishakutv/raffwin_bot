@@ -68,8 +68,27 @@ export type ProviderErrorKind = (typeof PROVIDER_ERROR_KINDS)[number]
 
 /* Which kinds go where (spec 3.3 and 8.3.2) ------------------------------------------- */
 
-/** Default of setting messaging.email_kinds: the kinds that also go by email to a verified address */
-export const DEFAULT_EMAIL_KINDS: NotificationKind[] = ['raffle_won', 'purchase', 'credit', 'transfer', 'raffle_cancelled', 'raffle_soon', 'raffle_drawn', 'announcement']
+/**
+ * Default of setting messaging.email_kinds: the kinds that also go by email to
+ * a verified address. reminder, comeback and raffle_new are here because a
+ * player with no Telegram (everyone who signs up on the web, and every
+ * legacy player once they set a password) has email as the only way a nudge
+ * reaches them (spec 8.3.2); being marketing, they still go only with
+ * contact_email on and carry the unsubscribe link.
+ */
+export const DEFAULT_EMAIL_KINDS: NotificationKind[] = [
+  'raffle_won',
+  'purchase',
+  'credit',
+  'transfer',
+  'raffle_cancelled',
+  'raffle_soon',
+  'raffle_drawn',
+  'announcement',
+  'reminder',
+  'comeback',
+  'raffle_new',
+]
 /** Default of setting messaging.sms_kinds: every text message costs money, so only a win */
 export const DEFAULT_SMS_KINDS: NotificationKind[] = ['raffle_won']
 /**
@@ -83,6 +102,55 @@ export const MARKETING_KINDS: NotificationKind[] = ['reminder', 'comeback', 'raf
 export const MARKETING_WHEN_BROADCAST: NotificationKind[] = ['raffle_soon', 'raffle_drawn']
 /** Never written to the inbox: a nudge to open the app is noise once the app is open */
 export const NO_INBOX_KINDS: NotificationKind[] = ['reminder']
+
+/**
+ * The kinds an admin may route by email or text message (Settings >
+ * Engagement), in the order shown, with their labels. 'system' is not routed.
+ */
+export const ROUTABLE_KINDS = [
+  'raffle_won',
+  'purchase',
+  'credit',
+  'transfer',
+  'referral',
+  'raffle_cancelled',
+  'raffle_soon',
+  'raffle_drawn',
+  'raffle_new',
+  'reminder',
+  'comeback',
+  'feature',
+  'announcement',
+] as const satisfies readonly NotificationKind[]
+export type RoutableKind = (typeof ROUTABLE_KINDS)[number]
+
+export const KIND_LABELS: Record<RoutableKind, string> = {
+  raffle_won: 'A win',
+  purchase: 'Raffs bought',
+  credit: 'Raffs credited by support',
+  transfer: 'Raffs received from a player',
+  referral: 'Referral news',
+  raffle_cancelled: 'A raffle cancelled (refund)',
+  raffle_soon: 'A draw is close',
+  raffle_drawn: 'Winners announced',
+  raffle_new: 'A new raffle',
+  reminder: 'Reminders to come back',
+  comeback: 'Come-back offer',
+  feature: 'New features',
+  announcement: 'Automatic announcements',
+}
+
+/**
+ * The list with `kind` in or out, in ROUTABLE_KINDS order so a saved list
+ * does not churn; kinds outside ROUTABLE_KINDS already in the list are kept.
+ */
+export function toggledKinds(list: readonly NotificationKind[], kind: RoutableKind, on: boolean): NotificationKind[] {
+  const next = new Set(list)
+  if (on) next.add(kind)
+  else next.delete(kind)
+  const others = list.filter((k) => !(ROUTABLE_KINDS as readonly string[]).includes(k))
+  return [...ROUTABLE_KINDS.filter((k) => next.has(k)), ...others]
+}
 
 export function isMarketing(kind: NotificationKind, fromBroadcast: boolean): boolean {
   return MARKETING_KINDS.includes(kind) || (fromBroadcast && MARKETING_WHEN_BROADCAST.includes(kind))

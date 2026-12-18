@@ -399,6 +399,9 @@ export interface AdminEngagement {
   streakRewards: number[]
   transferMinRaffs: number
   transferDailyMaxRaffs: number
+  /** messaging.email_kinds and messaging.sms_kinds: automatic messages that also go by email or text */
+  emailKinds: NotificationKind[]
+  smsKinds: NotificationKind[]
   reminderTexts: AdminReminderText[]
   /** Outbox health */
   outbox: { pending: number; sentLast24h: number; failedLast24h: number; blockedPlayers: number }

@@ -8,7 +8,7 @@ import { CONDITION_KINDS, CONDITIONS, RULE_PURPOSES } from './entry-rules'
 import { FALLBACKS, GUARD_MODES } from './guard'
 import { IMAGE_BACKDROPS, IMAGE_FITS, IMAGE_PADDING_MAX, IMAGE_SIZES, IMAGE_ZOOM_MAX, MAX_RAFFLE_IMAGES } from './image-style'
 import { MAX_PRIZES, ordinal } from './prizes'
-import { BROADCAST_CHANNELS } from './messaging'
+import { BROADCAST_CHANNELS, MARKETING_KINDS, ROUTABLE_KINDS } from './messaging'
 import { SMS_MAX_CHARS } from './sms'
 
 export const RAFFLE_KINDS = ['phone', 'laptop', 'tv', 'earbuds', 'powerbank', 'voucher', 'console'] as const
@@ -433,6 +433,12 @@ export const broadcastBody = z
   })
 
 /** PUT /admin/v1/engagement: reminders, come-back offer, streak rewards, transfer caps */
+/** A list of kinds routed to a channel, each at most once */
+const routedKinds = z
+  .array(z.enum(ROUTABLE_KINDS))
+  .max(ROUTABLE_KINDS.length)
+  .refine((list) => new Set(list).size === list.length, 'A kind is listed twice')
+
 export const engagementBody = z
   .object({
     reminderMinHours: z.number().int().min(1).max(72),
@@ -447,6 +453,12 @@ export const engagementBody = z
     streakRewards: z.array(z.number().int().min(0).max(1000)).min(1).max(30),
     transferMinRaffs: z.number().int().min(1).max(1_000_000),
     transferDailyMaxRaffs: z.number().int().min(1).max(10_000_000),
+    /** messaging.email_kinds: what also goes by email (optional so an older form still saves) */
+    emailKinds: routedKinds.optional(),
+    /** messaging.sms_kinds: what also goes by text message; never a marketing kind (spec 8.3.2) */
+    smsKinds: routedKinds
+      .refine((list) => !list.some((k) => (MARKETING_KINDS as readonly string[]).includes(k)), 'Reminders, offers, new raffles and features never go by text message')
+      .optional(),
   })
   .superRefine((v, ctx) => {
     if (v.reminderMaxHours < v.reminderMinHours) {

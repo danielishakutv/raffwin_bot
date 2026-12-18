@@ -738,6 +738,8 @@ const ENGAGEMENT_KEYS = {
   streakRewards: 'streak.rewards',
   transferMinRaffs: 'transfers.min_raffs',
   transferDailyMaxRaffs: 'transfers.daily_max_raffs',
+  emailKinds: 'messaging.email_kinds',
+  smsKinds: 'messaging.sms_kinds',
 } as const satisfies Record<keyof EngagementBody, string>
 
 type EngagementValues = Omit<AdminEngagement, 'reminderTexts' | 'outbox'>
@@ -768,6 +770,8 @@ export async function putEngagement(ctx: AppContext, adminId: string, body: Enga
   const before = await engagementValues(ctx.db)
   await ctx.db.transaction(async (tx) => {
     for (const [field, key] of Object.entries(ENGAGEMENT_KEYS) as [keyof EngagementBody, (typeof ENGAGEMENT_KEYS)[keyof EngagementBody]][]) {
+      // The channel lists are optional in the body: left out, they stay as they are
+      if (body[field] === undefined) continue
       await putSetting(tx, key, body[field] as never, adminId)
     }
     await appendAudit(tx, { adminId, action: 'settings.engagement', targetType: 'settings', before, after: body })

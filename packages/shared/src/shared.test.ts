@@ -115,3 +115,35 @@ describe('prize places', () => {
     expect(winnersLabel(4)).toBe('4 winners')
   })
 })
+
+describe('email and text routing (Settings > Engagement)', () => {
+  it('nudges go by email by default, never by text; the toggle keeps a stable order', async () => {
+    const { DEFAULT_EMAIL_KINDS, DEFAULT_SMS_KINDS, MARKETING_KINDS, toggledKinds } = await import('./messaging')
+    const { engagementBody } = await import('./admin-schemas')
+    for (const k of ['reminder', 'comeback', 'raffle_new'] as const) expect(DEFAULT_EMAIL_KINDS).toContain(k)
+    expect(DEFAULT_SMS_KINDS.some((k) => MARKETING_KINDS.includes(k))).toBe(false)
+
+    expect(toggledKinds(['announcement', 'raffle_won'], 'reminder', true)).toEqual(['raffle_won', 'reminder', 'announcement'])
+    expect(toggledKinds(['raffle_won', 'reminder'], 'reminder', false)).toEqual(['raffle_won'])
+    expect(toggledKinds(['system', 'raffle_won'], 'credit', true)).toEqual(['raffle_won', 'credit', 'system'])
+
+    const base = {
+      reminderMinHours: 6,
+      reminderMaxHours: 10,
+      maxRemindersPerSpell: 3,
+      quietStartHour: 22,
+      quietEndHour: 7,
+      comebackAfterHours: 48,
+      comebackRaffs: 1,
+      comebackCooldownDays: 14,
+      streakRewards: [1],
+      transferMinRaffs: 1,
+      transferDailyMaxRaffs: 100,
+    }
+    expect(engagementBody.safeParse(base).success).toBe(true)
+    expect(engagementBody.safeParse({ ...base, emailKinds: ['reminder'], smsKinds: ['raffle_won'] }).success).toBe(true)
+    expect(engagementBody.safeParse({ ...base, smsKinds: ['reminder'] }).success).toBe(false)
+    expect(engagementBody.safeParse({ ...base, emailKinds: ['raffle_won', 'raffle_won'] }).success).toBe(false)
+    expect(engagementBody.safeParse({ ...base, emailKinds: ['system'] }).success).toBe(false)
+  })
+})

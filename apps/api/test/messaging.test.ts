@@ -189,7 +189,7 @@ describe('enqueue: one row per channel that reaches the player', () => {
   })
 
   it('marketing: email only with contact_email on, never a text; a reminder never in the inbox', async () => {
-    await putSetting(db, 'messaging.email_kinds', [...DEFAULT_EMAIL_KINDS, 'comeback'], null)
+    await putSetting(db, 'messaging.email_kinds', [...new Set([...DEFAULT_EMAIL_KINDS, 'comeback' as const])], null)
     await putSetting(db, 'messaging.sms_kinds', ['raffle_won', 'comeback'], null)
     try {
       const off = await player({ email: true, phone: true })
@@ -210,9 +210,14 @@ describe('enqueue: one row per channel that reaches the player', () => {
     const r = key()
     await enqueue(db, { userId: legacy.id, kind: 'reminder', text: 'hi', dedupeKey: r })
     expect(await channelsOf(legacy.id, r)).toEqual(['telegram'])
-    // A web player has no channel a reminder goes on by default: nothing at all
+    // A web player gets a reminder by email when they allow news by email (the default kinds list it), never in the inbox
     const web = await player({ email: true, contactEmail: true })
-    expect(await enqueue(db, { userId: web.id, kind: 'reminder', text: 'hi', dedupeKey: key() })).toBe('unreachable')
+    const w = key()
+    expect(await enqueue(db, { userId: web.id, kind: 'reminder', text: 'hi', dedupeKey: w })).toBe('queued')
+    expect(await channelsOf(web.id, w)).toEqual(['email'])
+    // One who does not: nothing at all
+    const quiet = await player({ email: true })
+    expect(await enqueue(db, { userId: quiet.id, kind: 'reminder', text: 'hi', dedupeKey: key() })).toBe('unreachable')
   })
 
   it('blocked the bot: no Telegram row; no such player: unreachable', async () => {
@@ -391,7 +396,7 @@ describe('sendOutboundOnce: player texts and emails', () => {
 
   it('marketing email carries the unsubscribe link; an opted-out player and one who unsubscribed are skipped', async () => {
     const before = await getAllSettings(db)
-    await putSetting(db, 'messaging.email_kinds', [...DEFAULT_EMAIL_KINDS, 'comeback'], null)
+    await putSetting(db, 'messaging.email_kinds', [...new Set([...DEFAULT_EMAIL_KINDS, 'comeback' as const])], null)
     try {
       const keen = await player({ email: true, contactEmail: true })
       const optedOut = await player({ email: true, contactEmail: true, optedOut: true })

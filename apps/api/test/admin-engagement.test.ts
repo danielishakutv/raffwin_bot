@@ -679,6 +679,27 @@ describe('broadcasts and the outbox', () => {
     expect(saved.body).toMatchObject(body)
     const audit = await db.execute<{ n: number }>(sql`select count(*)::int as n from audit_log where admin_id = ${boss.id} and action = 'settings.engagement'`)
     expect(audit.rows[0]?.n).toBe(1)
+    // Left out, the channel lists stay as they were
+    expect(saved.body).toMatchObject({ emailKinds: before.emailKinds, smsKinds: before.smsKinds })
+  })
+
+  it('which automatic messages go by email and text is set here; a nudge never by text', async () => {
+    const boss = await session('super_admin')
+    const before = (await get(boss, '/admin/v1/engagement')).body as AdminEngagement
+    expect(before.emailKinds).toEqual(expect.arrayContaining(['reminder', 'comeback', 'raffle_new']))
+    const { reminderTexts: _t, outbox: _o, ...current } = before
+    try {
+      const refused = await put(boss, '/admin/v1/engagement', { ...current, smsKinds: ['raffle_won', 'reminder'] })
+      expect(refused.status).toBe(400)
+      const saved = await put(boss, '/admin/v1/engagement', { ...current, emailKinds: ['raffle_won', 'reminder'], smsKinds: ['raffle_won', 'purchase'] })
+      expect(saved.status, JSON.stringify(saved.body)).toBe(200)
+      expect(saved.body).toMatchObject({ emailKinds: ['raffle_won', 'reminder'], smsKinds: ['raffle_won', 'purchase'] })
+      const all = await getAllSettings(db)
+      expect(all['messaging.sms_kinds']).toEqual(['raffle_won', 'purchase'])
+    } finally {
+      await putSetting(db, 'messaging.email_kinds', before.emailKinds as never, null)
+      await putSetting(db, 'messaging.sms_kinds', before.smsKinds as never, null)
+    }
   })
 })
 
