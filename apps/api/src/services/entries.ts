@@ -75,7 +75,7 @@ export async function enterRaffle(ctx: AppContext, player: UserRow, body: EnterR
       const locked = await tx.select().from(users).where(inArray(users.id, lockIds)).orderBy(asc(users.id)).for('update')
       const me = locked.find((u) => u.id === player.id)
       if (!me || me.status !== 'active') {
-        throw new HttpError('ACCOUNT_SUSPENDED', 'This account is suspended. Send /paysupport to the bot for help.')
+        throw new HttpError('ACCOUNT_SUSPENDED', AUTH_MESSAGES.accountSuspended)
       }
 
       // Player tags (11 Dec): read under the player's row lock, so a tag added a moment ago counts

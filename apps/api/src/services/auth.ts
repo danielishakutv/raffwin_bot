@@ -39,7 +39,7 @@ export interface SessionTokens {
 }
 
 const REOPEN = 'Sign in again.'
-const SUSPENDED = 'This account is suspended. Contact Raffle Win support for help.'
+const SUSPENDED = AUTH_MESSAGES.accountSuspended
 
 /** POST /v1/auth/telegram: a session, and whether the account still has to choose a password */
 export interface TelegramLogin {
@@ -62,7 +62,7 @@ export async function loginWithInitData(ctx: AppContext, initData: string, meta:
   }
   const now = ctx.now()
   const verified = verifyTelegramData(initData, ctx.config.BOT_TOKEN, {
-    maxAgeSeconds: ctx.config.INITDATA_MAX_AGE_SECONDS,
+    maxAgeSeconds: signInMaxAgeSeconds(ctx),
     now,
   })
   if (!verified.ok) {
@@ -139,12 +139,27 @@ export async function loginWithInitData(ctx: AppContext, initData: string, meta:
 }
 
 /**
- * Records each initData string. Reuse inside the age window is legitimate
- * (a reload inside Telegram resends the same string) unless
- * INITDATA_SINGLE_USE is on; either way it is visible as a security event.
+ * The oldest initData /auth/telegram accepts. The app posts it the moment the
+ * page opens inside Telegram, so anything older is a copy (a shared or synced
+ * address, a screenshot): never more than 5 minutes, even if
+ * INITDATA_MAX_AGE_SECONDS (also used by the old admin paths) is longer.
+ */
+export const TELEGRAM_SIGNIN_MAX_AGE_SECONDS = 300
+
+function signInMaxAgeSeconds(ctx: AppContext): number {
+  return Math.min(ctx.config.INITDATA_MAX_AGE_SECONDS, TELEGRAM_SIGNIN_MAX_AGE_SECONDS)
+}
+
+/**
+ * Records each initData string and refuses a second use. The web client
+ * removes #tgWebAppData from the address before the first render, so a
+ * reload never sends the same string again; a second use is a copy. In
+ * legacy mode (the only one production allows) it is always single use: one
+ * copied string must not open a session on a second device (AUTH-4).
+ * INITDATA_SINGLE_USE=false is honoured only by the old full mode in tests.
  */
 async function checkReplay(ctx: AppContext, initData: string, telegramId: number, authDate: number, meta: RequestMeta) {
-  const expiresAt = new Date((authDate + ctx.config.INITDATA_MAX_AGE_SECONDS) * 1000)
+  const expiresAt = new Date((authDate + signInMaxAgeSeconds(ctx)) * 1000)
   const [row] = await ctx.db
     .insert(initDataUses)
     .values({ hash: sha256Hex(initData), telegramId, expiresAt })
@@ -155,7 +170,7 @@ async function checkReplay(ctx: AppContext, initData: string, telegramId: number
     .returning({ useCount: initDataUses.useCount })
 
   if (row && row.useCount > 1) {
-    const single = ctx.config.INITDATA_SINGLE_USE
+    const single = ctx.config.INITDATA_SINGLE_USE || ctx.config.TELEGRAM_LOGIN === 'legacy'
     await recordSecurityEvent(ctx.db, ctx.log, {
       severity: single ? 'medium' : 'low',
       category: 'initdata',
@@ -344,6 +359,15 @@ export interface RefreshResult {
 
 /** Rotated less than this long ago, a token presented again is a second tab, not a thief (spec 1.2) */
 export const ROTATION_GRACE_MS = 30_000
+/**
+ * How long after a rotation the old token may still be re-rotated because its
+ * answer was lost (spec 8.1.3). Without a limit, a copied old token replayed
+ * days later, while the real device was simply closed, would get a fresh
+ * session instead of tripping reuse detection (carry-forward 12). A client
+ * that lost an answer retries within seconds; two minutes covers a slow
+ * mobile network. Counted from the first rotation, so repeats do not extend it.
+ */
+export const LOST_RESPONSE_WINDOW_MS = 120_000
 /** How far down a chain of rotations the grace looks for the live session */
 const MAX_CHAIN = 10
 
@@ -387,8 +411,9 @@ async function liveHead(ctx: AppContext, tx: Tx, id: string): Promise<SessionRow
  * Exchanges the refresh token from the cookie for a new access token (spec 8.1.3):
  *
  *   live token              rotated: a new session in the same family, new cookie
- *   rotated, successor
- *   never used              the answer was lost on the way: the unused successor is
+ *   rotated under 2 min
+ *   ago, successor never
+ *   used                    the answer was lost on the way: the unused successor is
  *                           revoked and the token rotated again (new cookie)
  *   rotated under 30 s ago,
  *   successor used          another tab refreshed first: an access token for the
@@ -406,7 +431,16 @@ export async function refreshSession(ctx: AppContext, refreshToken: string, meta
     if (session.replacedBySessionId) {
       const [successor] = await tx.select().from(sessions).where(eq(sessions.id, session.replacedBySessionId)).for('update')
       const [owner] = await tx.select({ status: users.status }).from(users).where(eq(users.id, session.userId))
-      if (successor && successor.revokedAt === null && successor.lastUsedAt === null && successor.expiresAt.getTime() > nowMs && session.expiresAt.getTime() > nowMs) {
+      // revokedAt is when the token was first rotated; a lost-response re-rotation leaves it as it was
+      const rotatedAt = session.revokedAt?.getTime() ?? 0
+      const lostResponse =
+        successor &&
+        successor.revokedAt === null &&
+        successor.lastUsedAt === null &&
+        successor.expiresAt.getTime() > nowMs &&
+        session.expiresAt.getTime() > nowMs &&
+        nowMs - rotatedAt < LOST_RESPONSE_WINDOW_MS
+      if (lostResponse) {
         if (!owner || owner.status !== 'active') return { kind: 'suspended' as const, session }
         // Lost response: the client never got the successor's tokens
         await tx.update(sessions).set({ revokedAt: new Date(nowMs), revokedReason: 'lost_response' }).where(eq(sessions.id, successor.id))
@@ -414,7 +448,6 @@ export async function refreshSession(ctx: AppContext, refreshToken: string, meta
         await tx.update(sessions).set({ replacedBySessionId: rotated.sessionId }).where(eq(sessions.id, session.id))
         return { kind: 'rotated' as const, userId: session.userId, ...rotated }
       }
-      const rotatedAt = session.revokedAt?.getTime() ?? 0
       if (nowMs - rotatedAt < ROTATION_GRACE_MS) {
         const head = await liveHead(ctx, tx, session.replacedBySessionId)
         if (head) {

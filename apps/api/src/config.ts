@@ -40,14 +40,21 @@ const schema = z.object({
   IP_HASH_SALT: z.string().min(16),
   ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).default(15 * 60),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).default(30),
-  /** initData older than this is refused. Telegram signs auth_date when the Mini App opens. */
+  /**
+   * initData older than this is refused. Telegram signs auth_date when the Mini
+   * App opens. The player sign-in (POST /v1/auth/telegram) never accepts more
+   * than TELEGRAM_SIGNIN_MAX_AGE_SECONDS (5 minutes) whatever this says: the
+   * app posts it the moment it opens, so an older string is a copy.
+   */
   INITDATA_MAX_AGE_SECONDS: z.coerce.number().int().min(60).default(60 * 60),
   /**
-   * true: each initData string may be exchanged for a session once.
-   * false (default): reuse inside the age window is allowed but recorded as a
-   * security event, so a reload inside Telegram does not lock the user out.
+   * true (default): each initData string may be exchanged for a session once.
+   * The web client takes #tgWebAppData off the address before the first
+   * render, so a reload no longer sends the same string again. In
+   * TELEGRAM_LOGIN=legacy it is single use whatever this says (spec 8.1.12
+   * review, AUTH-4). false only matters to the old full mode in tests.
    */
-  INITDATA_SINGLE_USE: bool.default(false),
+  INITDATA_SINGLE_USE: bool.default(true),
   /** Comma-separated origins allowed to call the API from a browser. */
   CORS_ORIGINS: z
     .string()
@@ -181,11 +188,25 @@ const schema = z.object({
 
 // Rules that need two variables at once
 const checked = schema.superRefine((c, ctx) => {
-  const relaxed = c.NODE_ENV === 'development' || c.NODE_ENV === 'test'
+  const relaxed = isDevOrTest(c)
   if (!relaxed && !c.PAYSTACK_API_URL.startsWith('https://')) {
     ctx.addIssue({ code: 'custom', path: ['PAYSTACK_API_URL'], message: 'PAYSTACK_API_URL must be https outside development and test' })
   }
+  // 'full' creates an account for any Telegram user who opens the page: only for the tests that still need it
+  if (!relaxed && c.TELEGRAM_LOGIN === 'full') {
+    ctx.addIssue({ code: 'custom', path: ['TELEGRAM_LOGIN'], message: 'TELEGRAM_LOGIN=full is for development and test only; use legacy or off' })
+  }
 })
+
+/**
+ * The only environments where a one-time code may come back in an answer
+ * (devCode) or a cookie may drop Secure. An allow-list: staging, production
+ * and anything added later behave as production, because the public test site
+ * runs as staging and a devCode there lets anyone take over any account.
+ */
+export function isDevOrTest(config: { NODE_ENV: string }): boolean {
+  return config.NODE_ENV === 'development' || config.NODE_ENV === 'test'
+}
 
 export type Config = z.infer<typeof schema>
 

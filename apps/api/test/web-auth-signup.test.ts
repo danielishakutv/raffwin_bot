@@ -282,14 +282,17 @@ describe('code limits (spec 1.3, 8.1.8)', () => {
     }
   })
 
-  it('the SMS day cap for new numbers answers 429 and raises the admin alert once a day', async () => {
+  it('the SMS day cap for new numbers holds their texts back (no 429, AUTH-5) and raises the admin alert once a day', async () => {
     await putSetting(db, 'auth.sms_daily_cap', 0, null)
     try {
-      const a = await start({ identifier: nigerianPhone() })
+      const first = nigerianPhone()
+      const a = await start({ identifier: first })
       const b = await start({ identifier: nigerianPhone() })
-      expect(a.status).toBe(429)
-      expect(b.status).toBe(429)
-      expect(a.body.error.message).toMatch(/use your email/)
+      // The usual answer, so a 429 cannot tell a new number from a member's; nothing is sent
+      expect(a.status).toBe(200)
+      expect(b.status).toBe(200)
+      await deliveriesSettled()
+      expect(sms.last(first)).toBeNull()
       const alerts = await db.select().from(adminAlerts).where(eq(adminAlerts.kind, 'sms_daily_cap'))
       expect(alerts.filter((x) => x.dedupeKey?.startsWith('sms_daily_cap:unknown:'))).toHaveLength(1)
       // Email codes are not capped by it

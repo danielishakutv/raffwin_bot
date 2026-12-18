@@ -14,6 +14,7 @@
  *                   about whether the identifier has an account (spec 8.1.6).
  */
 import type { OutboundPurpose } from '@raffwin/shared/messaging'
+import { isDevOrTest } from '../../config'
 import type { AppContext } from '../../context'
 import { outboundMessages } from '../../db/schema'
 import { toProviderError } from '../../lib/channels'
@@ -27,8 +28,12 @@ export function channelFor(kind: 'phone' | 'email'): CodeChannel {
   return kind === 'phone' ? 'sms' : 'email'
 }
 
+/**
+ * True everywhere but development and test (config.ts isDevOrTest): staging
+ * is a public site too, so it never answers with devCode (carry-forward 11).
+ */
 export function isProduction(ctx: Pick<AppContext, 'config'>): boolean {
-  return ctx.config.NODE_ENV === 'production'
+  return !isDevOrTest(ctx.config)
 }
 
 /** True when a code sent on this channel would really be sent: a sender exists and its provider is configured */
@@ -39,7 +44,7 @@ export async function providerReady(ctx: AppContext, channel: CodeChannel): Prom
 
 /**
  * Whether a person can get a code on this channel at all: the provider is
- * configured, or this is not production, where an unconfigured channel
+ * configured, or this is development or test, where an unconfigured channel
  * answers with devCode instead (spec 1.3). What GET /v1/public/config reports.
  */
 export async function channelWorks(ctx: AppContext, channel: CodeChannel): Promise<boolean> {
@@ -72,26 +77,31 @@ function htmlOf(text: string): string {
 
 /**
  * Sends one message now and records it. `live` false (the provider is not
- * configured, outside production) records the message as skipped without
+ * configured, development or test) records the message as skipped without
  * calling anything: the code went back to the caller as devCode instead.
+ * `held` 'daily_cap': an SMS day cap is spent (limits.ts smsDayDecision), so
+ * nothing is sent and the record says so.
  */
-export async function sendNow(ctx: AppContext, msg: OutgoingMessage, live: boolean): Promise<void> {
+export async function sendNow(ctx: AppContext, msg: OutgoingMessage, live: boolean, held: 'daily_cap' | null = null): Promise<void> {
   const record = {
     channel: msg.channel,
     purpose: msg.purpose,
     destination: msg.to,
     toName: msg.toName ?? null,
-    subject: msg.channel === 'email' ? msg.subject : null,
+    // Subjects carry no code today; masked anyway so a future one cannot leak into the record
+    subject: msg.channel === 'email' ? maskForRecord(msg.subject) : null,
     body: maskForRecord(msg.text),
     userId: msg.userId ?? null,
     refType: msg.refType ?? null,
     refId: msg.refId ?? null,
-    attempts: live ? 1 : 0,
+    attempts: live && !held ? 1 : 0,
   }
   const at = new Date(ctx.now())
   let outcome: Partial<typeof outboundMessages.$inferInsert>
-  if (!live) {
-    outcome = { status: 'skipped', errorKind: 'not_configured', error: 'Not sent: the provider is not configured (outside production; a code went back to the caller as devCode).' }
+  if (held) {
+    outcome = { status: 'skipped', errorKind: 'daily_cap', error: 'Not sent: the daily limit of texts to numbers on no account was reached (setting auth.sms_daily_cap).' }
+  } else if (!live) {
+    outcome = { status: 'skipped', errorKind: 'not_configured', error: 'Not sent: the provider is not configured (development or test; a code went back to the caller as devCode).' }
   } else {
     try {
       if (msg.channel === 'sms') {

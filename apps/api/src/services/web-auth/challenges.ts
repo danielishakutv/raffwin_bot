@@ -30,7 +30,7 @@ import { newOneTimeCode, oneTimeCodeHash, sameHex } from '../../lib/crypto'
 import { HttpError } from '../../lib/http-error'
 import { recordSecurityEvent } from '../../lib/security-events'
 import { channelFor, isProduction, providerReady, sendNow, type CodeChannel } from './delivery'
-import { codeRefusal, lockDestination, refuse, smsDayRefusal, type CodeRefusal } from './limits'
+import { codeRefusal, lockDestination, noteRefusal, refuse, smsDayDecision, type CodeRefusal } from './limits'
 
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
 export type ChallengeRow = typeof authChallenges.$inferSelect
@@ -84,13 +84,19 @@ function codeText(purpose: NewChallenge['purpose'], code: string): string {
   return `Your Raffle Win code is ${code}. Use it ${USE_FOR[purpose]}. It works for ${CODE_TTL_MINUTES} minutes. Did not ask for it? Ignore this message.`
 }
 
-/** Sends (or, outside production with no provider, records as skipped) what this challenge's person should get */
+/**
+ * Sends (or, in development and test with no provider, records as skipped)
+ * what this challenge's person should get. `held`: an SMS day cap is spent
+ * for numbers on no account (smsDayDecision), so nothing goes out and the
+ * record says why.
+ */
 async function deliverFor(
   ctx: AppContext,
   row: Pick<ChallengeRow, 'id' | 'purpose' | 'channel' | 'destination' | 'userId' | 'codeHash'>,
   code: string | null,
   live: boolean,
   toName: string | null,
+  held = false,
 ): Promise<void> {
   const kind = messageKind(row)
   if (kind === 'nothing') return
@@ -110,6 +116,7 @@ async function deliverFor(
       refId: row.id,
     },
     live,
+    held ? 'daily_cap' : null,
   )
 }
 
@@ -149,10 +156,10 @@ export async function startChallenge(
   const outcome = await ctx.db.transaction(async (tx) => {
     await lockDestination(tx, input.identifier.value)
     const nowMs = ctx.now()
-    const refusal =
-      (extraCheck ? await extraCheck(tx, nowMs) : null) ??
-      (await codeRefusal(tx, { destination: input.identifier.value, channel, ipHash: meta.ipHash, known: input.destinationKnown, nowMs }))
+    const refusal = (extraCheck ? await extraCheck(tx, nowMs) : null) ?? (await codeRefusal(tx, { destination: input.identifier.value, ipHash: meta.ipHash, nowMs }))
     if (refusal) return { kind: 'refused' as const, refusal }
+    const day = channel === 'sms' ? await smsDayDecision(tx, input.destinationKnown, nowMs) : ({ kind: 'room' } as const)
+    if (day.kind === 'refuse') return { kind: 'refused' as const, refusal: day.refusal }
     const now = new Date(nowMs)
     const [row] = await tx
       .insert(authChallenges)
@@ -173,17 +180,20 @@ export async function startChallenge(
       })
       .returning()
     if (!row) throw new Error('challenge insert returned no row')
-    return { kind: 'made' as const, row }
+    return { kind: 'made' as const, row, held: day.kind === 'hold' ? day.refusal : null }
   })
   if (outcome.kind === 'refused') throw await refuse(ctx, outcome.refusal, meta, channel)
+  // Held by the day cap: the answer is the usual one, the admin alert is raised all the same
+  if (outcome.held) await noteRefusal(ctx, outcome.held, meta, channel)
 
   const row = outcome.row
+  const held = outcome.held !== null
   // A decoy's devCode is random and verifies nothing: the answer looks the same either way
   const devCode = live ? null : input.verifiable ? code : newOneTimeCode()
   const toName = input.toName ?? null
   return {
     challenge: shape(row, maskIdentifier(input.identifier), devCode),
-    deliver: () => deliverFor(ctx, row, input.verifiable ? code : null, live, toName),
+    deliver: () => deliverFor(ctx, row, input.verifiable ? code : null, live, toName, held),
   }
 }
 
@@ -213,10 +223,9 @@ export async function resendChallenge(ctx: AppContext, challengeId: string, meta
     }
     const live = await providerReady(ctx, current.channel)
     if (!live && isProduction(ctx)) return { kind: 'not_ready' as const, channel: current.channel }
-    if (current.channel === 'sms' && messageKind(current) !== 'nothing') {
-      const refusal = await smsDayRefusal(tx, current.destinationKnown, nowMs)
-      if (refusal) return { kind: 'refused' as const, refusal, channel: current.channel }
-    }
+    // Every SMS challenge, decoys included, answers the day caps the same way as at the start
+    const day = current.channel === 'sms' ? await smsDayDecision(tx, current.destinationKnown, nowMs) : ({ kind: 'room' } as const)
+    if (day.kind === 'refuse') return { kind: 'refused' as const, refusal: day.refusal, channel: current.channel }
     const [row] = await tx
       .update(authChallenges)
       .set({
@@ -228,18 +237,20 @@ export async function resendChallenge(ctx: AppContext, challengeId: string, meta
       .where(eq(authChallenges.id, current.id))
       .returning()
     if (!row) throw new Error('challenge update returned no row')
-    return { kind: 'resent' as const, row, live }
+    return { kind: 'resent' as const, row, live, held: day.kind === 'hold' ? day.refusal : null }
   })
   if (outcome.kind === 'invalid') throw codeInvalid()
   if (outcome.kind === 'not_ready') throw notReady(outcome.channel)
   if (outcome.kind === 'refused') throw await refuse(ctx, outcome.refusal, meta, outcome.channel)
 
   const { row, live } = outcome
+  if (outcome.held) await noteRefusal(ctx, outcome.held, meta, row.channel)
+  const held = outcome.held !== null
   const verifiable = row.codeHash !== null
   const devCode = live ? null : verifiable ? code : newOneTimeCode()
   return {
     challenge: shape(row, sentToOf(row), devCode),
-    deliver: () => deliverFor(ctx, row, verifiable ? code : null, live, null),
+    deliver: () => deliverFor(ctx, row, verifiable ? code : null, live, null, held),
   }
 }
 

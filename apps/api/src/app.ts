@@ -110,6 +110,8 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Express {
   // Password reset (request, check, complete) and trusted-device sign-in: guessable secrets (spec 8.4.4)
   app.use('/admin/v1/auth/reset', limiter(ctx, limits.auth, 'admin_reset'))
   app.use('/admin/v1/auth/device', limiter(ctx, limits.auth, 'admin_device'))
+  // Password and authenticator checks behind a session (ADM-2); also limited per admin in secret-guard.ts
+  app.use(['/admin/v1/me/password', '/admin/v1/me/email/start', '/admin/v1/me/totp'], limiter(ctx, limits.auth, 'admin_me_secrets'))
   app.use('/admin/v1', adminRoutes(ctx))
 
   app.use(notFound)

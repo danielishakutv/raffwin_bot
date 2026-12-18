@@ -20,7 +20,7 @@
  * super_admin is the system role and always holds every permission, whatever
  * its row says.
  */
-import { asc } from 'drizzle-orm'
+import { asc, eq } from 'drizzle-orm'
 import { ADMIN_PERMISSIONS, SUPER_ADMIN_ROLE, isAdminPermission, type AdminPermission } from '@raffwin/shared/admin-web'
 import type { AppContext } from '../context'
 import type { Db } from '../db/client'
@@ -93,6 +93,17 @@ export function allRoles(ctx: Pick<AppContext, 'db' | 'now'>): Promise<Map<strin
 /** After any write to admin_roles or to an admin's role: the next check reads the database */
 export function invalidateRoles(ctx: Pick<AppContext, 'db'>): void {
   cache.delete(ctx.db)
+}
+
+/**
+ * One role read now from the database, past the cache: for the checks that
+ * decide what an actor may hand out or touch, run inside the transaction under
+ * the roles lock, so another process's role edit of a moment ago is seen
+ * (the 10 s cache is per process, ADM-5).
+ */
+export async function freshRoleEntry(db: Pick<Db, 'select'>, role: AdminRole): Promise<RoleEntry | null> {
+  const [row] = await db.select().from(adminRoles).where(eq(adminRoles.key, role))
+  return row ? toEntry(row) : null
 }
 
 /** The role's row as the checks see it, or null when the key has no row at all */

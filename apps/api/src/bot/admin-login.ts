@@ -35,8 +35,8 @@ const forgotButton = () => new InlineKeyboard().text('Forgot a password?', ADMIN
 /**
  * The whole bot sign-in: the hidden command, the master/username/password
  * chat flow and the reset button. Retired with the web app (spec 3.6): the
- * bot no longer registers it (bot/bot.ts installs only the reset button
- * below). Kept, not deleted, so the flow can be read and restored.
+ * bot registers none of it. Kept, not deleted, so the flow can be read and
+ * restored.
  */
 export function installAdminLogin(bot: Bot, app: AppContext, appUrl: string): void {
   const command = app.config.ADMIN_BOT_COMMAND
@@ -56,9 +56,10 @@ export function installAdminLogin(bot: Bot, app: AppContext, appUrl: string): vo
 
 /**
  * "Forgot a password?" under an admin sign-in prompt already in a chat: a
- * one-time reset link for the admin bound to this Telegram account. Still
- * installed while a bot token exists (spec 4.1: the Telegram-only admin paths
- * keep working), though nothing shows the button any more.
+ * one-time reset link for the admin bound to this Telegram account. Retired
+ * (review E2E-4): bot/bot.ts no longer installs it, because the web app does
+ * not read the ?admin_reset= link it makes and the token would sit in the web
+ * server's access log. Kept with installAdminLogin so it can be read.
  */
 export function installAdminResetButton(bot: Bot, app: AppContext, appUrl: string): void {
   // Forgotten master or admin password: a one-time link for the admin bound to this Telegram account

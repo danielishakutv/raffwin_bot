@@ -3,11 +3,11 @@
  * phone or email, the reserved Paystack email domain, setting a password
  * (spec 8.1.10) and ending sessions.
  */
-import { and, eq, isNull, ne, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm'
 import { AUTH_MESSAGES, validatePassword, type Identifier } from '@raffwin/shared'
 import type { AppContext, RequestMeta } from '../../context'
 import type { Db } from '../../db/client'
-import { accountClaimTokens, sessions, users, type UserRow } from '../../db/schema'
+import { accountClaimTokens, authChallenges, sessions, users, type UserRow } from '../../db/schema'
 import { HttpError } from '../../lib/http-error'
 import { clearLock } from './login-lock'
 
@@ -21,6 +21,37 @@ export async function findAccount(db: Reader, id: Identifier): Promise<UserRow |
     .from(users)
     .where(id.kind === 'phone' ? eq(users.phone, id.value) : sql`lower(${users.email}) = ${id.value}`)
   return row ?? null
+}
+
+/**
+ * A code sent to the account's own contact (a reset, a same-phone claim) is
+ * proof only while that contact is still the account's: once the owner has
+ * moved to a new phone or email, whoever holds the old SIM or mailbox must not
+ * be able to finish what they started there (AUTH-2).
+ */
+export function stillAccountContact(row: { channel: 'sms' | 'email'; destination: string }, user: Pick<UserRow, 'phone' | 'email'>): boolean {
+  if (row.channel === 'sms') return user.phone === row.destination
+  return user.email !== null && user.email.toLowerCase() === row.destination.toLowerCase()
+}
+
+/**
+ * Ends this account's open reset and claim challenges sent to `oldDestination`,
+ * in the transaction that replaces that contact. stillAccountContact refuses
+ * them anyway; this makes them dead at once, and drops any payload they carry.
+ */
+export async function voidCodesToOldContact(tx: Pick<Db, 'update'>, userId: string, oldDestination: string | null, nowMs: number): Promise<void> {
+  if (!oldDestination) return
+  await tx
+    .update(authChallenges)
+    .set({ usedAt: new Date(nowMs), payload: null })
+    .where(
+      and(
+        eq(authChallenges.userId, userId),
+        inArray(authChallenges.purpose, ['reset', 'claim']),
+        sql`lower(${authChallenges.destination}) = ${oldDestination.toLowerCase()}`,
+        isNull(authChallenges.usedAt),
+      ),
+    )
 }
 
 /** Locks and reads a user row inside a transaction */
@@ -108,7 +139,7 @@ export async function revokeSessions(tx: Pick<Db, 'update' | 'select'>, userId: 
 
 /** The refusal for a suspended or banned account, after its code or password proved who it is */
 export function suspended(): HttpError {
-  return new HttpError('ACCOUNT_SUSPENDED', 'This account is suspended. Contact Raffle Win support for help.')
+  return new HttpError('ACCOUNT_SUSPENDED', AUTH_MESSAGES.accountSuspended)
 }
 
 /** The password rule that needs the sign-in names: not the account's own phone or email (spec 1.4) */

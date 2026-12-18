@@ -9,7 +9,7 @@ import { eq } from 'drizzle-orm'
 import type { Transformer } from 'grammy'
 import { pino } from 'pino'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { masterHashOf } from '../src/admin/password-reset'
+import { masterHashOf, startPasswordReset } from '../src/admin/password-reset'
 import { hashPassword, issueTicket, verifyPassword } from '../src/admin/session'
 import { ADMIN_RESET_CALLBACK } from '../src/bot/admin-login'
 import { createBot } from '../src/bot/bot'
@@ -69,6 +69,13 @@ async function adminAt(role: 'super_admin' | 'finance', password = 'admin-passwo
   return { ...a!, tg }
 }
 
+/** A reset link as the retired bot button made it (startPasswordReset is all the button did) */
+async function linkFor(tg: number): Promise<string> {
+  const started = await startPasswordReset(ctx, tg)
+  expect(started.kind).toBe('ok')
+  return started.kind === 'ok' ? started.token : ''
+}
+
 /** A signed-in admin session, to show the reset ends it */
 async function signedIn(adminId: string, tg: number) {
   const res = await http.post('/admin/v1/auth/ticket').send({ ticket: await issueTicket(ctx, adminId, tg), initData: initData({ id: tg }) })
@@ -85,14 +92,12 @@ describe('password reset through Telegram', () => {
     // Locked out of the bot sign-in by wrong answers
     await db.insert(adminLoginFlows).values({ telegramId: a.tg, chatId: a.tg, step: 'idle', failedCount: 3, lockedUntil: new Date(Date.now() + 3_600_000), expiresAt: new Date() })
 
-    // The bot sign-in command is retired with the web app (spec 3.6): it gets the move notice and no prompt,
-    // but a "Forgot a password?" button already in a chat still works (spec 4.1)
+    // The bot sign-in command is retired with the web app (spec 3.6): it gets the move notice and no prompt.
+    // The "Forgot a password?" button is retired too (E2E-4); a link it made before still completes.
     await bot.command(a.tg, '/staffdesk')
     const prompt = bot.sent().at(-1)!.payload
     expect(JSON.stringify(prompt.reply_markup)).not.toContain(ADMIN_RESET_CALLBACK)
-    await bot.press(a.tg, ADMIN_RESET_CALLBACK)
-    const token = bot.resetToken()
-    expect(token).toBeTruthy()
+    const token = await linkFor(a.tg)
 
     // The link shows who it is for, to that Telegram account only
     const check = await http.post('/admin/v1/auth/reset/check').send({ token, initData: initData({ id: a.tg }) })
@@ -130,8 +135,7 @@ describe('password reset through Telegram', () => {
     const colleague = await adminAt('finance')
     await db.insert(adminLoginFlows).values({ telegramId: boss.tg, chatId: boss.tg, step: 'idle', failedCount: 0, lockedUntil: new Date(Date.now() + 3_600_000), expiresAt: new Date() })
     await bot.command(boss.tg, '/staffdesk')
-    await bot.press(boss.tg, ADMIN_RESET_CALLBACK)
-    const token = bot.resetToken()
+    const token = await linkFor(boss.tg)
     expect((await http.post('/admin/v1/auth/reset/check').send({ token, initData: initData({ id: boss.tg }) })).body.canResetMaster).toBe(true)
 
     const done = await http.post('/admin/v1/auth/reset').send({ token, initData: initData({ id: boss.tg }), master: 'the-new-master-2026' })
@@ -155,36 +159,38 @@ describe('password reset through Telegram', () => {
   })
 
   it('refuses links that expired, that a non-admin asks for, past 3 an hour, and for an account at risk', async () => {
-    const bot = harness()
     const a = await adminAt('finance')
-    await bot.press(a.tg, ADMIN_RESET_CALLBACK)
-    const token = bot.resetToken()
+    const token = await linkFor(a.tg)
     clock.advance(16 * 60)
     expect((await http.post('/admin/v1/auth/reset').send({ token, initData: initData({ id: a.tg }), password: 'brand-new-password-1' })).status).toBe(401)
     clock.advance(-16 * 60)
 
-    const stranger = telegramId()
-    await bot.press(stranger, ADMIN_RESET_CALLBACK)
-    expect(String(bot.sent().at(-1)!.payload.text)).toContain('not an admin')
-    expect(bot.resetToken()).toBeNull()
-
-    await bot.press(a.tg, ADMIN_RESET_CALLBACK)
-    await bot.press(a.tg, ADMIN_RESET_CALLBACK)
-    await bot.press(a.tg, ADMIN_RESET_CALLBACK)
-    expect(String(bot.sent().at(-1)!.payload.text)).toContain('Too many')
+    expect(await startPasswordReset(ctx, telegramId())).toEqual({ kind: 'not_admin' })
+    expect((await startPasswordReset(ctx, a.tg)).kind).toBe('ok')
+    expect((await startPasswordReset(ctx, a.tg)).kind).toBe('ok')
+    expect(await startPasswordReset(ctx, a.tg)).toEqual({ kind: 'too_many' })
     expect(await db.select().from(adminPasswordResets).where(eq(adminPasswordResets.adminId, a.id))).toHaveLength(3)
 
     const risky = await adminAt('finance')
     await db.update(adminUsers).set({ riskFlaggedAt: new Date() }).where(eq(adminUsers.id, risky.id))
-    await bot.press(risky.tg, ADMIN_RESET_CALLBACK)
-    expect(String(bot.sent().at(-1)!.payload.text)).toContain('at risk')
+    expect(await startPasswordReset(ctx, risky.tg)).toEqual({ kind: 'at_risk' })
+  })
+
+  it('the old "Forgot a password?" button gets the move notice and mints no link (E2E-4)', async () => {
+    const bot = harness()
+    const a = await adminAt('finance')
+    await bot.press(a.tg, ADMIN_RESET_CALLBACK)
+    expect(await db.select().from(adminPasswordResets).where(eq(adminPasswordResets.adminId, a.id))).toHaveLength(0)
+    expect(bot.resetToken()).toBeNull()
+    const reply = bot.sent().at(-1)!.payload
+    expect(String(reply.text)).toContain('Raffle Win now lives on the web')
+    expect(JSON.stringify(reply.reply_markup)).not.toContain('admin_reset')
   })
 
   it('does nothing where admin sign-in is switched off (no master password anywhere)', async () => {
     const off = testApp({ ADMIN_BOT_COMMAND: 'staffdesk' }, { schema: await isolatedSchema('reset_off') })
     const tg = telegramId()
     await off.db.insert(adminUsers).values({ name: 'Off', username: `off_${tg}`, telegramId: tg, role: 'super_admin', passwordHash: await hashPassword('admin-password-old') })
-    const { startPasswordReset } = await import('../src/admin/password-reset')
     expect(await startPasswordReset(off.ctx, tg)).toEqual({ kind: 'signin_off' })
     expect(await masterHashOf(off.ctx)).toBeNull()
   })

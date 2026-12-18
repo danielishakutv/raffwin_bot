@@ -26,7 +26,7 @@ import { generatedUsername, referrerFor } from '../auth'
 import { activityFields } from '../engagement'
 import { tellReferrerJoined } from '../referral-notices'
 import { giveDefaultTags } from '../tags'
-import { findAccount, greetingName, lockUser, refuseReservedEmail, revokeSessions, setPassword, suspended } from './accounts'
+import { findAccount, greetingName, lockUser, refuseReservedEmail, revokeSessions, setPassword, stillAccountContact, suspended } from './accounts'
 import { checkCode, codeInvalid, markUsed, startChallenge, type ChallengeRow, type StartedChallenge } from './challenges'
 import { liveClaimToken } from './claim-tokens'
 import { openSession, type IssuedSession } from './sessions'
@@ -175,6 +175,9 @@ async function finishClaim(ctx: AppContext, row: ChallengeRow, meta: RequestMeta
       if (!(await markUsed(tx, row.id, nowMs))) throw codeInvalid()
       const current = await lockUser(tx, userId)
       if (!current) throw codeInvalid()
+      // A same-phone claim proves the contact on record; one replaced since then proves nothing (AUTH-2).
+      // claim_contact codes go to a new contact by design, so they are not checked here.
+      if (row.purpose === 'claim' && !stillAccountContact(row, current)) throw codeInvalid()
       if (current.passwordHash !== null) throw new HttpError('ALREADY_REGISTERED', AUTH_MESSAGES.alreadySetUp)
       if (current.status !== 'active') throw suspended()
       if (row.purpose === 'claim_contact' && typeof payload.claimTokenId === 'string') {

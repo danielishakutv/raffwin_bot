@@ -15,6 +15,7 @@
  * and never a refusal (the original already spent the balance and the cap).
  * After the commit the recipient gets a bot message through the outbox.
  */
+import { AUTH_MESSAGES } from '@raffwin/shared'
 import { randomUUID } from 'node:crypto'
 import { and, asc, eq, gte, inArray, sql } from 'drizzle-orm'
 import type { TransferLimits, TransferRecipient, TransferResult } from '@raffwin/shared'
@@ -95,7 +96,7 @@ export async function sendRaffs(ctx: AppContext, sender: UserRow, body: Transfer
       const from = locked.find((u) => u.id === sender.id)
       const target = locked.find((u) => u.id === to.id)
       if (!from || from.status !== 'active') {
-        throw new HttpError('ACCOUNT_SUSPENDED', 'This account is suspended. Send /paysupport to the bot for help.')
+        throw new HttpError('ACCOUNT_SUSPENDED', AUTH_MESSAGES.accountSuspended)
       }
       if (!target || target.status !== 'active') {
         throw new HttpError('INVALID_INPUT', 'That player cannot receive Raffs right now.', { to: 'Cannot receive Raffs' })

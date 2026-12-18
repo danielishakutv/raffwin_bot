@@ -980,8 +980,9 @@ export async function overview(ctx: AppContext): Promise<AdminOverview> {
       active7: sql<number>`count(*) filter (where ${users.lastSeenAt} >= ${new Date(now - 7 * 86_400_000)})::int`,
       outstanding: sql<number>`coalesce(sum(${users.balanceCache}), 0)::int`,
       withPhone: sql<number>`count(${users.phone})::int`,
-      blocked: sql<number>`count(${users.botBlockedAt})::int`,
-      reachable: sql<number>`count(*) filter (where ${users.botBlockedAt} is null and ${users.status} = 'active')::int`,
+      // Telegram reach counts only the players who have a Telegram account: web sign-ups have no bot chat (SRV-1)
+      blocked: sql<number>`count(*) filter (where ${users.telegramId} is not null and ${users.botBlockedAt} is not null)::int`,
+      reachable: sql<number>`count(*) filter (where ${users.telegramId} is not null and ${users.botBlockedAt} is null and ${users.status} = 'active')::int`,
     })
     .from(users)
   const [ledgerSum] = await ctx.db.select({ n: sql<number>`coalesce(sum(${ledger.raffs}), 0)::int` }).from(ledger)

@@ -46,7 +46,6 @@
  * be read through ctx.db (whether email is set up) is read before it starts.
  */
 import { randomBytes, randomInt, randomUUID } from 'node:crypto'
-import { isIP } from 'node:net'
 import { and, eq, gt, gte, isNull, like, sql } from 'drizzle-orm'
 import type { Request } from 'express'
 import { webLoginStartBody, webLoginVerifyBody } from '@raffwin/shared/admin-schemas'
@@ -57,7 +56,7 @@ import type { AppContext, RequestMeta } from '../context'
 import { adminUsers, adminWebLogins, securityEvents, type AdminUserRow } from '../db/schema'
 import { newTotpSecret, otpauthUri, verifyTotp } from '../lib/admin-crypto'
 import { isProviderError } from '../lib/channels'
-import { hashIp, sameHex, sha256Hex } from '../lib/crypto'
+import { hashClientIp, ipv6Prefix64, sameHex, sha256Hex } from '../lib/crypto'
 import { HttpError } from '../lib/http-error'
 import { requestMeta } from '../http/middleware'
 import type { Tx } from '../services/ledger'
@@ -123,33 +122,15 @@ function usernameKey(ctx: AppContext, handle: string): string {
   return sha256Hex(`${ctx.config.IP_HASH_SALT}:admin-username:${handle}`).slice(0, 32)
 }
 
-/** The first four groups of an IPv6 address, normalised ("2001:db8:0:1"); null for IPv4 and IPv4-mapped */
-export function ipv6Prefix64(ip: string | undefined): string | null {
-  const addr = (ip ?? '').split('%')[0] ?? ''
-  if (isIP(addr) !== 6 || /^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(addr)) return null
-  const [head = '', tail] = addr.split('::')
-  const h = head ? head.split(':') : []
-  let groups = h
-  if (tail !== undefined) {
-    const t = tail ? tail.split(':') : []
-    // A dotted IPv4 tail fills two groups
-    const used = h.length + t.length + (addr.includes('.') ? 1 : 0)
-    groups = [...h, ...Array<string>(8 - used).fill('0'), ...t]
-  }
-  return groups
-    .slice(0, 4)
-    .map((g) => parseInt(g, 16).toString(16))
-    .join(':')
-}
-
 /**
- * What the per-connection limit counts by: the IP hash, or for IPv6 a hash of
- * its /64, since rotating through one host's /64 is free. Stored as
- * details.ipKey on every admin_web_* event; ip_hash keeps the exact address.
+ * What the per-connection limit counts by: the IP hash, which for IPv6 is a
+ * hash of its /64, since rotating through one host's /64 is free. Stored as
+ * details.ipKey on every admin_web_* event (events from before the /64 rule
+ * have an exact-address ip_hash).
  */
 function ipKeyOf(ctx: AppContext, req: Request, meta: RequestMeta): string | null {
-  const prefix = ipv6Prefix64(req.ip)
-  return prefix ? hashIp(`${prefix}::/64`, ctx.config.IP_HASH_SALT) : meta.ipHash
+  // requestMeta already hashes an IPv6 address by its /64 (hashClientIp); kept as its own key for the events' ipKey
+  return ipv6Prefix64(req.ip) ? hashClientIp(req.ip, ctx.config.IP_HASH_SALT) : meta.ipHash
 }
 
 interface WebMeta extends RequestMeta {
@@ -497,7 +478,8 @@ async function deliverCode(
         adminId: a.id,
         to: a.email as string,
         toName: a.name,
-        subject: `Your Raffle Win admin sign-in code: ${code}`,
+        // Never the code in a subject: subjects show in notifications and lock screens
+        subject: 'Your Raffle Win admin sign-in code',
         text: `Your admin sign-in code is ${code}. It works for ${CODE_MINUTES} minutes.\n\nIf you did not just sign in, do nothing and change your password: someone knows it.`,
         purpose: 'admin_code',
         refType: 'admin_web_login',
