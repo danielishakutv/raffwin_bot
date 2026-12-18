@@ -147,7 +147,6 @@ describe('password reset through Telegram (links minted before the button moved 
     const boss = await adminAt('super_admin')
     const colleague = await adminAt('finance')
     await db.insert(adminLoginFlows).values({ telegramId: boss.tg, chatId: boss.tg, step: 'idle', failedCount: 0, lockedUntil: new Date(Date.now() + 3_600_000), expiresAt: new Date() })
-    await bot.command(boss.tg, '/staffdesk')
     const token = await linkFor(boss.tg)
     expect((await http.post('/admin/v1/auth/reset/check').send({ token, initData: initData({ id: boss.tg }) })).body.canResetMaster).toBe(true)
 

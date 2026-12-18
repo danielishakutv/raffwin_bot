@@ -61,7 +61,10 @@ Mini App exchanges it, together with its own `initData` for the same account, fo
 bearer token. That token is held in memory only and lasts 8 hours, or 30 minutes idle.
 Admins can change their own password. Super admins add, reset and disable admins.
 
-*Forgotten passwords* (owner, 15 Dec; `admin/password-reset.ts`): under the master password
+*Forgotten passwords* (owner, 15 Dec; `admin/password-reset.ts`). Retired with the web app:
+admins reset by email on the admin site (spec 4.1), and the bot button below now mints nothing
+and points there (review E2E-4, WEB-10); a link minted before still completes, with the
+authenticator code when the admin has one. As it was: under the master password
 prompt the bot shows **Forgot a password?**. For the Telegram account bound to an active admin
 not marked at risk, it sends a one-time **Reset password** button (15 minutes, 3 an hour). The
 Mini App page needs that link and fresh `initData` from the same account; there the admin sets
