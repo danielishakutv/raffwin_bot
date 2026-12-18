@@ -201,10 +201,13 @@ export async function unlockFromUrl(): Promise<boolean> {
 
 /**
  * How long an admin request may take before it is given up on, so a button
- * never spins for ever (the player client does the same). Downloads and
- * photo uploads move more bytes, so they get longer.
+ * never spins for ever (the player client does the same, at 20 s). Admin work
+ * can be heavier (resets, bulk changes), so the limit sits just past the
+ * proxy's own 30 s (ProxyPass timeout=30 in the vhost): a slow request then
+ * ends with the proxy's answer, and a hung one still ends. Downloads and photo
+ * uploads move more bytes, so they get longer.
  */
-const ADMIN_TIMEOUT_MS = 20_000
+const ADMIN_TIMEOUT_MS = 35_000
 const ADMIN_TRANSFER_TIMEOUT_MS = 120_000
 
 /**

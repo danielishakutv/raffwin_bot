@@ -44,7 +44,7 @@ export function AppShell() {
         <AnimatePresence mode="wait" initial={false}>
           <motion.div key={root} variants={pageVariants} initial="initial" animate="animate" exit="exit">
             {/* A screen that crashes shows "Something went wrong" in place; the tab bar stays, and leaving the page clears it */}
-            <ErrorBoundary name="screen" key={pathname}>
+            <ErrorBoundary name="screen" resetKey={pathname}>
               <Suspense fallback={screenLoading}>{outlet}</Suspense>
             </ErrorBoundary>
           </motion.div>

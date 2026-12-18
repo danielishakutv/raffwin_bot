@@ -8,6 +8,11 @@ interface Props {
   tone?: 'dark' | 'light'
   /** Fill the screen (the root) or only the content area (one screen inside the shell) */
   full?: boolean
+  /**
+   * A crashed screen is cleared when this changes (the shell passes the path), so moving to
+   * another page recovers without remounting healthy screens on every navigation
+   */
+  resetKey?: string
 }
 
 interface State {
@@ -19,8 +24,7 @@ interface State {
  * and leaves a white page with no message. This catches it, says so in plain
  * words, offers a reload and logs the error with where it happened, so the
  * next person has something to go on. Used at the root and around each
- * screen in the app shell (where moving to another tab clears it, because
- * the shell keys it by the tab).
+ * screen in the app shell (where moving to another page clears it: resetKey).
  */
 export class ErrorBoundary extends Component<Props, State> {
   state: State = { error: null }
@@ -31,6 +35,10 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: unknown, info: ErrorInfo): void {
     console.error(`[${this.props.name}] a screen crashed while rendering`, error, info.componentStack)
+  }
+
+  componentDidUpdate(prev: Props): void {
+    if (this.state.error && prev.resetKey !== this.props.resetKey) this.setState({ error: null })
   }
 
   render(): ReactNode {
