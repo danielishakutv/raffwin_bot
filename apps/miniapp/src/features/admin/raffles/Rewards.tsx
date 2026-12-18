@@ -1,7 +1,7 @@
 /**
  * Consolation rewards (money guard): airtime and data an admin sends by hand
  * from the airtime provider, then marks as sent here with the network and the
- * provider's reference. The winner is told by the bot. Raffs rewards are paid
+ * provider's reference. The winner is told by the app. Raffs rewards are paid
  * by the draw itself and only listed.
  */
 import { useState } from 'react'
@@ -107,7 +107,7 @@ export function PendingRewards({ canSend }: { canSend: boolean }) {
   if (!data) return null
   if (data.length === 0) return null
   return (
-    <Card title={`Consolation rewards to send (${data.length})`} subtitle="Send each from your airtime provider, then mark it sent. The winner is told by the bot.">
+    <Card title={`Consolation rewards to send (${data.length})`} subtitle="Send each from your airtime provider, then mark it sent. The winner is told in the app.">
       {data.length ? <RewardList rewards={data} canSend={canSend} onChange={() => reload()} /> : <Empty title="Nothing to send" />}
     </Card>
   )

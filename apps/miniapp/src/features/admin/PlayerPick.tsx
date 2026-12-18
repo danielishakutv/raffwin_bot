@@ -53,7 +53,7 @@ export function PlayerPickDialog({
         {note && <p className="mt-0.5 text-[12px] leading-snug text-neutral-600">{note}</p>}
         <div className="relative mt-3">
           <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
-          <TextInput ref={inputRef} className="pl-9" placeholder="Search username, name, phone or Telegram id" value={typed} onChange={(e) => setTyped(e.target.value)} />
+          <TextInput ref={inputRef} className="pl-9" placeholder="Search username, name, phone or email" value={typed} onChange={(e) => setTyped(e.target.value)} />
         </div>
         <Err className="mt-2" message={error} />
         <ul className="-mx-1 mt-2 min-h-[8rem] flex-1 overflow-y-auto px-1" aria-busy={busy}>
@@ -78,7 +78,7 @@ export function PlayerPickDialog({
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[13.5px] font-semibold">{p.username ? `@${p.username}` : <span className="text-neutral-500">no username</span>}</span>
                       <span className="block truncate text-[11.5px] text-neutral-600">
-                        {[p.fullName, `id ${p.telegramId}`, `${fmt(p.balance)} Raffs`].filter(Boolean).join(' · ')}
+                        {[p.fullName, p.email, `${fmt(p.balance)} Raffs`].filter(Boolean).join(' · ')}
                       </span>
                     </span>
                     {!usable && <Badge tone="muted">{p.status}</Badge>}

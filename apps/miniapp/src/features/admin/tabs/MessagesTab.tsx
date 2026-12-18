@@ -1,13 +1,17 @@
 /**
- * Bot messages: announcements to players (composer + history with live
- * progress), the outbox of every message the bot sends, and the settings for
- * reminders, come-back offers, streak rewards and transfer caps.
+ * Messages to players: announcements on the channels ticked (in the app,
+ * Telegram for old users, SMS, email) with live recipient counts, the outbox
+ * of every message sent, and the settings for reminders, come-back offers,
+ * streak rewards and transfer caps.
  */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { RefreshCw, Send, X } from 'lucide-react'
 import type { AdminBroadcast, AdminNotification, NotificationKind } from '@raffwin/shared/admin-types'
 import { broadcastBody, type BroadcastBody } from '@raffwin/shared/admin-schemas'
+import { BROADCAST_CHANNELS, CHANNEL_LABELS, NOTIFICATION_CHANNELS, SMS_MAX_CHARS, SMS_MAX_PAGES, gsmSafe, smsInfo, type BroadcastChannel, type BroadcastPreview, type NotificationChannel } from '@raffwin/shared/messaging'
+import { errorMessage, isApiError } from '@/api/errors'
 import { adminCall } from '../adminSession'
+import { broadcasts as bcApi } from '../api'
 import { askConfirm } from '../ask'
 import { digits, fmt, problemsOf, useAction, useLoad, usePaged, when } from '../hooks'
 import { Badge, Bar, Button, Card, Check, Empty, Err, Field, Loading, Notice, Segmented, Select, TabHeading, TextArea, TextInput } from '../ui'
@@ -21,8 +25,9 @@ function rememberedSection(): Section {
   try {
     const s = sessionStorage.getItem(SECTION_KEY)
     return s === 'outbox' || s === 'engagement' ? s : 'broadcasts'
-  } catch {
+  } catch (e) {
     // Storage blocked: start on the composer
+    console.warn('[admin] could not read the messages section', e)
     return 'broadcasts'
   }
 }
@@ -39,7 +44,7 @@ export function MessagesTab({ can }: { can: string[] }) {
   }
   return (
     <>
-      <TabHeading title="Messages" sub="What the bot sends to players' Telegram chats." />
+      <TabHeading title="Messages" sub="What Raffle Win sends to players: in the app, by SMS and email, and on Telegram to players from before the web app." />
       <Segmented<Section>
         className="mb-4"
         value={section}
@@ -68,8 +73,27 @@ interface Draft {
   audience: AudienceType
   days: string
   users: string
+  channels: BroadcastChannel[]
+  smsText: string
+  emailSubject: string
+  claimLink: boolean
+  testPhone: string
+  testEmail: string
 }
-const blank: Draft = { title: '', text: '', openButton: true, audience: 'all', days: '3', users: '' }
+const blank: Draft = {
+  title: '',
+  text: '',
+  openButton: true,
+  audience: 'all',
+  days: '3',
+  users: '',
+  channels: ['inapp'],
+  smsText: '',
+  emailSubject: '',
+  claimLink: false,
+  testPhone: '',
+  testEmail: '',
+}
 
 const splitUsers = (raw: string) =>
   raw
@@ -84,8 +108,10 @@ function audienceOf(d: Draft): unknown {
 }
 
 function audienceLabel(d: Draft): string {
-  if (d.audience === 'no_phone') return 'every player who has not shared a phone number yet'
+  if (d.audience === 'no_phone') return 'every player without a verified phone number'
   if (d.audience === 'inactive') return `every player who has not opened the app for ${d.days || '?'}+ days`
+  if (d.audience === 'telegram_unclaimed') return 'everyone who joined on Telegram and has not set a password yet'
+  if (d.audience === 'has_balance') return 'every player holding Raffs'
   if (d.audience === 'users') {
     const n = splitUsers(d.users).length
     return `${n} named player${n === 1 ? '' : 's'}`
@@ -95,7 +121,74 @@ function audienceLabel(d: Draft): string {
 
 const FRIENDLY: Record<string, string> = {
   'audience.days': 'Enter a number of days, 1 to 365',
-  'audience.users': 'List at least one player (usernames or Telegram ids)',
+  'audience.users': 'List at least one player (usernames, phones, emails or ids)',
+}
+
+/** Account links go only with Telegram on its own (the link is never put in an SMS, an email or the inbox) */
+const onlyTelegram = (channels: readonly BroadcastChannel[]) => channels.length === 1 && channels[0] === 'telegram'
+
+/** The body as the server takes it */
+function bodyOf(d: Draft, test: boolean) {
+  const sms = d.channels.includes('sms')
+  const email = d.channels.includes('email')
+  return {
+    title: d.title,
+    text: d.text,
+    openButton: d.openButton,
+    audience: audienceOf(d),
+    channels: d.channels,
+    ...(sms ? { smsText: d.smsText } : {}),
+    ...(email ? { emailSubject: d.emailSubject } : {}),
+    claimLink: d.claimLink && onlyTelegram(d.channels),
+    test,
+    ...(test && sms && d.testPhone.trim() ? { testPhone: d.testPhone.trim() } : {}),
+    ...(test && email && d.testEmail.trim() ? { testEmail: d.testEmail.trim() } : {}),
+  }
+}
+
+type PreviewState = { kind: 'idle' } | { kind: 'loading' } | { kind: 'ready'; p: BroadcastPreview } | { kind: 'missing' } | { kind: 'error'; message: string }
+
+/**
+ * Live counts per channel from POST /broadcasts/preview, a moment after the
+ * form stops changing. Only the audience and channels matter for the counts,
+ * so a stand-in text is sent while the message is still being written.
+ */
+function usePreview(d: Draft, enabled: boolean): PreviewState {
+  const [state, setState] = useState<PreviewState>({ kind: 'idle' })
+  const seq = useRef(0)
+  const probe = JSON.stringify({ audience: audienceOf(d), channels: d.channels, sms: d.channels.includes('sms') ? d.smsText : '', claim: d.claimLink })
+  useEffect(() => {
+    if (!enabled) return
+    const sent: unknown = JSON.parse(probe)
+    const base = sent as { audience: unknown; channels: BroadcastChannel[]; sms: string; claim: boolean }
+    const parsed = broadcastBody.safeParse({
+      text: 'Preview',
+      audience: base.audience,
+      channels: base.channels,
+      smsText: base.channels.includes('sms') ? base.sms || 'Preview' : undefined,
+      emailSubject: base.channels.includes('email') ? 'Preview' : undefined,
+      claimLink: base.claim && onlyTelegram(base.channels),
+    })
+    if (!parsed.success) {
+      setState({ kind: 'idle' })
+      return
+    }
+    const mine = ++seq.current
+    const t = window.setTimeout(() => {
+      setState({ kind: 'loading' })
+      bcApi.preview(parsed.data).then(
+        (p) => mine === seq.current && setState({ kind: 'ready', p }),
+        (e: unknown) => {
+          if (mine !== seq.current) return
+          // 404: this server has no preview route yet; the form still works without counts
+          if (isApiError(e, 'NOT_FOUND')) setState({ kind: 'missing' })
+          else setState({ kind: 'error', message: errorMessage(e) })
+        },
+      )
+    }, 600)
+    return () => window.clearTimeout(t)
+  }, [probe, enabled])
+  return state
 }
 
 function Broadcasts({ canSend }: { canSend: boolean }) {
@@ -104,9 +197,13 @@ function Broadcasts({ canSend }: { canSend: boolean }) {
   const [d, setD] = useState<Draft>(blank)
   const [problems, setProblems] = useState<Record<string, string>>({})
   const [done, setDone] = useState<string | null>(null)
+  const preview = usePreview(d, canSend)
+  const counts = preview.kind === 'ready' ? preview.p.recipients : null
+  const sms = smsInfo(d.smsText)
+  const smsUnitsNow = counts ? (d.smsText.trim() ? sms.pages * counts.sms : 0) : null
 
   const parse = (test: boolean) => {
-    const parsed = broadcastBody.safeParse({ title: d.title, text: d.text, openButton: d.openButton, audience: audienceOf(d), test })
+    const parsed = broadcastBody.safeParse(bodyOf(d, test))
     if (!parsed.success) {
       const p = problemsOf(parsed.error.issues)
       for (const k of Object.keys(p)) {
@@ -114,7 +211,7 @@ function Broadcasts({ canSend }: { canSend: boolean }) {
         if (friendly) p[k] = friendly
         // One bad entry in the list: name it
         const item = /^audience\.users\.(\d+)$/.exec(k)
-        if (item) p['audience.users'] ??= `"${splitUsers(d.users)[Number(item[1])] ?? ''}" is not a username or Telegram id`
+        if (item) p['audience.users'] ??= `"${splitUsers(d.users)[Number(item[1])] ?? ''}" is not a player handle`
       }
       setProblems(p)
       return null
@@ -123,15 +220,31 @@ function Broadcasts({ canSend }: { canSend: boolean }) {
     return parsed.data
   }
 
+  const toggleChannel = (c: BroadcastChannel, on: boolean) => {
+    const channels = BROADCAST_CHANNELS.filter((x) => (x === c ? on : d.channels.includes(x)))
+    setD({ ...d, channels, claimLink: onlyTelegram(channels) ? d.claimLink : false })
+  }
+
   const send = async (test: boolean) => {
     setDone(null)
     const body = parse(test)
     if (!body) return
-    if (!test && !(await askConfirm(`Send this message to ${audienceLabel(d)}? You can cancel what has not been sent yet, but delivered messages stay delivered.`, 'Send now'))) return
+    if (!test) {
+      const lines = d.channels.map((c) => {
+        const n = counts ? fmt(counts[c]) : 'an unknown number of'
+        return c === 'sms' ? `${CHANNEL_LABELS[c]}: ${n} people, ${smsUnitsNow !== null ? fmt(smsUnitsNow) : '?'} SMS units (${sms.pages} per message)` : `${CHANNEL_LABELS[c]}: ${n} people`
+      })
+      const warn = preview.kind === 'ready' && preview.p.warnings.length ? ` Note: ${preview.p.warnings.join(' ')}` : ''
+      const sure = await askConfirm(
+        `Send to ${audienceLabel(d)}? ${lines.join('. ')}.${d.claimLink ? ' Each Telegram message carries that person\'s own account link.' : ''}${warn} You can stop what has not gone out yet; delivered messages stay delivered.`,
+        'Send now',
+      )
+      if (!sure) return
+    }
     const b = await action.run(() => adminCall<AdminBroadcast>('POST', '/broadcasts', body))
     if (!b) return
     if (test) {
-      setDone('Test queued for your own Telegram chat. It arrives within a few seconds.')
+      setDone(`Test queued, only to you, on: ${d.channels.map((c) => CHANNEL_LABELS[c]).join(', ')}. It arrives within a minute.`)
     } else {
       setDone(`Sending to ${b.audienceLabel}. Progress shows below.`)
       setD(blank)
@@ -148,10 +261,12 @@ function Broadcasts({ canSend }: { canSend: boolean }) {
     }
   }
 
+  const hasSms = d.channels.includes('sms')
+  const hasEmail = d.channels.includes('email')
   return (
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <div className="grid content-start gap-4">
-        <Card title="New announcement" subtitle="Sent by the bot to each player's private chat. Plain text; line breaks are kept.">
+        <Card title="New announcement" subtitle="Goes on the channels you tick, to everyone in the audience who can be reached on each. Plain text; line breaks are kept.">
           {!canSend && <Notice className="mb-3">Your role can read messages but not send them.</Notice>}
           <Err message={action.error} />
           {done && (
@@ -160,15 +275,74 @@ function Broadcasts({ canSend }: { canSend: boolean }) {
             </Notice>
           )}
           <div className="grid gap-3">
+            <Field group label="Send on" error={problems.channels}>
+              <div className="grid gap-1.5 sm:grid-cols-2">
+                {BROADCAST_CHANNELS.map((c) => (
+                  <Check key={c} checked={d.channels.includes(c)} disabled={!canSend} onChange={(on) => toggleChannel(c, on)}>
+                    <span className="font-semibold">{CHANNEL_LABELS[c]}</span>
+                    <span className="ml-1.5 text-[12px] text-neutral-500">
+                      {counts ? `${fmt(counts[c])} ${counts[c] === 1 ? 'person' : 'people'}` : preview.kind === 'loading' ? 'counting...' : ''}
+                    </span>
+                  </Check>
+                ))}
+              </div>
+            </Field>
+            {preview.kind === 'missing' && <p className="text-[12px] text-neutral-500">This server cannot count recipients yet; the counts appear once it can.</p>}
+            {preview.kind === 'error' && <Err message={`Could not count recipients: ${preview.message}`} />}
+            {preview.kind === 'ready' && preview.p.warnings.length > 0 && (
+              <Notice>
+                {preview.p.warnings.map((w) => (
+                  <span key={w} className="block">
+                    {w}
+                  </span>
+                ))}
+              </Notice>
+            )}
             <Field label="Title (optional, shown in bold)" aside={`${d.title.length}/120`} error={problems.title}>
               <TextInput value={d.title} maxLength={120} disabled={!canSend} onChange={(e) => setD({ ...d, title: e.target.value })} />
             </Field>
-            <Field label="Message" aside={`${d.text.length}/3500`} error={problems.text}>
+            <Field label={hasEmail ? 'Message (in the app, on Telegram and in the email)' : 'Message'} aside={`${d.text.length}/3500`} error={problems.text}>
               <TextArea className="min-h-32" value={d.text} maxLength={3500} disabled={!canSend} onChange={(e) => setD({ ...d, text: e.target.value })} />
             </Field>
+            {hasEmail && (
+              <Field label="Email subject" aside={`${d.emailSubject.length}/150`} error={problems.emailSubject}>
+                <TextInput value={d.emailSubject} maxLength={150} disabled={!canSend} onChange={(e) => setD({ ...d, emailSubject: e.target.value })} />
+              </Field>
+            )}
+            {hasSms && (
+              <Field
+                label="Text message (SMS)"
+                aside={`${sms.length}/${sms.encoding === 'gsm7' ? SMS_MAX_CHARS : 201} · ${sms.pages} ${sms.pages === 1 ? 'page' : 'pages'}${smsUnitsNow !== null ? ` · ${fmt(smsUnitsNow)} units` : ''}`}
+                error={problems.smsText}
+                hint={
+                  sms.nonGsm
+                    ? `"${sms.nonGsm}" makes every page hold ${sms.perPage} characters instead of 153 to 160. Replace it to send cheaper.`
+                    : 'Written for SMS: short and plain. 160 characters is one page; longer texts use 153 per page, at most three pages.'
+                }
+              >
+                <TextArea
+                  value={d.smsText}
+                  maxLength={SMS_MAX_CHARS}
+                  disabled={!canSend}
+                  onChange={(e) => setD({ ...d, smsText: e.target.value })}
+                  invalid={!!problems.smsText || sms.pages > SMS_MAX_PAGES}
+                />
+                {d.text.trim() && !d.smsText.trim() && canSend && (
+                  <Button size="sm" variant="ghost" className="justify-self-start" onClick={() => setD({ ...d, smsText: gsmSafe(d.text).slice(0, SMS_MAX_CHARS) })}>
+                    Start from the message
+                  </Button>
+                )}
+              </Field>
+            )}
             <Check checked={d.openButton} disabled={!canSend} onChange={(openButton) => setD({ ...d, openButton })}>
-              Add an "Open Raffle Win" button under the message
+              Add an "Open Raffle Win" button (a link in SMS and email)
             </Check>
+            {onlyTelegram(d.channels) && (
+              <Check checked={d.claimLink} disabled={!canSend} onChange={(claimLink) => setD({ ...d, claimLink })}>
+                Include each person's account link, so they can set a password and move off Telegram
+              </Check>
+            )}
+            {problems.claimLink && <Err message={problems.claimLink} />}
             <Field group label="Who gets it">
               <Segmented<AudienceType>
                 size="sm"
@@ -178,6 +352,8 @@ function Broadcasts({ canSend }: { canSend: boolean }) {
                   { value: 'all', label: 'Everyone' },
                   { value: 'no_phone', label: 'No phone yet' },
                   { value: 'inactive', label: 'Inactive' },
+                  { value: 'has_balance', label: 'Holds Raffs' },
+                  { value: 'telegram_unclaimed', label: 'Not claimed yet' },
                   { value: 'users', label: 'Specific players' },
                 ]}
               />
@@ -190,13 +366,30 @@ function Broadcasts({ canSend }: { canSend: boolean }) {
             {d.audience === 'users' && (
               <Field
                 label="Players"
-                hint="Usernames (with or without @) or Telegram ids, separated by commas, spaces or new lines. Up to 500."
+                hint="Usernames (with or without @), phone numbers, emails or player ids, separated by commas, spaces or new lines. Up to 500."
                 error={problems['audience.users'] ?? problems.audience}
               >
-                <TextArea value={d.users} disabled={!canSend} placeholder="@ada_obi, @tunde, 123456789" onChange={(e) => setD({ ...d, users: e.target.value })} />
+                <TextArea value={d.users} disabled={!canSend} placeholder="@ada_obi, 08030000000, tunde@example.com" onChange={(e) => setD({ ...d, users: e.target.value })} />
               </Field>
             )}
-            <p className="text-[12px] text-neutral-500">Players who blocked the bot or are suspended are left out. Reminder opt-outs do not apply to announcements.</p>
+            <p className="text-[12px] text-neutral-500">
+              Suspended players, and anyone who cannot be reached on a channel (no verified phone, no verified email, blocked the Telegram bot), are left out of that channel. Reminder opt-outs do not apply to announcements.
+            </p>
+            {canSend && (hasSms || hasEmail) && (
+              <div className="grid gap-3 rounded-lg border border-dashed border-black/25 p-3 sm:grid-cols-2">
+                <p className="text-[12px] text-neutral-600 sm:col-span-2">Where a test goes. Left empty, it goes to the phone or email on your own admin account.</p>
+                {hasSms && (
+                  <Field label="Test SMS to (optional)" error={problems.testPhone}>
+                    <TextInput inputMode="tel" placeholder="0803 000 0000" value={d.testPhone} onChange={(e) => setD({ ...d, testPhone: e.target.value })} />
+                  </Field>
+                )}
+                {hasEmail && (
+                  <Field label="Test email to (optional)" error={problems.testEmail}>
+                    <TextInput inputMode="email" placeholder="you@example.com" value={d.testEmail} onChange={(e) => setD({ ...d, testEmail: e.target.value })} />
+                  </Field>
+                )}
+              </div>
+            )}
             {canSend && (
               <div className="flex flex-wrap gap-2">
                 <Button busy={action.busy} onClick={() => void send(true)}>
@@ -269,6 +462,15 @@ function BroadcastRow({ b, canCancel, busy, onCancel }: { b: AdminBroadcast; can
         <span className="text-neutral-600">to {b.audienceLabel}</span>
         <span className="ml-auto text-neutral-500">{when(b.createdAt)}</span>
       </div>
+      <div className="mt-1 flex flex-wrap gap-1">
+        {(b.channels ?? []).map((c) => (
+          <Badge key={c} tone="muted">
+            {CHANNEL_LABELS[c]}
+            {b.byChannel?.[c] ? ` ${fmt(b.byChannel[c].sent)}/${fmt(b.byChannel[c].total)}` : ''}
+          </Badge>
+        ))}
+        {b.claimLink && <Badge tone="dashed">with account links</Badge>}
+      </div>
       {b.title && <p className="mt-1.5 font-bold [overflow-wrap:anywhere]">{b.title}</p>}
       <p className="mt-0.5 line-clamp-2 whitespace-pre-line text-neutral-700 [overflow-wrap:anywhere]">{b.text}</p>
       <Bar className="mt-2" value={b.total ? finished / b.total : b.status === 'done' ? 1 : 0} />
@@ -284,7 +486,7 @@ function BroadcastRow({ b, canCancel, busy, onCancel }: { b: AdminBroadcast; can
         {b.pending > 0 && <span>{fmt(b.pending)} waiting</span>}
         {b.skipped > 0 && (
           // Never attempted, so not a failure: the broadcast was stopped, or the player blocked the bot or is suspended
-          <span title={stopped ? 'Not sent: the broadcast was stopped, or the player blocked the bot or is suspended' : 'Not sent: the player blocked the bot or is suspended'}>
+          <span title={stopped ? 'Not sent: the announcement was stopped, or the person could not be reached on that channel or is suspended' : 'Not sent: the person could not be reached on that channel or is suspended'}>
             {fmt(b.skipped)} {stopped ? 'not sent (stopped)' : 'skipped (unreachable)'}
           </span>
         )}
@@ -304,11 +506,11 @@ function BroadcastRow({ b, canCancel, busy, onCancel }: { b: AdminBroadcast; can
   )
 }
 
-/** Roughly how the message looks in Telegram. */
+/** Roughly how the message looks in a chat or the inbox. */
 function Preview({ d }: { d: Draft }) {
   const empty = !d.title.trim() && !d.text.trim()
   return (
-    <Card title="Preview" subtitle="Roughly how it looks in the player's chat.">
+    <Card title="Preview" subtitle="Roughly how it looks in the inbox or a Telegram chat.">
       <div className="rounded-xl bg-neutral-100 p-3">
         <div className="max-w-[420px] rounded-2xl rounded-bl-md bg-white px-3.5 py-2.5 text-[14px] leading-snug shadow-[0_1px_1px_rgba(0,0,0,0.12)]">
           {empty ? (
@@ -353,8 +555,9 @@ type Status = '' | AdminNotification['status']
 function Outbox() {
   const [kind, setKind] = useState<'' | NotificationKind>('')
   const [status, setStatus] = useState<Status>('')
+  const [channel, setChannel] = useState<'' | NotificationChannel>('')
   const [round, setRound] = useState(0)
-  const query = new URLSearchParams({ ...(kind ? { kind } : {}), ...(status ? { status } : {}) }).toString()
+  const query = new URLSearchParams({ ...(kind ? { kind } : {}), ...(status ? { status } : {}), ...(channel ? { channel } : {}) }).toString()
   return (
     <>
       <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -362,6 +565,14 @@ function Outbox() {
           {KINDS.map((k) => (
             <option key={k.value} value={k.value}>
               {k.label}
+            </option>
+          ))}
+        </Select>
+        <Select className="w-auto min-w-36" value={channel} onChange={(e) => setChannel(e.target.value as '' | NotificationChannel)} aria-label="Channel">
+          <option value="">Every channel</option>
+          {NOTIFICATION_CHANNELS.map((c) => (
+            <option key={c} value={c}>
+              {CHANNEL_LABELS[c]}
             </option>
           ))}
         </Select>
@@ -389,7 +600,7 @@ function OutboxList({ path }: { path: string }) {
       {!page.loaded ? (
         <Loading />
       ) : page.items.length === 0 ? (
-        <Empty title="No messages match">The bot has nothing in its outbox with these filters.</Empty>
+        <Empty title="No messages match">Nothing in the outbox matches these filters.</Empty>
       ) : (
         <ul className="divide-y divide-black/10 overflow-hidden rounded-xl border border-black/15 bg-white">
           {page.items.map((n) => (

@@ -1,7 +1,7 @@
 /**
  * Settings cards for the 19 Oct security rules:
- *   MyDevices  the devices this admin trusts (one tap in Telegram, password only
- *              in a browser) and taking that trust back;
+ *   MyDevices  the browsers this admin trusts (the admin password alone signs
+ *              in there) and taking that trust back;
  *   TeamRisk   asking to mark another admin at risk, or to clear it. Nothing
  *              happens until a second admin (not the one concerned) agrees in Approvals.
  */
@@ -25,7 +25,7 @@ export function MyDevices() {
   const action = useAction()
   const revoke = async (d: AdminDevice) => {
     const ok = await askConfirm(
-      d.current ? 'Stop trusting this device? You stay signed in now; the next sign-in takes the full checks.' : `Stop trusting ${d.label}? Its sessions end now.`,
+      d.current ? 'Stop trusting this browser? You stay signed in now; the next sign-in takes the full checks.' : `Stop trusting ${d.label}? Its sessions end now.`,
       'Stop trusting',
       true,
     )
@@ -34,20 +34,22 @@ export function MyDevices() {
   const active = data?.filter((d) => !d.revokedAt) ?? []
   const past = data?.filter((d) => d.revokedAt) ?? []
   return (
-    <Card title="My trusted devices" subtitle="A trusted device skips the full checks: one tap in Telegram, your password alone in a browser. A full sign-in trusts the device it happens on.">
+    <Card title="My trusted browsers" subtitle="A trusted browser asks only for your admin password. A full sign-in trusts the browser it happens on when you tick the box.">
       <Err message={error ?? action.error} />
       {!data ? (
         <Loading rows={2} />
       ) : active.length === 0 ? (
-        <Empty title="No trusted devices">Sign in with the full checks on a device to trust it.</Empty>
+        <Empty title="No trusted browsers">Sign in with the full checks and tick "Trust this browser" to add one.</Empty>
       ) : (
         <ul className="grid gap-2">
           {active.map((d) => (
             <li key={d.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-black/10 p-3">
-              {d.channel === 'telegram' ? <Smartphone size={16} /> : <Monitor size={16} />}
+              {/* Telegram devices (from the old Mini App) still list until revoked; this admin never offers them for sign-in */}
+              {d.channel === 'telegram' ? <Smartphone size={16} aria-label="Old Telegram device" /> : <Monitor size={16} />}
               <div className="min-w-0 flex-1">
                 <p className="flex flex-wrap items-center gap-1.5 font-semibold">
-                  {d.label} {d.current && <Badge tone="solid">this device</Badge>}
+                  {d.label} {d.current && <Badge tone="solid">this browser</Badge>}
+                  {d.channel === 'telegram' && <Badge tone="muted">old Telegram device</Badge>}
                 </p>
                 <p className="text-[12px] text-neutral-500">
                   Trusted {when(d.createdAt)} · last used {d.lastUsedAt ? relative(d.lastUsedAt) : 'not yet'}
@@ -112,7 +114,7 @@ export function TeamRisk() {
               <div className="min-w-0 flex-1">
                 <p className="flex flex-wrap items-center gap-1.5 font-semibold">
                   {m.name}
-                  <span className="text-[12px] font-normal text-neutral-500">{m.role.replace('_', ' ')}</span>
+                  <span className="text-[12px] font-normal text-neutral-500">{m.role.replace(/_/g, ' ')}</span>
                   {m.isMe && <Badge tone="muted">you</Badge>}
                   {m.status === 'disabled' && <Badge tone="dashed">disabled</Badge>}
                   {m.atRisk && <Badge tone="solid">at risk</Badge>}

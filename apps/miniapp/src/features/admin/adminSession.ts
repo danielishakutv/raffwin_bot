@@ -1,40 +1,44 @@
 /**
- * The admin session, in memory (never localStorage). A super admin's token is
- * also kept in Telegram's secure storage (phone Keychain / Keystore) so
- * closing and reopening the Mini App resumes it; the API then requires fresh
- * initData from the bound account (POST /auth/resume). Other roles, and
- * Telegram apps without secure storage, sign in again after closing. It starts from the one-time ticket on the bot's "Open admin"
- * button (?admin_ticket=...), exchanged together with this Mini App's signed
- * initData, so a ticket copied out of the chat is useless anywhere else.
+ * The admin session (docs/WEB-APP-SPEC.md 4.1, 5.5, 8.4). The admin is always
+ * a normal browser page now: there is no Telegram ticket, no resume with
+ * initData and no Telegram secure storage any more.
  *
- * In a normal browser (desktop) the admin signs in with the same secrets plus
- * a code from the bot instead (webLoginStart / webLoginVerify below).
+ * Signing in: the three secrets (master password, username, password), then a
+ * second step chosen by the server, strongest first: a code from the admin's
+ * authenticator app (or a recovery code), a code by email, a code from the old
+ * bot while it still runs, or setting up an authenticator right now.
  *
- * Trusted devices (19 Oct): a full sign-in trusts the device it happened on
- * and hands back a device secret. Kept here, it lets the next sign-in skip the
- * full checks: in Telegram one tap (signInWithDevice), in a browser the admin
- * password alone (browserDeviceSignIn). Locking the admin does not forget it;
- * the API refusing it does.
+ * Where things live:
+ *   the bearer token      memory, plus sessionStorage for this tab only, so a
+ *                         refresh keeps the session and closing the tab ends it;
+ *   a trusted browser     localStorage holds the device secret only, which on
+ *                         its own opens nothing: the admin password goes with it.
+ * Never localStorage for a token.
  */
 import { create } from 'zustand'
 import type { AdminLoginResponse, AdminMe, AdminResetInfo, AdminWebLoginChallenge } from '@raffwin/shared/admin-types'
 import { isApiErrorCode, type ApiErrorBody } from '@raffwin/shared'
 import { ApiError, errorMessage } from '@/api/errors'
 import { env } from '@/services/env'
-import { getWebApp } from '@/services/telegram'
+import { hasLinkToken, takeLinkToken } from '@/services/launch'
 
-/** The same three secrets as the bot sign-in (webLoginStartBody) */
+/** The three secrets of the first step (webLoginStartBody) */
 type WebLoginStartBody = { master: string; username: string; password: string }
+
+/** A sign-in answer; an enrolment during sign-in also carries the ten recovery codes, shown once */
+type LoginAnswer = AdminLoginResponse & { recoveryCodes?: string[] }
 
 interface AdminSessionState {
   token: string | null
   expiresAt: number | null
   idleMinutes: number | null
   me: AdminMe | null
-  /** Whether this session survives closing the Mini App, and if not, why */
+  /** What happens to this session on a refresh or when the tab closes */
   kept: string | null
-  /** Why the last unlock failed, shown on the admin screen */
+  /** Why the admin is locked, shown on the sign-in form */
   error: string | null
+  /** Recovery codes issued by an enrolment during sign-in: shown once, then dropped */
+  recoveryCodes: string[] | null
   set: (s: Partial<Omit<AdminSessionState, 'set' | 'clear'>>) => void
   clear: (error?: string | null) => void
 }
@@ -46,22 +50,23 @@ export const useAdminSession = create<AdminSessionState>((set) => ({
   me: null,
   kept: null,
   error: null,
+  recoveryCodes: null,
   set: (s) => set(s),
   clear: (error = null) => {
-    void forgetStored()
     forgetBrowser()
-    set({ token: null, expiresAt: null, idleMinutes: null, me: null, kept: null, error })
+    set({ token: null, expiresAt: null, idleMinutes: null, me: null, kept: null, error, recoveryCodes: null })
   },
 }))
 
-/* Browser (desktop) sign-in --------------------------------------------------
- * Outside Telegram the admin signs in with the same three secrets plus a
- * 6-digit code the bot sends to their bound Telegram account. The token is
- * kept in sessionStorage (this tab only, gone when it closes) so a refresh
- * keeps the session; never localStorage.
- * -------------------------------------------------------------------------- */
+/** Replaces the signed-in admin's own record (after /me/* answers with a fresh AdminMe) */
+export function setMe(me: AdminMe): void {
+  useAdminSession.getState().set({ me })
+}
+
+/* The browser session ----------------------------------------------------------- */
 
 const WEB_KEY = 'raffwin_admin_web_session'
+const KEPT = 'A refresh keeps you signed in; closing this tab locks the admin.'
 
 function forgetBrowser(): void {
   try {
@@ -75,37 +80,46 @@ function forgetBrowser(): void {
 function keepBrowser(login: AdminLoginResponse): string {
   try {
     sessionStorage.setItem(WEB_KEY, JSON.stringify({ token: login.token, expiresAt: login.expiresAt, idleMinutes: login.idleMinutes }))
-    return 'A refresh keeps you signed in; closing this tab locks the admin.'
+    return KEPT
   } catch (error) {
     console.warn('[admin] sessionStorage refused the browser session', error)
     return 'This browser blocks session storage, so a refresh locks the admin.'
   }
 }
 
-/** POST /auth/web/start: the three secrets; the bot sends a code to the admin's Telegram. */
-export async function webLoginStart(body: WebLoginStartBody): Promise<AdminWebLoginChallenge> {
-  return postOpen<AdminWebLoginChallenge>('/auth/web/start', body)
-}
-
-/** POST /auth/web/verify: the code from the bot. On success the admin is unlocked in this tab (and this browser trusted, if asked). */
-export async function webLoginVerify(challengeId: string, code: string, rememberDevice: boolean): Promise<void> {
-  const login = await postOpen<AdminLoginResponse>('/auth/web/verify', { challengeId, code, rememberDevice })
-  const trusted = login.deviceToken ? keepBrowserDevice(login.deviceToken, login.admin.name) : null
-  acceptBrowser(login, trusted)
-}
-
-function acceptBrowser(login: AdminLoginResponse, note: string | null): void {
+function accept(login: LoginAnswer, note: string | null): void {
   useAdminSession.getState().set({
     token: login.token,
     expiresAt: login.expiresAt,
     idleMinutes: login.idleMinutes,
     me: login.admin,
     error: null,
+    recoveryCodes: login.recoveryCodes && login.recoveryCodes.length > 0 ? login.recoveryCodes : null,
     kept: [keepBrowser(login), note].filter(Boolean).join(' '),
   })
 }
 
-/* Trusted browser ------------------------------------------------------------ */
+/** POST /auth/web/start: the three secrets. The answer names the second step. */
+export async function webLoginStart(body: WebLoginStartBody): Promise<AdminWebLoginChallenge> {
+  return postOpen<AdminWebLoginChallenge>('/auth/web/start', body)
+}
+
+/** The second step: the 6 digits (authenticator, email, bot or a new authenticator), or a recovery code */
+export type SecondStepAnswer = { code: string } | { recoveryCode: string }
+
+/** POST /auth/web/verify. On success the admin is unlocked in this tab (and this browser trusted, if asked). */
+export async function webLoginVerify(challengeId: string, answer: SecondStepAnswer, rememberDevice: boolean): Promise<void> {
+  const login = await postOpen<LoginAnswer>('/auth/web/verify', { challengeId, ...answer, rememberDevice })
+  const trusted = login.deviceToken ? keepBrowserDevice(login.deviceToken, login.admin.name) : null
+  accept(login, trusted)
+}
+
+/** The recovery codes of an enrolment have been saved: stop showing them */
+export function dropRecoveryCodes(): void {
+  useAdminSession.getState().set({ recoveryCodes: null })
+}
+
+/* Trusted browser ------------------------------------------------------------------ */
 
 const WEB_DEVICE_KEY = 'raffwin_admin_device_web'
 
@@ -151,8 +165,8 @@ export async function browserDeviceSignIn(password: string): Promise<void> {
   const device = browserDevice()
   if (!device) throw new ApiError('AUTH_INVALID', 'This browser is not trusted. Use the full sign-in.')
   try {
-    const login = await postOpen<AdminLoginResponse>('/auth/device/browser', { deviceToken: device.token, password })
-    acceptBrowser(login, null)
+    const login = await postOpen<LoginAnswer>('/auth/device/browser', { deviceToken: device.token, password })
+    accept(login, null)
   } catch (error) {
     // "Wrong password, N tries left" keeps the trust; anything else from the API means it is gone
     if (error instanceof ApiError && error.code === 'AUTH_INVALID' && !/tries? left/.test(error.message)) forgetBrowserDevice()
@@ -160,9 +174,33 @@ export async function browserDeviceSignIn(password: string): Promise<void> {
   }
 }
 
-/** Unauthenticated POST (sign-in steps): errors are thrown for the form, the session is not touched. */
+/**
+ * The Telegram trusted device is gone with the Mini App. Kept so older callers
+ * compile: there is never a Telegram device to use.
+ */
+export async function hasTrustedDevice(): Promise<boolean> {
+  return false
+}
+
+/** See hasTrustedDevice: always false, nothing is sent */
+export async function signInWithDevice(): Promise<boolean> {
+  return false
+}
+
+/** The Telegram resume is gone (spec 5.5: always browser mode). Always false. */
+export async function resumeStored(): Promise<boolean> {
+  return false
+}
+
+/** The bot's ?admin_ticket= link is no longer offered (spec 4.1). Always false. */
+export async function unlockFromUrl(): Promise<boolean> {
+  return false
+}
+
+/* Requests ------------------------------------------------------------------------- */
+
+/** Unauthenticated POST (sign-in and reset steps): errors are thrown for the form, the session is not touched. */
 async function postOpen<T>(path: string, body: unknown): Promise<T> {
-  if (!env.apiUrl) throw new ApiError('NOT_READY', 'This build runs without the Raffle Win API (demo), so the admin cannot sign in here.')
   let res: Response
   try {
     res = await fetch(`${env.apiUrl}/admin/v1${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
@@ -202,7 +240,7 @@ export async function resumeBrowser(): Promise<boolean> {
   useAdminSession.getState().set({ token: stored.token, expiresAt: stored.expiresAt, idleMinutes, error: null })
   try {
     const me = await adminCall<AdminMe>('GET', '/me')
-    useAdminSession.getState().set({ me, kept: 'A refresh keeps you signed in; closing this tab locks the admin.' })
+    useAdminSession.getState().set({ me, kept: KEPT })
     return true
   } catch (error) {
     // A 401 already cleared the session with its reason; anything else is shown on the sign-in form
@@ -214,247 +252,69 @@ export async function resumeBrowser(): Promise<boolean> {
   }
 }
 
-const STORE_KEY = 'raffwin_admin_session'
-const STORE_TIMEOUT_MS = 3000
-
-function secureStorage() {
-  const app = getWebApp()
-  return app?.isVersionAtLeast?.('9.0') ? (app.SecureStorage ?? null) : null
-}
-
-/** Wraps one callback-style call; a client that never calls back counts as an error, not a hang. */
-function call<T>(run: (done: (error: string | null, value?: T) => void) => void): Promise<{ error: string | null; value: T | null }> {
-  return new Promise((resolve) => {
-    const timer = window.setTimeout(() => resolve({ error: 'NO_RESPONSE', value: null }), STORE_TIMEOUT_MS)
-    try {
-      run((error, value) => {
-        window.clearTimeout(timer)
-        resolve({ error, value: value ?? null })
-      })
-    } catch (error) {
-      window.clearTimeout(timer)
-      resolve({ error: error instanceof Error ? error.message : String(error), value: null })
-    }
-  })
-}
-
-/** Returns what to tell the admin about keeping the session after the Mini App closes. */
-async function keep(login: AdminLoginResponse): Promise<string> {
-  if (login.admin.atRisk) return 'Your account is marked at risk, so closing the app locks the admin.'
-  if (login.admin.role !== 'super_admin') return 'Closing the app locks the admin.'
-  const store = secureStorage()
-  if (!store) return 'This Telegram app has no secure storage, so closing it locks the admin. Update Telegram to stay signed in.'
-  const r = await call<boolean>((done) => store.setItem(STORE_KEY, JSON.stringify({ token: login.token, expiresAt: login.expiresAt }), done))
-  if (r.error) {
-    console.warn('[admin] secure storage refused the session', r.error)
-    return `Could not keep the session on this phone (${r.error}), so closing the app locks the admin.`
-  }
-  return 'Stays unlocked on this phone after closing the app.'
-}
-
-async function forgetStored(): Promise<void> {
-  const store = secureStorage()
-  if (!store) return
-  const r = await call<boolean>((done) => store.removeItem(STORE_KEY, done))
-  if (r.error) console.warn('[admin] could not remove the stored session', r.error)
-}
-
-async function accept(login: AdminLoginResponse): Promise<void> {
-  useAdminSession.getState().set({ token: login.token, expiresAt: login.expiresAt, idleMinutes: login.idleMinutes, me: login.admin, error: null, kept: null })
-  const notes = [await keep(login)]
-  if (login.deviceToken) notes.push(await keepDevice(login.deviceToken))
-  useAdminSession.getState().set({ kept: notes.join(' ') })
-}
-
-/* Trusted Telegram device ------------------------------------------------------
- * The secret goes to Telegram's secure storage (Keychain / Keystore) where the
- * app has it, otherwise to its device storage (desktop apps). Either way it
- * only works together with fresh initData from the admin's bound account.
- * -------------------------------------------------------------------------- */
-
-const DEVICE_KEY = 'raffwin_admin_device'
-
-function deviceStores() {
-  const app = getWebApp()
-  if (!app?.isVersionAtLeast?.('9.0')) return []
-  return [app.SecureStorage, app.DeviceStorage].filter((s): s is NonNullable<typeof s> => !!s)
-}
-
-async function keepDevice(token: string): Promise<string> {
-  for (const store of deviceStores()) {
-    const r = await call<boolean>((done) => store.setItem(DEVICE_KEY, token, done))
-    if (!r.error) return 'This device is now trusted: next time one tap opens the admin.'
-    console.warn('[admin] a Telegram storage refused the trusted device', r.error)
-  }
-  return 'This Telegram app cannot store a trusted device, so the full sign-in stays. Update Telegram to fix that.'
-}
-
-async function readDevice(): Promise<string | null> {
-  for (const store of deviceStores()) {
-    const r = await call<string | null>((done) => store.getItem(DEVICE_KEY, done))
-    if (r.error) {
-      console.warn('[admin] could not read the trusted device', r.error)
-      continue
-    }
-    if (r.value) return r.value
-  }
-  return null
-}
-
-async function forgetDevice(): Promise<void> {
-  for (const store of deviceStores()) {
-    const r = await call<boolean>((done) => store.removeItem(DEVICE_KEY, done))
-    if (r.error) console.warn('[admin] could not forget the trusted device', r.error)
-  }
-}
-
-/** Whether this Telegram app holds a trusted-device secret. */
-export async function hasTrustedDevice(): Promise<boolean> {
-  return (await readDevice()) !== null
-}
-
-/**
- * One tap: the trusted-device secret + this launch's initData. Resolves true
- * when the admin is unlocked, false when this device holds no secret. A refusal
- * throws with the API's reason, and a refused secret is forgotten here.
- */
-export async function signInWithDevice(): Promise<boolean> {
-  const deviceToken = await readDevice()
-  const initData = getWebApp()?.initData
-  if (!deviceToken || !initData || !env.apiUrl) return false
-  try {
-    const res = await fetch(`${env.apiUrl}/admin/v1/auth/device/telegram`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ deviceToken, initData }),
-    })
-    await accept(await parse<AdminLoginResponse>(res))
-    return true
-  } catch (error) {
-    if (error instanceof ApiError && error.code === 'AUTH_INVALID') await forgetDevice()
-    throw error
-  }
-}
-
-/**
- * Mini App reopened: a stored super admin session resumes if the API accepts
- * it with this launch's initData. Returns true when it did.
- */
-export async function resumeStored(): Promise<boolean> {
-  const store = secureStorage()
-  const initData = getWebApp()?.initData
-  if (!store || !initData) return false
-  const r = await call<string | null>((done) => store.getItem(STORE_KEY, done))
-  if (r.error) {
-    console.warn('[admin] could not read the stored session', r.error)
-    return false
-  }
-  if (!r.value) return false
-  let stored: { token?: unknown; expiresAt?: unknown }
-  try {
-    stored = JSON.parse(r.value) as typeof stored
-  } catch (error) {
-    console.warn('[admin] stored session unreadable; removing it', error)
-    await forgetStored()
-    return false
-  }
-  if (typeof stored.token !== 'string' || typeof stored.expiresAt !== 'number' || stored.expiresAt <= Date.now()) {
-    await forgetStored()
-    return false
-  }
-  try {
-    const res = await fetch(`${env.apiUrl}/admin/v1/auth/resume`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${stored.token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ initData }),
-    })
-    await accept(await parse<AdminLoginResponse>(res))
-    return true
-  } catch (error) {
-    if (error instanceof ApiError && error.code === 'AUTH_INVALID') {
-      // Ended on the server (idle, expired, locked elsewhere): say so on the admin screen
-      useAdminSession.getState().clear(error.message)
-    } else {
-      // Network trouble: keep the stored token for the next open
-      console.warn('[admin] could not resume the stored session', error)
-    }
-    return false
-  }
-}
-
 async function parse<T>(res: Response): Promise<T> {
   if (res.status === 204) return undefined as T
-  const body = (await res.json().catch(() => null)) as unknown
+  let body: unknown = null
+  try {
+    body = await res.json()
+  } catch (error) {
+    // Not JSON (a proxy page, an empty body): classified below by the status
+    if (res.ok) console.warn('[admin] the admin API answered without JSON', res.status, error)
+  }
   if (res.ok) return body as T
   const err = (body as Partial<ApiErrorBody> | null)?.error
   if (err && isApiErrorCode(err.code)) throw new ApiError(err.code, err.message, { fields: err.fields, requestId: err.requestId })
+  if (res.status === 404) throw new ApiError('NOT_FOUND', 'This server does not have that part of the admin yet.')
   throw new ApiError('SERVER_ERROR', `The admin API had a problem (HTTP ${res.status}).`)
 }
 
-/* Forgotten password: the bot's "Reset password" button (?admin_reset=...) */
+/* Forgotten password: a one-time link by email (spec 4.1, 8.1.13) ------------------ *
+ * The link is <admin>/reset#t=<token>. services/launch.ts takes the #t= part off
+ * the address before anything renders; this takes it from there.                    */
 
 let pendingReset: string | null = null
 
-/** Takes ?admin_reset= off the address at once and keeps it in memory for the reset page; true if there was one. */
+/** The reset page's own path: /reset on the admin host, /admin/reset on the player host */
+function isResetPath(pathname: string): boolean {
+  return /^(?:\/admin)?\/reset\/?$/.test(pathname)
+}
+
+/**
+ * True when this page was opened from a reset link: the token moves into
+ * memory and the address becomes the admin's home, so a refresh shows the
+ * sign-in rather than a reset page with no token.
+ */
 export function takeResetFromUrl(): boolean {
-  const url = new URL(window.location.href)
-  const token = url.searchParams.get('admin_reset')
-  if (!token) return false
-  url.searchParams.delete('admin_reset')
-  window.history.replaceState(null, '', url.toString())
-  pendingReset = token
+  const { pathname } = window.location
+  if (!isResetPath(pathname)) return false
+  if (hasLinkToken()) pendingReset = takeLinkToken()
+  window.history.replaceState(window.history.state, '', pathname.startsWith('/admin') ? '/admin' : '/')
+  // A /reset address without a token still opens the reset page, which says the link is incomplete
   return true
 }
 
 export const hasPendingReset = () => pendingReset !== null
 
-async function resetPost<T>(path: string, body: Record<string, unknown>): Promise<T> {
-  const initData = getWebApp()?.initData
-  if (!pendingReset) throw new ApiError('AUTH_INVALID', 'Open the "Reset password" button from the bot again.')
-  if (!initData) throw new ApiError('AUTH_INVALID', 'Open the reset button from the bot inside Telegram.')
-  const res = await fetch(`${env.apiUrl}/admin/v1${path}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ token: pendingReset, initData, ...body }),
-  })
-  return parse<T>(res)
+/** POST /auth/reset/request: always answered the same way, whether or not the username exists */
+export async function requestReset(username: string): Promise<void> {
+  await postOpen<unknown>('/auth/reset/request', { username })
 }
 
-export const checkReset = () => resetPost<AdminResetInfo>('/auth/reset/check', {})
+/** POST /auth/reset/check: who the link is for, and whether an authenticator code is needed */
+export async function checkReset(): Promise<AdminResetInfo> {
+  if (!pendingReset) throw new ApiError('AUTH_INVALID', 'This reset link is incomplete. Open it again from the email, or ask for a new one.')
+  return postOpen<AdminResetInfo>('/auth/reset/check', { token: pendingReset })
+}
 
-/** Sets the new password(s); the link is used up whatever the outcome of a later step. */
-export async function completeReset(body: { password?: string; master?: string }): Promise<{ passwordChanged: boolean; masterChanged: boolean }> {
-  const done = await resetPost<{ passwordChanged: boolean; masterChanged: boolean }>('/auth/reset', body)
+/** POST /auth/reset/complete: the new password(s), with an authenticator or recovery code when the account has one */
+export async function completeReset(body: { password?: string; master?: string; totp?: string; recoveryCode?: string }): Promise<{ passwordChanged: boolean; masterChanged: boolean }> {
+  if (!pendingReset) throw new ApiError('AUTH_INVALID', 'This reset link is incomplete. Open it again from the email, or ask for a new one.')
+  const done = await postOpen<{ passwordChanged: boolean; masterChanged: boolean }>('/auth/reset/complete', { token: pendingReset, ...body })
   pendingReset = null
   return done
 }
 
-/** Takes ?admin_ticket= off the address at once (it must not linger), then exchanges it. */
-export async function unlockFromUrl(): Promise<boolean> {
-  const url = new URL(window.location.href)
-  const ticket = url.searchParams.get('admin_ticket')
-  if (!ticket) return false
-  url.searchParams.delete('admin_ticket')
-  window.history.replaceState(null, '', url.toString())
-
-  const initData = getWebApp()?.initData
-  if (!initData) {
-    useAdminSession.getState().clear('Open the admin button from the bot inside Telegram.')
-    return true
-  }
-  try {
-    const res = await fetch(`${env.apiUrl}/admin/v1/auth/ticket`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      // A full sign-in trusts this device (Settings > My devices takes that back)
-      body: JSON.stringify({ ticket, initData, rememberDevice: true, platform: getWebApp()?.platform }),
-    })
-    await accept(await parse<AdminLoginResponse>(res))
-  } catch (error) {
-    useAdminSession.getState().clear(error instanceof Error ? error.message : 'Could not unlock the admin.')
-  }
-  return true
-}
+/* Signed-in requests --------------------------------------------------------------- */
 
 /** An authenticated admin request; a 401 ends the session with the reason shown. */
 export async function adminCall<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -471,9 +331,26 @@ export async function adminFetchBlob(path: string, body: unknown): Promise<Blob>
   return send<Blob>('POST', path, { type: 'application/json', data: JSON.stringify(body) }, true)
 }
 
+/**
+ * GET a file (the CSV exports) and save it. A plain link cannot carry the
+ * bearer token, so the file is fetched here and handed to the browser.
+ */
+export async function adminDownload(path: string, filename: string): Promise<void> {
+  const blob = await send<Blob>('GET', path, undefined, true)
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  // Give the browser a moment to start the download before the address is released
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+}
+
 async function send<T>(method: string, path: string, body?: { type: string; data: BodyInit }, asBlob = false): Promise<T> {
   const { token } = useAdminSession.getState()
-  if (!token) throw new ApiError('AUTH_INVALID', getWebApp()?.initData ? 'The admin is locked. Sign in from the bot again.' : 'The admin is locked. Sign in again.')
+  if (!token) throw new ApiError('AUTH_INVALID', 'The admin is locked. Sign in again.')
   let res: Response
   try {
     res = await fetch(`${env.apiUrl}/admin/v1${path}`, {
@@ -490,6 +367,11 @@ async function send<T>(method: string, path: string, body?: { type: string; data
     return await parse<T>(res)
   } catch (error) {
     if (error instanceof ApiError && error.code === 'AUTH_INVALID') useAdminSession.getState().clear(error.message)
+    // The third "Not now" was used: only My account works until an authenticator is set up (spec 8.4.4)
+    if (error instanceof ApiError && error.code === 'TOTP_REQUIRED') {
+      const { me } = useAdminSession.getState()
+      if (me && !me.protect.mustEnrol) setMe({ ...me, protect: { ...me.protect, show: true, mustEnrol: true } })
+    }
     throw error
   }
 }

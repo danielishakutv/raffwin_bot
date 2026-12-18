@@ -1,4 +1,4 @@
-/** Questions asked in the admin's own sheet (window.prompt and confirm are unreliable in Telegram's webview). */
+/** Questions asked in the admin's own sheet (window.prompt and confirm look different in every browser and can be blocked). */
 import { create } from 'zustand'
 
 export interface AskOptions {
@@ -29,7 +29,7 @@ export function askText(label: string, options: AskOptions = {}): Promise<string
   return new Promise((resolve) => useAsk.setState({ label, options, resolve }))
 }
 
-/** Yes or no, in the same sheet (window.confirm is unreliable in Telegram too). */
+/** Yes or no, in the same sheet. */
 export async function askConfirm(label: string, confirm = 'OK', danger = false): Promise<boolean> {
   return (await askText(label, { confirmOnly: true, confirm, danger, value: 'yes' })) !== null
 }

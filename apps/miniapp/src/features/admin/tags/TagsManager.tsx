@@ -175,7 +175,7 @@ type MembersResult = { changed: number; matched: number; notFound: string[]; amb
 /**
  * Add a tag to, or take it from, players picked from a search (or, for a long
  * list, pasted). Picks survive new searches. Removing lists only the players
- * who have the tag. Sent by Telegram id, so each pick is exactly one player.
+ * who have the tag. Sent by player id, so each pick is exactly one player.
  */
 function Members({ tag, onDone }: { tag: AdminTag; onDone: () => void }) {
   const [mode, setMode] = useState<'add' | 'remove'>('add')
@@ -218,7 +218,7 @@ function Members({ tag, onDone }: { tag: AdminTag; onDone: () => void }) {
       { confirm: mode === 'add' ? 'Add tag' : 'Remove tag', danger: tag.blocksEntries && mode === 'add' },
     )
     if (!reason) return
-    const players = pasting ? lines : [...picked.values()].map((u) => String(u.telegramId))
+    const players = pasting ? lines : [...picked.values()].map((u) => u.id)
     const r = await action.run(() => adminCall<MembersResult>('POST', `/tags/${tag.id}/players`, { action: mode, players, reason }))
     if (!r) return
     void reloadTags()
@@ -229,7 +229,7 @@ function Members({ tag, onDone }: { tag: AdminTag; onDone: () => void }) {
       `${mode === 'add' ? 'Added to' : 'Removed from'} ${fmt(r.changed)} player${r.changed === 1 ? '' : 's'}` +
         (r.matched > r.changed ? ` (${fmt(r.matched - r.changed)} already ${mode === 'add' ? 'had it' : 'did not have it'})` : '') +
         (r.notFound.length ? `. Not found: ${r.notFound.length}.` : '.') +
-        (r.ambiguous.length ? ` Matches more than one player (use a phone or Telegram id instead): ${r.ambiguous.length}.` : '') +
+        (r.ambiguous.length ? ` Matches more than one player (use a phone, an email or a Telegram id instead): ${r.ambiguous.length}.` : '') +
         (r.notFound.length || r.ambiguous.length ? ' Those are left in the box.' : ''),
     )
   }
@@ -249,7 +249,7 @@ function Members({ tag, onDone }: { tag: AdminTag; onDone: () => void }) {
       />
 
       {pasting ? (
-        <Field label="Players" hint="One per line (or separated by commas): username, phone number (0803...) or Telegram id. A username made only of digits needs its @. Up to 500.">
+        <Field label="Players" hint="One per line (or separated by commas): username, phone number (0803...), email or Telegram id. A username made only of digits needs its @. Up to 500.">
           <TextArea rows={5} value={text} placeholder={'@ada_obi\n08031234567\n5720065937'} onChange={(e) => setText(e.target.value)} />
         </Field>
       ) : (
@@ -259,7 +259,7 @@ function Members({ tag, onDone }: { tag: AdminTag; onDone: () => void }) {
             <TextInput
               className="pl-9"
               value={q}
-              placeholder={mode === 'remove' ? `Search players with "${tag.name}"` : 'Search by username, name, phone or Telegram id'}
+              placeholder={mode === 'remove' ? `Search players with "${tag.name}"` : 'Search by username, name, phone or email'}
               onChange={(e) => setQ(e.target.value)}
             />
           </label>
@@ -271,9 +271,9 @@ function Members({ tag, onDone }: { tag: AdminTag; onDone: () => void }) {
                   type="button"
                   onClick={() => toggle(u)}
                   className="inline-flex items-center gap-1 rounded-full bg-black px-2 py-0.5 text-[11.5px] font-semibold text-white"
-                  aria-label={`Unselect ${u.username ?? u.telegramId}`}
+                  aria-label={`Unselect ${u.username ?? u.fullName ?? 'this player'}`}
                 >
-                  @{u.username ?? u.telegramId} <X size={11} />
+                  {u.username ? `@${u.username}` : (u.fullName ?? 'no username')} <X size={11} />
                 </button>
               ))}
               <button type="button" className="text-[11.5px] font-semibold underline" onClick={() => setPicked(new Map())}>
@@ -311,7 +311,7 @@ function Members({ tag, onDone }: { tag: AdminTag; onDone: () => void }) {
                             @{u.username ?? '-'} <span className="font-normal text-neutral-500">{u.fullName ?? ''}</span>
                           </span>
                           <span className="block truncate text-[11px] text-neutral-500">
-                            {u.phone ?? 'no phone'} · Telegram {u.telegramId}
+                            {[u.phone ?? 'no phone', u.email, u.telegramId !== null ? `Telegram ${u.telegramId}` : null].filter(Boolean).join(' · ')}
                           </span>
                         </span>
                         {already && <span className="shrink-0 text-[11px] font-semibold text-neutral-500">has it</span>}

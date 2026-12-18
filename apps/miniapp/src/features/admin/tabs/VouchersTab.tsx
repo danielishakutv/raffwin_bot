@@ -190,7 +190,7 @@ export function VouchersTab({ can, superAdmin }: { can: string[]; superAdmin: bo
                       ['Status', found.status, 'strong'],
                       ['Vendor', found.vendor],
                       ['Value', `${fmt(found.valueRaffs)} Raffs`],
-                      ['Used by', found.redeemedBy ? `@${found.redeemedBy.username ?? found.redeemedBy.telegramId ?? found.redeemedBy.userId}` : '-'],
+                      ['Used by', found.redeemedBy ? (found.redeemedBy.username ? `@${found.redeemedBy.username}` : found.redeemedBy.telegramId !== null ? `Telegram ${found.redeemedBy.telegramId}` : `player ${found.redeemedBy.userId}`) : '-'],
                       ['Used', found.redeemedAt ? when(found.redeemedAt) : '-'],
                     ]}
                   />

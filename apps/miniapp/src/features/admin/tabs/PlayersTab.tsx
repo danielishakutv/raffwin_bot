@@ -1,7 +1,15 @@
-import { useState } from 'react'
-import { ArrowLeft, Check as CheckIcon, ChevronRight, Search } from 'lucide-react'
+/**
+ * Players: search, filters (including Holds Raffs and Not claimed yet) with a
+ * CSV of what is shown, and one player's detail. Every action names the
+ * player by id, so it works for web accounts with no Telegram id.
+ */
+import { useState, type ReactNode } from 'react'
+import { ArrowLeft, Check as CheckIcon, ChevronRight, Download, Link2, Search } from 'lucide-react'
 import type { AdminApproval, AdminResetResult, AdminUserDetail, AdminUserSummary } from '@raffwin/shared/admin-types'
+import type { ClaimLinkResult } from '@raffwin/shared/admin-web'
 import { adminCall } from '../adminSession'
+import { players as playersApi } from '../api'
+import { CopyButton } from '../secrets'
 import { fmt, useAction, useLoad, when } from '../hooks'
 import { askText } from '../ask'
 import { PhoneLink } from '../PhoneLink'
@@ -14,13 +22,21 @@ import { BulkAdjust } from './BulkAdjust'
 import { MakeAdmin, PlayerBotMessages, PlayerDelivery, PlayerEngagement, PlayerFeatures } from './PlayerCards'
 import { PlayerPickDialog } from '../PlayerPick'
 
-type Filter = '' | 'no_phone' | 'blocked' | 'inactive'
+type Filter = '' | 'no_phone' | 'blocked' | 'inactive' | 'holds_raffs' | 'unclaimed'
 const FILTERS: { value: Filter; label: string }[] = [
   { value: '', label: 'All' },
+  { value: 'holds_raffs', label: 'Holds Raffs' },
+  { value: 'unclaimed', label: 'Not claimed yet' },
   { value: 'no_phone', label: 'No phone' },
-  { value: 'blocked', label: 'Blocked bot' },
   { value: 'inactive', label: 'Inactive 2d+' },
+  { value: 'blocked', label: 'Blocked Telegram bot' },
 ]
+
+/** What must be typed to delete a player; the server asks for exactly this */
+const deleteConfirmation = (u: { id: string; username: string | null; telegramId: number | null }) => u.username ?? (u.telegramId !== null ? String(u.telegramId) : u.id)
+
+/** How a player is named in sentences when they have no username */
+const playerName = (u: { username: string | null; fullName?: string | null }) => (u.username ? `@${u.username}` : u.fullName ? u.fullName : 'this player')
 
 export function PlayersTab({ can, superAdmin }: { can: string[]; superAdmin: boolean }) {
   const [q, setQ] = useState('')
@@ -51,6 +67,7 @@ export function PlayersTab({ can, superAdmin }: { can: string[]; superAdmin: boo
       return next
     })
   const allShownPicked = !!data?.length && data.every((u) => picked.has(u.id))
+  const exporter = useAction()
 
   if (selected)
     return (
@@ -84,9 +101,12 @@ export function PlayersTab({ can, superAdmin }: { can: string[]; superAdmin: boo
     <>
       <TabHeading
         title="Players"
-        sub="Search by username, name, phone or Telegram id."
+        sub="Search by username, name, phone, email or Telegram id."
         aside={
           <>
+          <Button size="sm" icon={<Download size={14} />} busy={exporter.busy} onClick={() => void exporter.run(() => playersApi.exportCsv(query, filter, tag))}>
+            CSV
+          </Button>
           <Button size="sm" variant={showTags ? 'solid' : 'outline'} onClick={() => setShowTags(!showTags)}>
             Tags
           </Button>
@@ -151,7 +171,7 @@ export function PlayersTab({ can, superAdmin }: { can: string[]; superAdmin: boo
           Search
         </Button>
       </form>
-      <Err message={error} />
+      <Err message={error ?? exporter.error} />
       {picking && data && data.length > 0 && (
         <div className="mb-3 flex flex-wrap items-center gap-2 text-[12.5px] text-neutral-600">
           <span>Tap players to select them. Search again to add more; your picks stay.</span>
@@ -205,12 +225,13 @@ export function PlayersTab({ can, superAdmin }: { can: string[]; superAdmin: boo
                   <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                     <span className="font-bold">@{u.username ?? '-'}</span>
                     {u.status !== 'active' && <Badge tone="solid">{u.status}</Badge>}
-                    {u.botBlocked && <Badge tone="dashed">blocked bot</Badge>}
+                    {!u.hasPassword && <Badge tone="dashed">not claimed yet</Badge>}
+                    {u.botBlocked && <Badge tone="dashed">blocked Telegram bot</Badge>}
                     <span className="ml-auto text-[12.5px] font-semibold">{fmt(u.balance)} Raffs</span>
                   </span>
                   <span className="block truncate text-[12.5px] text-neutral-600">{u.fullName ?? 'No name yet'}</span>
                   <span className="block truncate text-[11.5px] text-neutral-500">
-                    Telegram {u.telegramId} · seen {when(u.lastSeenAt)}
+                    {[u.email ? `${u.email}${u.emailVerified ? '' : ' (not verified)'}` : null, u.telegramId !== null ? `Telegram ${u.telegramId}` : null, `seen ${when(u.lastSeenAt)}`].filter(Boolean).join(' · ')}
                   </span>
                   {u.tagIds.some((id) => !byId.get(id)?.isDefault) && (
                     <span className="mt-1 flex flex-wrap gap-1">
@@ -259,11 +280,11 @@ function PlayerDetail({ id, can, superAdmin, onBack }: { id: string; can: string
   const assignReferrer = () => setPickingReferrer(true)
   const referrerPicked = async (p: AdminUserSummary) => {
     setPickingReferrer(false)
-    const who = p.username ? `@${p.username}` : `the player with Telegram id ${p.telegramId}`
+    const who = playerName(p)
     const reason = await askText(`Set ${who} as the referrer. Why? (recorded in the audit log)`)
     if (!reason) return
-    // By Telegram id: unique, and works for players without a username
-    const updated = await action.run(() => adminCall<AdminUserDetail>('POST', `/users/${id}/referrer`, { referrer: String(p.telegramId), reason }))
+    // By player id: unique, and works for every account, with or without a username or Telegram
+    const updated = await action.run(() => adminCall<AdminUserDetail>('POST', `/users/${id}/referrer`, { referrer: p.id, reason }))
     if (updated) {
       setDone(`Now referred by ${updated.user.referredByUsername ? `@${updated.user.referredByUsername}` : who}. They earn 10% on this player's entries from now on.`)
       reload()
@@ -272,7 +293,7 @@ function PlayerDetail({ id, can, superAdmin, onBack }: { id: string; can: string
   const adjust = async () => {
     const raffs = Number((await askText('Raffs to credit (negative to debit)', { placeholder: 'e.g. 500 or -200', unit: 'raffs' })) ?? '')
     if (!Number.isInteger(raffs) || raffs === 0) return
-    const told = raffs > 0 ? ' The player gets a bot message when the Raffs land.' : ''
+    const told = raffs > 0 ? ' The player is told when the Raffs land.' : ''
     const reason = await askText(superAdmin ? `Why? It happens at once and is recorded.${told}` : `Why? A second admin approves before it happens.${told}`)
     if (reason)
       void action.run(() => adminCall<AdminApproval>('POST', `/users/${id}/adjust`, { raffs, reason })).then((a) => {
@@ -344,14 +365,33 @@ function PlayerDetail({ id, can, superAdmin, onBack }: { id: string; can: string
                 ['Balance', `${fmt(d.user.balance)} Raffs`, 'strong'],
                 ['Ledger says', d.ledgerBalance !== d.user.balance ? <Badge tone="solid">{fmt(d.ledgerBalance)} · MISMATCH</Badge> : fmt(d.ledgerBalance)],
                 ['Phone', <PhoneLink key="phone" phone={d.user.phone} verified={d.user.phoneVerified} size="lg" className="justify-end" />, 'strong'],
-                ['Telegram id', String(d.user.telegramId)],
-                ['Bot can message', d.user.botBlocked ? <Badge tone="solid">no · blocked the bot</Badge> : 'yes'],
+                ['Email', d.user.email ? `${d.user.email}${d.user.emailVerified ? ' (verified)' : ' (not verified)'}` : 'none'],
+                [
+                  'Account',
+                  !d.user.hasPassword ? (
+                    <Badge key="acct" tone="dashed">
+                      not claimed yet · joined on Telegram
+                    </Badge>
+                  ) : d.user.claimedAt ? (
+                    `claimed ${when(d.user.claimedAt)}`
+                  ) : (
+                    'web account'
+                  ),
+                ],
+                ...(d.user.telegramId !== null
+                  ? ([
+                      ['Telegram id', String(d.user.telegramId)],
+                      ['Telegram bot can message', d.user.botBlocked ? <Badge tone="solid">no · blocked the bot</Badge> : 'yes'],
+                    ] as [string, ReactNode][])
+                  : []),
                 ['Referred by', d.user.referredByUsername ? `@${d.user.referredByUsername}` : 'nobody'],
                 ['Referred', `${d.referrals.people} people, earned ${fmt(d.referrals.raffsEarned)} Raffs`],
-                ['Admin', d.admin ? `${d.admin.name} · ${d.admin.role.replace('_', ' ')}${d.admin.status === 'disabled' ? ' (disabled)' : ''}` : 'no'],
+                ['Admin', d.admin ? `${d.admin.name} · ${d.admin.role.replace(/_/g, ' ')}${d.admin.status === 'disabled' ? ' (disabled)' : ''}` : 'no'],
               ]}
             />
           </Card>
+
+          {can.includes('users.claim_link') && !d.user.hasPassword && d.user.telegramId !== null && <ClaimLink d={d} />}
 
           {can.includes('admins.manage') && !d.admin && <MakeAdmin d={d} onMade={reload} />}
 
@@ -416,11 +456,11 @@ function PlayerDetail({ id, can, superAdmin, onBack }: { id: string; can: string
 function DeletePlayer({ d, onDeleted }: { d: AdminUserDetail; onDeleted: (message: string) => void }) {
   const action = useAction()
   const [mismatch, setMismatch] = useState<string | null>(null)
-  const expected = d.user.username ?? String(d.user.telegramId)
+  const expected = deleteConfirmation(d.user)
   const remove = async () => {
     setMismatch(null)
     const typed = await askText(
-      `Delete ${d.user.username ? `@${d.user.username}` : 'this player'} for good? Their account, tickets, Raffs, purchases, transfers, KYC and messages are removed; the audit log keeps who they were. Their Telegram account can sign up again as a brand-new player. Type ${expected} to confirm.`,
+      `Delete ${d.user.username ? `@${d.user.username}` : 'this player'} for good? Their account, tickets, Raffs, purchases, transfers, KYC and messages are removed; the audit log keeps who they were. They could sign up again as a brand-new player. Type ${expected} to confirm.`,
       { placeholder: expected, confirm: 'Next', danger: true },
     )
     if (typed === null) return
@@ -431,7 +471,7 @@ function DeletePlayer({ d, onDeleted }: { d: AdminUserDetail; onDeleted: (messag
     const reason = await askText('Why? (recorded in the audit log)', { confirm: 'Delete for good', danger: true })
     if (!reason) return
     const r = await action.run(() => adminCall<AdminResetResult>('POST', `/users/${d.user.id}/delete`, { confirm: typed.trim(), reason }))
-    if (r) onDeleted(`Deleted ${d.user.username ? `@${d.user.username}` : `Telegram ${d.user.telegramId}`} for good. Backup saved as ${r.backupFile.split('/').pop()}.`)
+    if (r) onDeleted(`Deleted ${playerName(d.user)} for good. Backup saved as ${r.backupFile.split('/').pop()}.`)
   }
   return (
     <Card title="Delete player for good" subtitle="Removes the account and everything that is theirs. A backup is saved on the server first.">
@@ -439,6 +479,46 @@ function DeletePlayer({ d, onDeleted }: { d: AdminUserDetail; onDeleted: (messag
       <Button variant="danger" busy={action.busy} onClick={() => void remove()}>
         Delete this player
       </Button>
+    </Card>
+  )
+}
+
+/**
+ * A one-time account link for a Telegram-era player who has not set a
+ * password and cannot be reached another way (spec 8.4.6). The link is shown
+ * here once and stored nowhere; pass it to them yourself.
+ */
+function ClaimLink({ d }: { d: AdminUserDetail }) {
+  const action = useAction()
+  const [made, setMade] = useState<ClaimLinkResult | null>(null)
+  const make = async () => {
+    const reason = await askText(`Make a one-time account link for ${playerName(d.user)}? Whoever opens it can set this account's password, so send it only to them. Why?`, {
+      confirm: 'Make link',
+      placeholder: 'How you know it is them',
+    })
+    if (!reason) return
+    const r = await action.run(() => playersApi.claimLink(d.user.id, reason))
+    if (r) setMade(r)
+  }
+  return (
+    <Card title="Account link" subtitle="This player joined on Telegram and has not set a password, so they cannot sign in on the web yet.">
+      <Err message={action.error} />
+      {made ? (
+        <div className="grid gap-2">
+          <p className="select-all break-all rounded-lg bg-neutral-100 px-3 py-2 font-mono text-[13px] font-semibold">{made.link}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <CopyButton value={made.link} label="Copy link" />
+            <span className="text-[12px] text-neutral-600">Works once, until {when(made.expiresAt)}. Shown only now; it is not stored.</span>
+          </div>
+          <Button size="sm" variant="ghost" className="justify-self-start" onClick={() => setMade(null)}>
+            I have sent it
+          </Button>
+        </div>
+      ) : (
+        <Button icon={<Link2 size={14} />} busy={action.busy} onClick={() => void make()}>
+          Make a one-time link
+        </Button>
+      )}
     </Card>
   )
 }

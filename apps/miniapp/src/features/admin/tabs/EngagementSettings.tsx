@@ -129,17 +129,17 @@ export function EngagementSettings({ canWrite }: { canWrite: boolean }) {
             <Stat label="Waiting to send" value={fmt(e.outbox.pending)} />
             <Stat label="Sent, 24 h" value={fmt(e.outbox.sentLast24h)} />
             <Stat label="Failed, 24 h" value={fmt(e.outbox.failedLast24h)} sub={e.outbox.failedLast24h ? 'See the Outbox for the reasons' : undefined} />
-            <Stat label="Blocked the bot" value={fmt(e.outbox.blockedPlayers)} sub="Cannot be messaged" />
+            <Stat label="Blocked the Telegram bot" value={fmt(e.outbox.blockedPlayers)} sub="Cannot be messaged on Telegram" />
           </div>
 
           {!canWrite && <Notice>Your role can see these settings; only a super admin changes them.</Notice>}
 
           <div className="grid gap-4 xl:grid-cols-2">
-            <Card title="Reminders" subtitle="When a player has not opened the app for a random time between the minimum and maximum, the bot reminds them.">
+            <Card title="Reminders" subtitle="When a player has not opened the app for a random time between the minimum and maximum, they get a reminder.">
               <div className="grid gap-3 sm:grid-cols-2">
                 {field('reminderMinHours', 'After at least (hours)', undefined, 2)}
                 {field('reminderMaxHours', 'And at most (hours)', undefined, 2)}
-                {field('maxRemindersPerSpell', 'Most reminders before they open the app again', 'Then the bot goes quiet until they come back. 0 = none.', 2)}
+                {field('maxRemindersPerSpell', 'Most reminders before they open the app again', 'Then reminders stop until they come back. 0 = none.', 2)}
                 <div className="hidden sm:block" />
                 {field('quietStartHour', 'Quiet hours start (0-23)', 'Lagos time', 2)}
                 {field('quietEndHour', 'Quiet hours end (0-23)', 'Lagos time', 2)}

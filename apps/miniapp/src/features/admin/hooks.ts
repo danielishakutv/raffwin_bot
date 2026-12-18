@@ -78,7 +78,7 @@ export function usePaged<T>(path: string) {
     [path, run],
   )
   useEffect(() => load(), [load])
-  return { items, cursor, loaded, more: () => cursor && load(cursor), error: action.error, busy: action.busy }
+  return { items, cursor, loaded, more: () => cursor && load(cursor), reload: () => load(), error: action.error, busy: action.busy }
 }
 
 export const fmt = (n: number) => n.toLocaleString('en-NG')
@@ -101,7 +101,7 @@ export function relative(iso: string, now = Date.now()): string {
 /** Digits only, for number inputs that must accept what people paste ("1,500") */
 export const digits = (v: string) => v.replace(/[^0-9]/g, '')
 
-/** Bot messages are stored as Telegram HTML; the admin shows their plain text (DOMParser runs no scripts). */
+/** Player messages are stored as simple HTML (the old bot's format); the admin shows their plain text (DOMParser runs no scripts). */
 export function plainText(html: string): string {
   try {
     return new DOMParser().parseFromString(html, 'text/html').body.textContent ?? html

@@ -44,7 +44,7 @@ function deleteQuestion(r: AdminRaffle, superAdmin: boolean): { label: string; c
   const gone = 'It disappears from the app for every player, entrants and winners included, and from this list for good. To keep it here, archive it instead.'
   if (r.status === 'open' && n > 0) {
     return {
-      label: `Delete "${r.prizeName}"? It is cancelled first: ${n === 1 ? 'the 1 entry is' : `all ${fmt(n)} entries are`} refunded in full and the bot tells every entrant. Then it disappears from the app and from this list for good.${after} Why?`,
+      label: `Delete "${r.prizeName}"? It is cancelled first: ${n === 1 ? 'the 1 entry is' : `all ${fmt(n)} entries are`} refunded in full and every entrant is told. Then it disappears from the app and from this list for good.${after} Why?`,
       confirm: superAdmin ? 'Refund and delete' : 'Ask to refund and delete',
     }
   }

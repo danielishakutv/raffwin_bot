@@ -1,19 +1,24 @@
 /**
- * Player detail cards for engagement, delivery, feature switches and bot
- * messages (PlayersTab). Each card reads straight from AdminUserDetail.
+ * Player detail cards for engagement, delivery, feature switches and the
+ * messages sent to a player (PlayersTab). Each card reads straight from
+ * AdminUserDetail.
  */
 import { useState } from 'react'
-import type { AdminFeatureOverride, AdminNotification, AdminRole, AdminUserDetail, AdminUserFeature } from '@raffwin/shared/admin-types'
+import type { AdminFeatureOverride, AdminMe, AdminNotification, AdminUserDetail, AdminUserFeature } from '@raffwin/shared/admin-types'
+import { adminCreateBody } from '@raffwin/shared/admin-web'
+import { CHANNEL_LABELS } from '@raffwin/shared/messaging'
 import { ApiError } from '@/api/errors'
-import { adminCall } from '../adminSession'
+import { adminCall, useAdminSession } from '../adminSession'
+import { cannotGive, useRoleOptions } from '../roleOptions'
+import { ShownOnce } from '../secrets'
 import { askConfirm, askText } from '../ask'
-import { plainText, relative, useAction, when } from '../hooks'
+import { plainText, problemsOf, relative, useAction, when } from '../hooks'
 import { Badge, Button, Card, Err, Field, KeyValues, Notice, Select, TextInput } from '../ui'
 
 export function PlayerEngagement({ d }: { d: AdminUserDetail }) {
   const e = d.engagement
   return (
-    <Card title="Engagement" subtitle="Bot reminders, come-back offers and the daily streak.">
+    <Card title="Engagement" subtitle="Reminders, come-back offers and the daily streak.">
       <KeyValues
         rows={[
           ['Last opened the app', d.user.lastSeenAt ? `${when(d.user.lastSeenAt)} (${relative(d.user.lastSeenAt)})` : 'never'],
@@ -21,7 +26,7 @@ export function PlayerEngagement({ d }: { d: AdminUserDetail }) {
           ['Next reminder', e.nextReminderAt ? `${when(e.nextReminderAt)} (${relative(e.nextReminderAt)})` : e.remindersOn ? 'none planned until they open the app' : '-'],
           ['Reminders since last open', String(e.remindersSinceLastOpen)],
           ['Last reminder', when(e.lastReminderAt)],
-          ['Bot blocked', e.botBlockedAt ? <Badge tone="solid">since {when(e.botBlockedAt)}</Badge> : 'no'],
+          ['Blocked the Telegram bot', e.botBlockedAt ? <Badge tone="solid">since {when(e.botBlockedAt)}</Badge> : 'no'],
           ['Streak', `${e.streak.current} now · best ${e.streak.best}${e.streak.lastClaimedDay ? ` · last claimed ${e.streak.lastClaimedDay}` : ''}`],
         ]}
       />
@@ -75,13 +80,13 @@ const GONE = 'That override is already gone. The list has been refreshed.'
 export function PlayerFeatures({ d, canManage, onChanged }: { d: AdminUserDetail; canManage: boolean; onChanged: () => void }) {
   const action = useAction()
   const [done, setDone] = useState<string | null>(null)
-  const who = d.user.username ? `@${d.user.username}` : `Telegram ${d.user.telegramId}`
+  const who = d.user.username ? `@${d.user.username}` : (d.user.fullName ?? 'this player')
 
   const force = async (f: AdminUserFeature, enabled: boolean) => {
     const note = await askText(`${enabled ? 'Turn on' : 'Turn off'} "${f.name}" for ${who} only. Why? (recorded)`, { confirm: enabled ? 'Turn on for them' : 'Turn off for them' })
     if (!note) return
     const r = await action.run(() =>
-      adminCall<AdminFeatureOverride>('POST', `/features/${f.key}/overrides`, { user: String(d.user.telegramId), enabled, note, notify: false }),
+      adminCall<AdminFeatureOverride>('POST', `/features/${f.key}/overrides`, { user: d.user.id, enabled, note, notify: false }),
     )
     if (r) {
       setDone(`"${f.name}" is now ${enabled ? 'on' : 'off'} for ${who}, whatever the switch for everyone says.`)
@@ -153,39 +158,41 @@ export function PlayerFeatures({ d, canManage, onChanged }: { d: AdminUserDetail
   )
 }
 
-const ADMIN_ROLES: AdminRole[] = ['viewer', 'support', 'raffle_manager', 'finance', 'super_admin']
-
 /**
- * Make this player an admin (super admin). The account is bound to their
- * Telegram at once; the generated password is shown here once, to pass on in person.
+ * Make this player an admin (admins.manage). The account is linked to the
+ * player; the generated password is shown here once, to pass on in person.
  */
 export function MakeAdmin({ d, onMade }: { d: AdminUserDetail; onMade: () => void }) {
+  const me = useAdminSession((s) => s.me)
+  if (!me) return null
+  return <MakeAdminForm d={d} onMade={onMade} me={me} />
+}
+
+function MakeAdminForm({ d, onMade, me }: { d: AdminUserDetail; onMade: () => void; me: AdminMe }) {
   const action = useAction()
+  const { options } = useRoleOptions(me)
   const [open, setOpen] = useState(false)
   const suggested = (d.user.username ?? d.user.tgUsername ?? '').toLowerCase().replace(/[^a-z0-9_.]/g, '').slice(0, 32)
-  const [form, setForm] = useState({ name: d.user.fullName ?? '', username: suggested, role: 'viewer' as AdminRole })
+  const [form, setForm] = useState({ name: d.user.fullName ?? '', username: suggested, email: d.user.email ?? '', role: 'viewer' })
+  const [tried, setTried] = useState(false)
   const [secret, setSecret] = useState<string | null>(null)
+  const parsed = adminCreateBody.pick({ name: true, username: true, role: true }).extend({ email: adminCreateBody.shape.email.optional() }).safeParse({ ...form, email: form.email.trim() || undefined })
+  const problems: Record<string, string | undefined> = parsed.success ? {} : problemsOf(parsed.error.issues)
+  const picked = options.find((o) => o.key === form.role)
+  if (picked && cannotGive(me, picked)) problems.role = cannotGive(me, picked) ?? undefined
+  const err = (k: string) => (tried ? problems[k] : undefined)
 
   if (secret)
     return (
-      <div className="admin-in rounded-xl border-2 border-black bg-white p-4">
-        <p className="text-[13px] font-bold">
-          {form.name} is now an admin. Their sign-in: username <span className="font-mono">{form.username}</span> and this password
-        </p>
-        <p className="mt-2 select-all break-all rounded-lg bg-neutral-100 px-3 py-2 font-mono text-[15px] font-bold">{secret}</p>
-        <p className="mt-2 text-[12px] text-neutral-600">
-          Shown once. Give it to them in person or a trusted channel, with the master password. Their Telegram account is already bound: they sign in from the bot.
-        </p>
-        <Button size="sm" className="mt-3" onClick={() => setSecret(null)}>
-          I have passed it on
-        </Button>
-      </div>
+      <ShownOnce title={`${form.name} is now an admin. Username ${form.username}, password:`} value={secret} onDone={() => setSecret(null)} doneLabel="I have passed it on">
+        Shown once. Give it to them in person or over a trusted channel, with the master password. At their first sign-in they set up an authenticator app{form.email.trim() ? ' or get a code by email' : ''}.
+      </ShownOnce>
     )
 
   return (
     <Card
       title="Make admin"
-      subtitle="Gives this player's Telegram account access to the admin screen."
+      subtitle="Gives this player access to the admin screen, with an admin account of its own."
       actions={
         !open && (
           <Button size="sm" onClick={() => setOpen(true)}>
@@ -195,47 +202,53 @@ export function MakeAdmin({ d, onMade }: { d: AdminUserDetail; onMade: () => voi
       }
     >
       {open ? (
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="Full name">
+        <form
+          className="grid gap-3 sm:grid-cols-2"
+          noValidate
+          onSubmit={async (e) => {
+            e.preventDefault()
+            setTried(true)
+            if (!parsed.success || problems.role) return
+            const roleName = picked?.name ?? form.role
+            if (!(await askConfirm(`Make ${d.user.username ? `@${d.user.username}` : form.name} an admin with the role ${roleName}?`, 'Make admin', form.role === 'super_admin'))) return
+            const r = await action.run(() => adminCall<{ password: string }>('POST', `/users/${d.user.id}/make-admin`, parsed.data))
+            if (r) {
+              setSecret(r.password)
+              onMade()
+            }
+          }}
+        >
+          <Field label="Full name" error={err('name')}>
             <TextInput autoCapitalize="words" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
           </Field>
-          <Field label="Admin username" hint="3-32 of a-z 0-9 _ .">
+          <Field label="Admin username" hint="3 to 32 of a-z, 0-9, dot and underscore." error={err('username')}>
             <TextInput autoCapitalize="off" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
           </Field>
-          <Field label="Role">
-            <Select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as AdminRole })}>
-              {ADMIN_ROLES.map((r) => (
-                <option key={r} value={r}>
-                  {r.replace('_', ' ')}
+          <Field label="Email (recommended)" hint="Sign-in codes and password resets go here." error={err('email')}>
+            <TextInput type="email" inputMode="email" autoCapitalize="off" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+          </Field>
+          <Field label="Role" error={err('role')}>
+            <Select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
+              {options.map((r) => (
+                <option key={r.key} value={r.key} disabled={!!cannotGive(me, r)}>
+                  {r.name}
+                  {cannotGive(me, r) ? ' (not yours to give)' : ''}
                 </option>
               ))}
             </Select>
           </Field>
-          <Err message={action.error} className="sm:col-span-3" />
-          <div className="flex flex-wrap gap-2 sm:col-span-3">
-            <Button
-              variant="solid"
-              busy={action.busy}
-              disabled={form.name.trim().length < 2 || form.username.trim().length < 3}
-              onClick={async () => {
-                const role = form.role.replace('_', ' ')
-                if (!(await askConfirm(`Make @${d.user.username ?? d.user.telegramId} an admin with the role ${role}?`, 'Make admin', form.role === 'super_admin'))) return
-                const r = await action.run(() => adminCall<{ password: string }>('POST', `/users/${d.user.id}/make-admin`, form))
-                if (r) {
-                  setSecret(r.password)
-                  onMade()
-                }
-              }}
-            >
+          <Err message={action.error} className="sm:col-span-2" />
+          <div className="flex flex-wrap gap-2 sm:col-span-2">
+            <Button type="submit" variant="solid" busy={action.busy}>
               Make admin
             </Button>
             <Button variant="ghost" onClick={() => setOpen(false)}>
               Cancel
             </Button>
           </div>
-        </div>
+        </form>
       ) : (
-        <p className="text-[13px] text-neutral-600">Not an admin. Bound by their Telegram id, so a username change cannot move the access to someone else.</p>
+        <p className="text-[13px] text-neutral-600">Not an admin.</p>
       )}
     </Card>
   )
@@ -249,14 +262,15 @@ const STATUS_TONE: Record<AdminNotification['status'], 'solid' | 'outline' | 'mu
   skipped: 'muted',
 }
 
-/** One bot message: kind, status, its plain text and why it failed, if it did. */
+/** One message: channel, kind, status, its plain text and why it failed, if it did. */
 export function NotificationRow({ n, showUser }: { n: AdminNotification; showUser?: boolean }) {
   return (
     <li className="admin-in px-4 py-2.5 text-[12.5px]">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <Badge tone={STATUS_TONE[n.status]}>{n.status}</Badge>
+        <Badge tone="muted">{CHANNEL_LABELS[n.channel] ?? n.channel}</Badge>
         <span className="font-semibold">
-          {n.kind.replace('_', ' ')}
+          {n.kind.replace(/_/g, ' ')}
           {n.templateKey ? ` · ${n.templateKey}` : ''}
         </span>
         {showUser && <span className="text-neutral-600">{n.username ? `@${n.username}` : 'no username'}</span>}
@@ -275,9 +289,9 @@ export function NotificationRow({ n, showUser }: { n: AdminNotification; showUse
 
 export function PlayerBotMessages({ d }: { d: AdminUserDetail }) {
   return (
-    <Card title="Bot messages" subtitle="Latest 30 sent (or waiting) to this player." bodyClassName="p-0">
+    <Card title="Messages" subtitle="Latest 30 sent (or waiting) to this player, on every channel." bodyClassName="p-0">
       {d.notifications.length === 0 ? (
-        <p className="p-4 text-[13px] text-neutral-600">The bot has not messaged this player yet.</p>
+        <p className="p-4 text-[13px] text-neutral-600">Nothing has been sent to this player yet.</p>
       ) : (
         <ul className="max-h-[420px] divide-y divide-black/10 overflow-y-auto">
           {d.notifications.map((n) => (

@@ -52,7 +52,7 @@ export function BulkAdjust({
   const submit = async () => {
     const verb = direction === 'credit' ? 'Credit' : 'Debit'
     const how = superAdmin ? 'It happens at once for all of them.' : 'A second admin approves it before anything changes.'
-    const told = direction === 'credit' ? ' Each player gets a bot message when the Raffs land.' : ''
+    const told = direction === 'credit' ? ' Each player is told when the Raffs land.' : ''
     const ok = await askConfirm(`${verb} ${fmt(each)} Raffs each ${direction === 'credit' ? 'to' : 'from'} ${fmt(picked.length)} players (${fmt(total)} Raffs in all)? ${how}${told}`, verb, direction === 'debit')
     if (!ok) return
     const raffs = direction === 'credit' ? each : -each
@@ -119,13 +119,13 @@ export function BulkAdjust({
                 <li key={u.id} className="flex items-center gap-3 px-4 py-2.5 text-[13px]">
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-semibold">@{u.username ?? '-'}</span>
-                    <span className="block truncate text-[11.5px] text-neutral-500">{u.fullName ?? `Telegram ${u.telegramId}`}</span>
+                    <span className="block truncate text-[11.5px] text-neutral-500">{u.fullName ?? u.email ?? u.phone ?? 'No name yet'}</span>
                   </span>
                   {isShort && <Badge tone="solid">short</Badge>}
                   <span className="tabular-nums font-semibold">{fmt(u.balance)}</span>
                   <button
                     type="button"
-                    aria-label={`Remove @${u.username ?? u.telegramId}`}
+                    aria-label={`Remove ${u.username ? `@${u.username}` : (u.fullName ?? 'this player')}`}
                     onClick={() => onRemove([u.id])}
                     className="rounded-lg p-1.5 text-neutral-500 hover:bg-black/5 hover:text-black"
                   >

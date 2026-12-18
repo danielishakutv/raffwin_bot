@@ -2,10 +2,11 @@ import type { AdminOverview } from '@raffwin/shared/admin-types'
 import { RefreshCw } from 'lucide-react'
 import { fmt, naira, when, useLoad } from '../hooks'
 import { Badge, Button, Card, Err, KeyValues, Loading, Stat, TabHeading } from '../ui'
+import { AlertsPanel } from './AlertsPanel'
 
 const pct = (part: number, whole: number) => (whole > 0 ? `${Math.round((part / whole) * 100)}%` : '0%')
 
-export function OverviewTab() {
+export function OverviewTab({ can }: { can: string[] }) {
   const { data: o, error, reload, busy } = useLoad<AdminOverview>('/overview', 5_000)
   return (
     <>
@@ -18,6 +19,10 @@ export function OverviewTab() {
           </Button>
         }
       />
+      {/* Open alerts first: they are what needs someone now */}
+      <div className="mb-4">
+        <AlertsPanel canAck={can.includes('alerts.receive')} />
+      </div>
       <Err message={error} />
       {!o ? (
         <Loading rows={4} />
@@ -38,11 +43,11 @@ export function OverviewTab() {
             />
             <Stat label="Without a phone" value={fmt(o.phones.withoutPhone)} sub="Cannot be called if they win. Message them from Messages." />
             <Stat
-              label="Bot reach"
+              label="Telegram reach (old users)"
               value={fmt(o.bot.reachable)}
-              sub={`${pct(o.bot.reachable, o.bot.reachable + o.bot.blocked)} reachable · ${fmt(o.bot.blocked)} blocked the bot`}
+              sub={`${pct(o.bot.reachable, o.bot.reachable + o.bot.blocked)} reachable · ${fmt(o.bot.blocked)} blocked the Telegram bot`}
             />
-            <Stat label="Bot messages" value={fmt(o.bot.sentLast24h)} sub={`sent in 24 h · ${fmt(o.bot.pending)} waiting to send`} />
+            <Stat label="Telegram messages" value={fmt(o.bot.sentLast24h)} sub={`sent in 24 h · ${fmt(o.bot.pending)} waiting to send`} />
           </div>
 
           <div className="grid gap-4 lg:grid-cols-2">
