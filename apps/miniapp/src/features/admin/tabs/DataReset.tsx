@@ -41,7 +41,7 @@ const PARTS: { part: ResetPart; title: string; clears: (c: Counts) => string; de
     title: 'Test money',
     clears: (c) => `${fmt(c.testMoneyLines)} records; balances go from ${fmt(c.raffsInBalances)} to ${fmt(c.raffsPaidFor)} Raffs`,
     detail:
-      'Every Raffs record except what players paid for: admin top-ups, bonuses, streak and come-back rewards, referral earnings, transfers, entry spending, refunds and prizes. Each balance becomes exactly what that player bought or redeemed with a voucher; purchases and vouchers stay. Tick Raffles too to clear the test raffles and their tickets.',
+      'Every Raffs record except what players paid for: admin top-ups, bonuses, streak and come-back rewards, referral earnings, transfers, entry spending, refunds and prizes. Each balance becomes exactly what that player bought or redeemed with a voucher; purchases and vouchers stay, and so does every in-app payment record that money may still be tied to. It is refused while an in-app top-up is pending or flagged: resolve those in Payments first. Tick Raffles too to clear the test raffles and their tickets.',
   },
   {
     part: 'messages',

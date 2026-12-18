@@ -743,8 +743,10 @@ reports it instead of making it, unless its brief says otherwise.
    `raffwin.data_reset = on` through only for completeness, and no reset uses it.
 8. **Data reset and Delete player** (`admin/data-reset.ts`): the players and finance parts
    and Delete player also remove the player's top-up orders, payment events, challenges,
-   claim tokens and inbox rows, child-first; `test_money` keeps orders whose purchases row
-   is kept. Delete player is refused while the player has an order `pending` or `flagged`.
+   claim tokens and inbox rows, child-first; `test_money` removes only `failed` or
+   `abandoned` orders with no payment on them (it keeps every purchase and every order money
+   is tied to) and is refused while any order is `pending` or `flagged`. Delete player is
+   refused while the player has an order `pending` or `flagged`.
    `data-reset.test.ts` gains a player with a paid order and a raffle named in a book entry.
 
 ### 8.5 Web client and serving

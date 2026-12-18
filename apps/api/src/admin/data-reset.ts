@@ -12,8 +12,11 @@
  *
  * Web platform tables (spec 8.4.8): the players and finance parts and Delete
  * player also remove top-up orders and their payment events (events, then
- * orders, then the purchases they point at); test_money removes only the
- * orders that never became a purchase, because it keeps every purchase. The
+ * orders, then the purchases they point at); test_money keeps every purchase
+ * and every order money may be tied to, so it removes only orders that are
+ * failed or abandoned with no payment on them, and it is refused while any
+ * order is pending or flagged (money on its way, or paid and not credited:
+ * deleting those would leave a real payment with no order to credit). The
  * players part and Delete player also remove the player's sign-in challenges,
  * account links and the record of messages sent to them. Delete player is
  * refused while one of the player's orders is pending or flagged (money may
@@ -136,6 +139,9 @@ async function failPending(tx: Tx, at: Date, which: { actions: ApprovalAction[] 
   return rows(tx, sql`update approvals set status = 'failed', decided_at = ${at}, result = ${JSON.stringify(result)}::jsonb where status = 'pending' and ${scope}`)
 }
 
+/** Top-up orders test_money may remove: never paid, never credited, closed */
+const MONEYLESS_ORDER = sql`status in ('failed', 'abandoned') and purchase_id is null and paid_kobo is null`
+
 /** Raffs a player paid real money for: kept by test_money */
 const PAID_FOR = sql`('purchase', 'voucher')`
 
@@ -192,6 +198,7 @@ export async function resetData(ctx: AppContext, adminId: string, input: ResetIn
   const M = parts.has('messages')
   // Finance and players already clear every Raffs record
   const T = parts.has('test_money') && !F && !P
+  if (T) await refuseOpenOrders(ctx.db, null)
   const before = await resetPreview(ctx)
   const backupFile = await takeBackup(ctx, 'reset')
   const at = new Date(ctx.now())
@@ -202,6 +209,11 @@ export async function resetData(ctx: AppContext, adminId: string, input: ResetIn
     await openGuards(tx)
     // Nobody enters, pays or signs up halfway through
     await tx.execute(sql`lock table users, raffles, entries, ledger in exclusive mode`)
+    if (T) {
+      // No order can start or change now; then again under that lock, as one may have started while the backup ran
+      await tx.execute(sql`lock table payment_orders in exclusive mode`)
+      await refuseOpenOrders(tx, null)
+    }
 
     updated.approvals = await failPending(tx, at, {
       actions: [...parts].flatMap((p) => APPROVALS_OF[p]),
@@ -221,9 +233,9 @@ export async function resetData(ctx: AppContext, adminId: string, input: ResetIn
       deleted.payment_events = await rows(tx, sql`delete from payment_events`)
       deleted.payment_orders = await rows(tx, sql`delete from payment_orders`)
     } else if (T) {
-      // test_money keeps every purchase, so only the orders that never became one go
-      deleted.payment_events = await rows(tx, sql`delete from payment_events where order_id in (select id from payment_orders where purchase_id is null)`)
-      deleted.payment_orders = await rows(tx, sql`delete from payment_orders where purchase_id is null`)
+      // Only orders no money is tied to: resolved ones are the record of a real payment and its decision
+      deleted.payment_events = await rows(tx, sql`delete from payment_events where order_id in (select id from payment_orders where ${MONEYLESS_ORDER})`)
+      deleted.payment_orders = await rows(tx, sql`delete from payment_orders where ${MONEYLESS_ORDER}`)
     }
     if (P || F || T) {
       deleted.raffs_transfers = await rows(tx, sql`delete from raffs_transfers`)
@@ -435,11 +447,19 @@ export async function deletePlayer(ctx: AppContext, adminId: string, userId: str
   return { backupFile, deleted, updated }
 }
 
-async function refuseOpenOrders(db: Pick<Tx, 'execute'>, userId: string): Promise<void> {
-  const open = (await db.execute(sql`select count(*)::int as n from payment_orders where user_id = ${userId} and status in ${OPEN_ORDER_STATUSES}`)).rows[0] as { n: number } | undefined
-  if ((open?.n ?? 0) > 0) {
+/** One player's open orders (Delete player), or anyone's (test_money reset: userId null) */
+async function refuseOpenOrders(db: Pick<Tx, 'execute'>, userId: string | null): Promise<void> {
+  const whose = userId === null ? sql`true` : sql`user_id = ${userId}`
+  const open = (await db.execute(sql`select count(*)::int as n from payment_orders where ${whose} and status in ${OPEN_ORDER_STATUSES}`)).rows[0] as { n: number } | undefined
+  const n = open?.n ?? 0
+  if (n === 0) return
+  if (userId !== null) {
     throw new HttpError('INVALID_INPUT', 'This player has a top-up that is still pending or flagged. Resolve it in Payments first, then delete the player.')
   }
+  throw new HttpError(
+    'INVALID_INPUT',
+    `${n} in-app top-up${n === 1 ? ' is' : 's are'} still pending or flagged, and money may be tied to ${n === 1 ? 'it' : 'them'}. Resolve ${n === 1 ? 'it' : 'them'} in Payments, or wait for pending ones to settle or close, then reset test money. Nothing was changed.`,
+  )
 }
 
 /**
