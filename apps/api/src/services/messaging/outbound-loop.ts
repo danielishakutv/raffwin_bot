@@ -19,6 +19,12 @@
  *   rate_limited, unreachable   pending again after 1, 5, 30, 30 minutes; failed
  *                               on the 5th attempt. rate_limited also pauses the
  *                               channel and ends its pass.
+ *   unreachable, outcome unknown  (a timeout or cut connection after the request
+ *                               went out) retried once, only after a first
+ *                               attempt; otherwise failed with "may have been
+ *                               delivered". Termii and ZeptoMail take no
+ *                               idempotency key, so each resend after such an
+ *                               answer may be another paid copy: at most one.
  */
 import { and, asc, eq, inArray, lt, lte, sql } from 'drizzle-orm'
 import { isMarketing } from '@raffwin/shared/messaging'
@@ -90,6 +96,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 function afterFailure(e: ProviderError, attempts: number, nowMs: number): { set: Record<string, unknown>; outcome: 'failed' | 'retried' | 'skipped' } {
   const base = { error: e.message.slice(0, 500), lockedAt: null }
   if (e.kind === 'not_configured') return { set: { ...base, status: 'skipped' }, outcome: 'skipped' }
+  if (e.outcomeUnknown && attempts >= 2) {
+    const error = `${e.message} The provider may have delivered it, so it was not sent again.`.slice(0, 500)
+    return { set: { ...base, error, status: 'failed' }, outcome: 'failed' }
+  }
   if (!isRetryable(e.kind) || attempts >= MAX_ATTEMPTS) return { set: { ...base, status: 'failed' }, outcome: 'failed' }
   const waitMin = BACKOFF_MINUTES[Math.min(attempts, BACKOFF_MINUTES.length) - 1] ?? 30
   const waitMs = Math.max(waitMin * 60_000, e.kind === 'rate_limited' ? (e.retryAfterMs ?? 0) : 0)

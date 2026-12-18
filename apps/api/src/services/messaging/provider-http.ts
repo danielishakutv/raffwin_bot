@@ -26,10 +26,37 @@ function retryAfter(header: string | null): number | null {
 }
 
 /**
+ * Network errors that happen before a request can reach the provider: no
+ * connection, no such host, a certificate we refuse. Anything else after the
+ * request went out (a timeout, a reset) leaves the outcome unknown.
+ */
+const NOT_SENT_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+])
+
+/** The system code of a fetch failure (undici puts it on error.cause), if any */
+function causeCode(error: unknown): string | null {
+  const cause = (error as { cause?: { code?: unknown } } | null)?.cause
+  return typeof cause?.code === 'string' ? cause.code : null
+}
+
+/**
  * Calls the provider and returns its answer whatever the status (the caller
  * classifies 4xx and 5xx with what it knows of that provider). Rejects only
  * for no answer at all (timeout, network: 'unreachable') and for a redirect
  * ('rejected': the address is wrong, and following it could leak the key).
+ * A no-answer that came after the request was sent is marked outcomeUnknown:
+ * Termii and ZeptoMail take no idempotency key, so the message may be out.
  */
 export async function providerFetch(
   provider: ProviderName,
@@ -50,7 +77,10 @@ export async function providerFetch(
     // Only the error's name: undici's messages can carry the address
     const name = error instanceof Error ? error.name : typeof error
     const timedOut = name === 'TimeoutError' || name === 'AbortError'
-    throw new ProviderError('unreachable', timedOut ? `No answer within ${Math.round(timeoutMs / 1000)} seconds.` : `Could not connect (${name}).`, { provider })
+    const code = causeCode(error)
+    const notSent = !timedOut && code !== null && NOT_SENT_CODES.has(code)
+    const message = timedOut ? `No answer within ${Math.round(timeoutMs / 1000)} seconds.` : notSent ? `Could not connect (${code}).` : `The connection failed (${code ?? name}).`
+    throw new ProviderError('unreachable', message, { provider, outcomeUnknown: !notSent })
   }
   if (res.status >= 300 && res.status < 400) {
     // Drain the body so the connection is released; its content is not needed
@@ -61,8 +91,8 @@ export async function providerFetch(
     })
   }
   const raw = await res.text().catch((error: unknown) => {
-    // A body cut off mid-way: treated as no answer, so the send is retried
-    throw new ProviderError('unreachable', `The answer could not be read (${error instanceof Error ? error.name : 'unknown'}).`, { provider, status: res.status })
+    // A body cut off mid-way: no answer, though the provider got the request
+    throw new ProviderError('unreachable', `The answer could not be read (${error instanceof Error ? error.name : 'unknown'}).`, { provider, status: res.status, outcomeUnknown: true })
   })
   let body: unknown = null
   if (raw) {

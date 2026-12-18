@@ -278,7 +278,10 @@ links; for the inbox the link is the in-app path.
 The sender loop dispatches by channel with separate pacing (Telegram as today; SMS 5 per
 second; email 10 per second), separate pause keys and its own error classification per
 channel (`bad_destination` marks the row `failed` with no retry; `rate_limited` and
-`unreachable` retry with back-off up to 5 attempts).
+`unreachable` retry with back-off up to 5 attempts; an `unreachable` whose request went out
+and whose answer was lost, a timeout or a connection or body cut off, is retried only after a
+first attempt and otherwise failed as "may have been delivered", because Termii and ZeptoMail
+take no idempotency key and each resend can be another paid copy).
 
 ### 3.4 Inbox
 `GET /v1/inbox?cursor=` (authed) → page of `{ id, kind, title, body, link, createdAt, readAt }`
