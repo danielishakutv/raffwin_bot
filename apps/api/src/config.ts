@@ -13,7 +13,12 @@ const bool = z
 const unsetIfEmpty = (v: unknown) => (v === '' ? undefined : v)
 
 const schema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'staging', 'production']).default('development'),
+  /**
+   * Unset means production: an env file that forgets the line must never relax
+   * the money and sign-in rules (test Paystack keys and payments, codes in API
+   * answers). Local work sets NODE_ENV=development in .env.
+   */
+  NODE_ENV: z.enum(['development', 'test', 'staging', 'production']).default('production'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3100),
   /** Bind address. Production sits behind Apache on the same host, so loopback only. */
   HOST: z.string().default('127.0.0.1'),
@@ -182,10 +187,35 @@ const schema = z.object({
 // Rules that need two variables at once
 const checked = schema.superRefine((c, ctx) => {
   const relaxed = c.NODE_ENV === 'development' || c.NODE_ENV === 'test'
-  if (!relaxed && !c.PAYSTACK_API_URL.startsWith('https://')) {
-    ctx.addIssue({ code: 'custom', path: ['PAYSTACK_API_URL'], message: 'PAYSTACK_API_URL must be https outside development and test' })
+  if (relaxed) return
+  // NODE_ENV falls back to production, so say so: a local run that forgot it fails here, not later
+  const env = `NODE_ENV is ${c.NODE_ENV}; set NODE_ENV=development for local work`
+  if (!c.PAYSTACK_API_URL.startsWith('https://')) {
+    ctx.addIssue({ code: 'custom', path: ['PAYSTACK_API_URL'], message: `PAYSTACK_API_URL must be https outside development and test (${env})` })
+  }
+  // 'full' finds or creates accounts from Telegram initData alone, bypassing phone and email sign-up
+  if (c.TELEGRAM_LOGIN === 'full') {
+    ctx.addIssue({ code: 'custom', path: ['TELEGRAM_LOGIN'], message: `TELEGRAM_LOGIN=full is for tests only; use legacy or off (${env})` })
+  }
+  // These origins are trusted for refresh and logout too (web-auth/sessions.ts allowedOrigins)
+  const plain = c.CORS_ORIGINS.filter((o) => !o.startsWith('https://'))
+  if (plain.length) {
+    ctx.addIssue({ code: 'custom', path: ['CORS_ORIGINS'], message: `CORS_ORIGINS must list https origins only, not ${plain.join(', ')} (${env})` })
   }
 })
+
+/**
+ * Settings whose absence quietly switches a feature off. Logged as warnings at
+ * start (server.ts) so a server that cannot sign anyone up says why.
+ */
+export function startupWarnings(c: Config): string[] {
+  const out: string[] = []
+  if (!c.PUBLIC_APP_URL) out.push('PUBLIC_APP_URL is not set: top-up, account links, unsubscribe links and links in messages are off.')
+  if (!c.ADMIN_APP_URL) out.push(`ADMIN_APP_URL is not set: admin password reset links point at ${c.PUBLIC_APP_URL ? '<PUBLIC_APP_URL>/admin' : 'nothing (PUBLIC_APP_URL is not set either)'}.`)
+  if (!c.ADMIN_DATA_KEY) out.push('ADMIN_DATA_KEY is not set: no provider key or authenticator can be saved, so SMS, email, Paystack (and with them sign-up and top-up) stay off.')
+  if (!c.BOT_TOKEN) out.push('BOT_TOKEN is not set: nothing is sent on Telegram and Telegram sign-in is refused.')
+  return out
+}
 
 export type Config = z.infer<typeof schema>
 
