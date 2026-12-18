@@ -85,8 +85,10 @@ pending row by Telegram with no channel filter, so each queued text or email fai
 and is lost, and players without a Telegram id can break its screens. Instead, either:
 
 1. restore the copy `release-install.sh` takes just before it migrates,
-   `/srv/<env>/backups/before-migrate-<release>-<UTC time>.dump` (root only, so restore it
-   through a redirect: `sudo -u postgres pg_restore --clean --if-exists -d <env> < <that file>`,
+   `/srv/db-copies/<env>/before-migrate-<release>-<UTC time>.dump` (a root-only folder, so
+   the service user cannot swap it). Check it first with
+   `cd /srv/db-copies/<env> && sha256sum -c <that file>.sha256`, then restore it through a
+   redirect: `sudo -u postgres pg_restore --clean --if-exists -d <env> < <that file>`,
    with the service stopped as in "Restore a backup"), then point `current` back and
    restart; anything players did since that copy is lost, so do this only straight after a
    failed deploy; or

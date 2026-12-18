@@ -15,17 +15,29 @@ sudo -u "$env" -H env HOME="/srv/$env" npm install --omit=dev --no-audit --no-fu
 node -e "require('/srv/$env/releases/$rel/api/node_modules/@node-rs/argon2'); console.log('argon2 native binding loads')"
 
 echo "== $env: database copy before migrating"
-# The only way back from a migration that is not additive (0028): restore this, then point current back
-backup_dir="/srv/$env/backups"
-dump="$backup_dir/before-migrate-$rel-$(date -u +%Y%m%dT%H%M%SZ).dump"
-# An existing folder is left exactly as it is (the nightly backup writes there too)
-mkdir -p "$backup_dir"
-# Written by root (root only, it holds every player's data) under another name and renamed when
-# complete, so a half-written copy never looks like a backup; set -e stops the release here, before
+# The only way back from a migration that is not additive (0028): restore this, then point current back.
+# Root writes this file, so it must live where the service user can write nothing: /srv/$env and its
+# backups folder belong to the service user, who could otherwise plant a link at the file name and make
+# root overwrite any file, or swap the copy. /srv is root's; /srv/db-copies/$env is root's, mode 700.
+copies_root="/srv/db-copies"
+copies="$copies_root/$env"
+for d in "$copies_root" "$copies"; do
+  if [ -L "$d" ]; then echo "$d is a symbolic link; not migrating"; exit 1; fi
+  [ -d "$d" ] || install -d -o root -g root -m 700 "$d"
+  if [ "$(stat -c '%u %a' "$d")" != "0 700" ]; then echo "$d is not root's with mode 700; not migrating"; exit 1; fi
+done
+# A new file that cannot already exist (mktemp creates it exclusively, mode 600), renamed only when
+# complete so a half-written copy never looks like a backup; set -e stops the release here, before
 # migrating, if the copy fails. Restore it with a redirect (runbook), so postgres need not read the file.
-( umask 077; sudo -u postgres pg_dump --format=custom "$env" > "$dump.partial" )
-test -s "$dump.partial" || { echo "pg_dump wrote nothing; not migrating"; exit 1; }
-mv "$dump.partial" "$dump"
+tmp="$(mktemp "$copies/.partial.XXXXXXXX")"
+sudo -u postgres pg_dump --format=custom "$env" > "$tmp"
+test -s "$tmp" || { echo "pg_dump wrote nothing; not migrating"; exit 1; }
+dump="$copies/before-migrate-$rel-$(date -u +%Y%m%dT%H%M%SZ).dump"
+mv -T --no-clobber "$tmp" "$dump"
+test -f "$dump" && [ ! -e "$tmp" ] || { echo "could not name the copy $dump; not migrating"; exit 1; }
+# A fingerprint to check before any restore: sha256sum -c "$dump.sha256"
+( cd "$copies" && sha256sum "$(basename "$dump")" > "$(basename "$dump").sha256" )
+chmod 600 "$dump" "$dump.sha256"
 echo "   $dump"
 
 echo "== $env: migrate"
