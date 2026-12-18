@@ -29,7 +29,12 @@ people who signed up there.
 
 ### 1.1 Identity
 A player signs in with **phone or email, plus a password**. Phone numbers are Nigerian,
-stored E.164 (`normalizeNigerianPhone`). Emails are stored trimmed and lower-case.
+stored E.164 (`normalizeNigerianPhone`). Emails are stored trimmed and lower-case, and
+only in their plain form (`EMAIL_RE` in `validation.ts`, the one rule for every email):
+an unquoted ASCII local part, an ASCII domain with an alphabetic TLD, no trailing dot.
+Other ways of writing the same mailbox (`"ada"@example.com`, `ada@example.com.`,
+`ada@bücher.de` beside `ada@xn--bcher-kva.de`) are refused, never converted, so the unique
+index on `lower(email)` sees one text per mailbox and one account per person holds.
 `users.email` and `users.phone` only ever hold **verified** values (existing unverified
 emails move to `users.email_unverified` in the migration).
 

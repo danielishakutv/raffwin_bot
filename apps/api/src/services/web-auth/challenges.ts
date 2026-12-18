@@ -29,7 +29,6 @@ import { authChallenges, type AuthChallengePayload, type AuthChallengePurpose } 
 import { newOneTimeCode, oneTimeCodeHash, sameHex } from '../../lib/crypto'
 import { HttpError } from '../../lib/http-error'
 import { recordSecurityEvent } from '../../lib/security-events'
-import { findAccount } from './accounts'
 import { channelFor, isProduction, providerReady, sendNow, type CodeChannel } from './delivery'
 import { codeRefusal, lockDestination, noteRefusal, refuse, smsDayDecision, type CodeRefusal } from './limits'
 
@@ -58,18 +57,6 @@ export interface NewChallenge {
   /** The destination is on an account: decides which SMS day cap it draws on */
   destinationKnown: boolean
   toName?: string | null
-  /**
-   * Refuse with CONTACT_IN_USE, sending nothing, when the destination is
-   * already on an account other than `userId` (one account per person).
-   * Checked after the limits, under the destination lock, and the refusal is
-   * written as a spent challenge, so asking costs the same as a code would.
-   */
-  refuseIfOnAnotherAccount?: boolean
-}
-
-/** The answer when a phone or email is already on another account */
-export function contactInUse(): HttpError {
-  return new HttpError('CONTACT_IN_USE', AUTH_MESSAGES.contactInUse, { identifier: AUTH_MESSAGES.contactInUse })
 }
 
 export function codeInvalid(): HttpError {
@@ -171,32 +158,6 @@ export async function startChallenge(
     const nowMs = ctx.now()
     const refusal = (extraCheck ? await extraCheck(tx, nowMs) : null) ?? (await codeRefusal(tx, { destination: input.identifier.value, ipHash: meta.ipHash, nowMs }))
     if (refusal) return { kind: 'refused' as const, refusal }
-    if (input.refuseIfOnAnotherAccount) {
-      const owner = await findAccount(tx, input.identifier)
-      if (owner && owner.id !== input.userId) {
-        // Spent at once and nothing sent (send_count 0, so no SMS day cap is drawn on),
-        // but counted by the destination and IP limits like any other request
-        const now = new Date(nowMs)
-        await tx.insert(authChallenges).values({
-          id,
-          purpose: input.purpose,
-          channel,
-          destination: input.identifier.value,
-          userId: input.userId,
-          codeHash: null,
-          payload: null,
-          sendCount: 0,
-          destinationKnown: true,
-          ipHash: meta.ipHash,
-          userAgent: meta.userAgent?.slice(0, 400) ?? null,
-          lastSentAt: now,
-          expiresAt: now,
-          usedAt: now,
-          createdAt: now,
-        })
-        return { kind: 'in_use' as const }
-      }
-    }
     const day = channel === 'sms' ? await smsDayDecision(tx, input.destinationKnown, nowMs) : ({ kind: 'room' } as const)
     if (day.kind === 'refuse') return { kind: 'refused' as const, refusal: day.refusal }
     const now = new Date(nowMs)
@@ -222,20 +183,6 @@ export async function startChallenge(
     return { kind: 'made' as const, row, held: day.kind === 'hold' ? day.refusal : null }
   })
   if (outcome.kind === 'refused') throw await refuse(ctx, outcome.refusal, meta, channel)
-  if (outcome.kind === 'in_use') {
-    await recordSecurityEvent(ctx.db, ctx.log, {
-      severity: 'low',
-      category: 'account',
-      kind: 'contact_in_use_refused',
-      ipHash: meta.ipHash,
-      route: meta.route,
-      userId: input.userId,
-      requestId: meta.requestId,
-      details: { challengeId: id, purpose: input.purpose, channel },
-      actionTaken: 'blocked',
-    })
-    throw contactInUse()
-  }
   // Held by the day cap: the answer is the usual one, the admin alert is raised all the same
   if (outcome.held) await noteRefusal(ctx, outcome.held, meta, channel)
 

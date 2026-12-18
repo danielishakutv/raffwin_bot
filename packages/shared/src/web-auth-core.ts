@@ -57,10 +57,7 @@ export const AUTH_MESSAGES = {
   emailUnavailable: 'Email sign-up is not available right now. Use your phone number instead.',
   /** The message sent in place of a sign-up code to an identifier that already has a password */
   alreadyHaveAccount: 'You already have a Raffle Win account. Sign in, or reset your password.',
-  /**
-   * 409 CONTACT_IN_USE: from a verify, said only after the code proved control of the contact; from
-   * /account/password/first at once, before any code is sent (after the same limits as a code)
-   */
+  /** 409 CONTACT_IN_USE from a verify, said only after the code proved control of the contact */
   contactInUse: 'That number or email is already on another Raffle Win account.',
   /** 409 ALREADY_REGISTERED: a claim link or first-password request for an account that has a password */
   alreadySetUp: 'This account is already set up. Sign in.',

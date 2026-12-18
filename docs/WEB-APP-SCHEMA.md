@@ -203,7 +203,7 @@ them): the five roles as `admin/permissions.ts` had them, plus `payments.read`,
 | `web-auth-core.ts` (no zod, re-exported by the root) | cookie and header names (`rw_rt`, `X-Raffwin: 1`), code timings (`CODE_*`), `LOGIN_LOCK`, `AUTH_MESSAGES`, `CODE_INVALID_MESSAGE`, `LOGIN_FAILED_MESSAGE`, response types (`AuthSession`, `Challenge`, `ClaimCheck`, `PublicConfig`, `AccountSession`, `PublicRaffle`) |
 | `web-auth.ts` | the request bodies: `signupStartBody`, `signupVerifyBody`, `codeResendBody`, `loginBody`, `resetStartBody`, `resetVerifyBody`, `claimCheckBody`, `claimCompleteBody`, `contactStartBody`, `contactVerifyBody`, `passwordChangeBody`, `passwordFirstBody`, `unsubscribeQuery` |
 | `password.ts` | `validatePassword(password, identifier?)`: 8 to 200 characters, about 200 common passwords refused, not the sign-in name in any form |
-| `validation.ts` | `parseIdentifier`, `validateIdentifier`, `normalizeEmail`, `maskPhone`, `maskEmail`, `maskIdentifier` |
+| `validation.ts` | `parseIdentifier`, `validateIdentifier`, `normalizeEmail`, `EMAIL_RE` and `emailProblem` (the one plain-form email rule), `maskPhone`, `maskEmail`, `maskIdentifier` |
 | `sms.ts` | `smsInfo` (GSM-7 160/153, UCS-2 70/67), `smsUnits`, `gsmSafe`, `SMS_MAX_CHARS` 459 |
 | `topup-math.ts` | `topupQuote`, `topupBaseRaffs`, `topupBonusRaffs`, `packageFor`, `TOPUP_REFERENCE_RE`, `topupOutcome`, `paystackChannelsFor`, statuses and flag reasons |
 | `topup.ts` | `topupBody`, `topupReferenceParam`, `TopupOptions`, `TopupStarted`, `TopupStatus`, `TOPUP_MESSAGES` |

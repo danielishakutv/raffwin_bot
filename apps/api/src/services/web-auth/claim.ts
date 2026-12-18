@@ -8,10 +8,13 @@
  *                                  `identifier` given first (purpose
  *                                  'claim_contact') and the claim finishes in
  *                                  /auth/signup/verify
- *   POST /v1/account/password/first  the same, for a session from /auth/telegram,
- *                                  except that a contact already on another
- *                                  account is refused at once (409
- *                                  CONTACT_IN_USE) and no code is sent
+ *   POST /v1/account/password/first  the same, for a session from /auth/telegram
+ *
+ * One account per person: on both paths a code goes to the contact given,
+ * whether or not it is on another account, so the start never says which it
+ * is (spec 8.1.6). A contact on another account is refused only at verify,
+ * after the code proved control of it (409 CONTACT_IN_USE, spec 8.1.9), and
+ * nothing changes on either account.
  *
  * Balance, entries and referrals stay on the row. A link is void once the
  * account has a password (409 "This account is already set up. Sign in.").
@@ -99,20 +102,8 @@ async function setFirstPassword(ctx: AppContext, owner: UserRow, password: strin
   return openSession(ctx, user, meta)
 }
 
-/**
- * A code to the contact the person gives, before the password is set (purpose
- * 'claim_contact'). `refuseTaken`: a contact already on another account is
- * refused before any code goes out (startChallenge refuseIfOnAnotherAccount).
- */
-async function contactFirst(
-  ctx: AppContext,
-  user: UserRow,
-  raw: string | undefined,
-  password: string,
-  meta: RequestMeta,
-  claimTokenId: string | null,
-  refuseTaken: boolean,
-): Promise<StartedChallenge> {
+/** A code to the contact the person gives, before the password is set (purpose 'claim_contact') */
+async function contactFirst(ctx: AppContext, user: UserRow, raw: string | undefined, password: string, meta: RequestMeta, claimTokenId: string | null): Promise<StartedChallenge> {
   if (!raw) {
     const message = 'Add your phone number or email, so you can sign in with it.'
     throw new HttpError('INVALID_INPUT', message, { identifier: message })
@@ -120,8 +111,7 @@ async function contactFirst(
   const id = requireIdentifier(raw)
   refuseReservedEmail(ctx, id)
   const passwordHash = await hashPlayerPassword(password)
-  // A claim link says whether the contact is on another account only after the code proves it is theirs
-  // (spec 8.1.9); /account/password/first says so at once instead (refuseTaken), after the same limits
+  // Whether the contact is on another account is said only after the code proves it is theirs (spec 8.1.9)
   const known = (await findAccount(ctx.db, id)) !== null
   return startChallenge(
     ctx,
@@ -133,7 +123,6 @@ async function contactFirst(
       payload: claimTokenId ? { passwordHash, claimTokenId } : { passwordHash },
       destinationKnown: known,
       toName: greetingName(user),
-      refuseIfOnAnotherAccount: refuseTaken,
     },
     meta,
   )
@@ -143,12 +132,11 @@ export async function claimComplete(ctx: AppContext, body: ClaimCompleteBody, me
   const { tokenId, user } = await accountOfLink(ctx, body.token, meta)
   if (user.status !== 'active') throw suspended()
   if (hasVerifiedContact(user)) return { kind: 'session', session: await setFirstPassword(ctx, user, body.password, meta, tokenId) }
-  return { kind: 'challenge', started: await contactFirst(ctx, user, body.identifier, body.password, meta, tokenId, false) }
+  return { kind: 'challenge', started: await contactFirst(ctx, user, body.identifier, body.password, meta, tokenId) }
 }
 
 export async function passwordFirst(ctx: AppContext, user: UserRow, body: PasswordFirstBody, meta: RequestMeta): Promise<SessionOrChallenge> {
   if (user.passwordHash !== null) throw alreadySetUp()
   if (hasVerifiedContact(user)) return { kind: 'session', session: await setFirstPassword(ctx, user, body.password, meta, null) }
-  // One account per person: a contact verified on another account is refused before a code goes to its owner
-  return { kind: 'challenge', started: await contactFirst(ctx, user, body.identifier, body.password, meta, null, true) }
+  return { kind: 'challenge', started: await contactFirst(ctx, user, body.identifier, body.password, meta, null) }
 }

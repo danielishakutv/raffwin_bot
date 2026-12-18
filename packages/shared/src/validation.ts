@@ -5,7 +5,42 @@
 import { normalizeNigerianPhone } from './phone'
 
 export const USERNAME_RE = /^[a-z0-9_]{3,20}$/
-export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
+
+/**
+ * The one email rule, for every email anywhere (players, admins, broadcasts,
+ * the mail settings). Only the plain form of an address is accepted, so one
+ * mailbox has one text and users_email_key (unique on lower(email)) catches
+ * every second account for it. RFC 5321 lets one mailbox be written several
+ * ways ("ada"@example.com, ada@example.com., ada@bücher.de beside
+ * ada@xn--bcher-kva.de); none of those other ways is accepted:
+ *
+ *   local part   an unquoted ASCII dot-atom: letters, digits and
+ *                !#$%&'*+/=?^_`{|}~- with single dots between them (none
+ *                leading, trailing or doubled), at most 64 characters
+ *   domain       LDH labels of 1 to 63 characters (no hyphen at either end),
+ *                at least two labels, an alphabetic TLD of 2 to 63, no
+ *                trailing dot (a punycode label such as xn--bcher-kva is
+ *                plain ASCII and accepted)
+ *   whole        at most 254 characters (EMAIL_MAX)
+ *
+ * Case-insensitive here; normalizeEmail stores the lower-case form.
+ */
+export const EMAIL_RE =
+  /^(?=[^@]{1,64}@)(?=.{6,254}$)[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i
+
+/** Anything outside ASCII (an accented letter, a Unicode domain, a zero-width space); surrogate pairs fall in this range too */
+const NON_ASCII_RE = /[\u0080-￿]/
+
+/** The answer for an address written with letters outside English: refused, never converted */
+export const EMAIL_PLAIN_ONLY = 'Use the plain form of your email address, with only English letters, digits and . _ - +'
+const EMAIL_WRONG = 'That email does not look right'
+
+/** Why a typed email (trimmed, not empty) cannot be used, or null when it can */
+export function emailProblem(value: string): string | null {
+  const v = value.trim()
+  if (EMAIL_RE.test(v)) return null
+  return NON_ASCII_RE.test(v) ? EMAIL_PLAIN_ONLY : EMAIL_WRONG
+}
 
 export function validateFullName(value: string): string | null {
   const v = value.trim()
@@ -32,8 +67,7 @@ export function validatePhone(value: string): string | null {
 export function validateEmail(value: string): string | null {
   const v = value.trim()
   if (!v) return 'Enter your email address'
-  if (!EMAIL_RE.test(v)) return 'That email does not look right'
-  return null
+  return emailProblem(v)
 }
 
 export function validateRequired(value: string, label: string): string | null {
@@ -57,11 +91,15 @@ export interface Identifier {
 /** Longest address accepted anywhere (RFC 5321) */
 export const EMAIL_MAX = 254
 
-/** Trimmed and lower-case, or null when it is not an address we can use */
+/**
+ * Trimmed and lower-case, or null when it is not an address we can use
+ * (EMAIL_RE). Checked before lower-casing, so a letter that lower-cases to
+ * ASCII (the Kelvin sign K becomes k) is refused, not converted.
+ */
 export function normalizeEmail(raw: string): string | null {
-  const v = raw.trim().toLowerCase()
+  const v = raw.trim()
   if (!v || v.length > EMAIL_MAX || !EMAIL_RE.test(v)) return null
-  return v
+  return v.toLowerCase()
 }
 
 /** What was typed into the "phone or email" field, normalised; null when it is neither */
@@ -81,7 +119,7 @@ export function validateIdentifier(raw: string): string | null {
   const v = raw.trim()
   if (!v) return 'Enter your phone number or email'
   if (parseIdentifier(v)) return null
-  return v.includes('@') ? 'That email does not look right' : 'Enter a valid Nigerian number, e.g. 0803 123 4567, or an email'
+  return v.includes('@') ? emailProblem(v) : 'Enter a valid Nigerian number, e.g. 0803 123 4567, or an email'
 }
 
 /** +2348031234567 -> "+234 803 *** 4567": enough to recognise your own number, not enough to learn someone else's */

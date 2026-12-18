@@ -7,20 +7,25 @@
  *   sign-up             a taken contact never makes an account (decoy or
  *                       claim, spec 1.4 and 8.1.6), whatever form the number
  *                       is typed in; two sign-ups racing for one contact end
- *                       with one account and one CONTACT_IN_USE
+ *                       with one account and one CONTACT_IN_USE; another
+ *                       spelling of a taken mailbox (a trailing dot, a
+ *                       quoted local part) is refused as not an address
  *   contact change      two players racing for one email: one gets it
- *   password/first      a contact on another account is refused before any
- *                       code goes out, within the same limits as a code
- *   KYC                 never writes back a phone read before a change
+ *   password/first      a taken contact and a free one get the same answer
+ *                       (a code to the contact given, spec 8.1.6); the
+ *                       taken one is CONTACT_IN_USE only at verify, after
+ *                       the code proved control (spec 8.1.9)
+ *   KYC                never writes back a phone read before a change
  *   Telegram phone      one stored form, so 0803... cannot sit beside +234803...
  */
 import { randomUUID } from 'node:crypto'
-import { and, count, eq, sql } from 'drizzle-orm'
+import { count, eq, inArray, sql } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
-import { AUTH_MESSAGES, maskPhone } from '@raffwin/shared'
-import { authChallenges, securityEvents, users } from '../src/db/schema'
+import { AUTH_MESSAGES, EMAIL_PLAIN_ONLY, maskPhone } from '@raffwin/shared'
+import { authChallenges, users } from '../src/db/schema'
 import { saveKyc } from '../src/services/account'
 import { saveVerifiedPhone } from '../src/services/phone'
+import { putSetting } from '../src/services/settings'
 import { webMember } from './fixtures'
 import { contactProof, initData, nigerianPhone, testApp, uniqueUsername } from './helpers'
 import { codeSentTo, deliveriesSettled, enableCodeProviders, legacyAccount, newPassword, uniqueEmail, webAuthApp } from './web-auth-helpers'
@@ -127,6 +132,33 @@ describe('sign-up never makes a second account for a contact that is taken', () 
     expect(results.find((r) => r.status === 409)!.body.error.code).toBe('CONTACT_IN_USE')
     expect(await holdersOfEmail(address)).toHaveLength(1)
   })
+
+  it('another spelling of a taken mailbox (a trailing dot, a quoted local part) is 400 INVALID_INPUT and makes nothing', async () => {
+    const owner = await webMember(app, { email: true })
+    const address = owner.email!
+    const at = address.indexOf('@')
+    const forms = [`${address}.`, `"${address.slice(0, at)}"${address.slice(at)}`, `${address.toUpperCase()}.`]
+    const before = await playerCount()
+    for (const typed of forms) {
+      const res = await signupStart(typed)
+      expect(res.status, JSON.stringify(res.body)).toBe(400)
+      expect(res.body.error).toMatchObject({ code: 'INVALID_INPUT', fields: { identifier: 'That email does not look right' } })
+      expect(res.body.challengeId).toBeUndefined()
+    }
+    await deliveriesSettled()
+    const spellings = forms.map((f) => f.toLowerCase())
+    const [made] = await db.select({ n: count() }).from(authChallenges).where(inArray(authChallenges.destination, spellings))
+    expect(Number(made?.n)).toBe(0)
+    for (const f of spellings) expect(email.last(f)).toBeNull()
+    expect(email.last(address)).toBeNull()
+    expect(await playerCount()).toBe(before)
+    expect(await holdersOfEmail(address)).toEqual([owner.userId])
+
+    // A Unicode domain is refused with what to do, not converted to its punycode twin
+    const unicode = await signupStart(`${address.slice(0, at)}@bücher.de`)
+    expect(unicode.status).toBe(400)
+    expect(unicode.body.error).toMatchObject({ code: 'INVALID_INPUT', fields: { identifier: EMAIL_PLAIN_ONLY } })
+  })
 })
 
 describe('contact change: two players racing for one email', () => {
@@ -155,51 +187,103 @@ describe('contact change: two players racing for one email', () => {
   })
 })
 
-describe('/account/password/first: a contact on another account is refused before any code', () => {
-  it('refuses a phone (in any form) or an email verified on another account, sends nothing and changes nothing', async () => {
+describe('/account/password/first never says whether a contact is registered before the code (spec 8.1.6, 8.1.9)', () => {
+  const firstPassword = (bearer: string, identifier: string) => http.post('/v1/account/password/first').set('authorization', bearer).send({ password: newPassword(), identifier })
+
+  /** What a start answer shows, with the per-request values replaced by their type */
+  function shape(res: { status: number; body: Record<string, unknown> }) {
+    return { status: res.status, keys: Object.keys(res.body).sort(), channel: res.body.channel }
+  }
+
+  /** The columns of an account that a refused claim must leave alone */
+  async function contactState(id: string) {
+    const row = await userRow(id)
+    return { phone: row.phone, phoneVerifiedAt: row.phoneVerifiedAt, email: row.email, emailVerifiedAt: row.emailVerifiedAt, passwordHash: row.passwordHash, status: row.status }
+  }
+
+  it('a taken contact and a free one get the same answer at start: a code to the contact given', async () => {
     const other = await webMember(app, { email: true })
-    const { legacy, bearer } = await telegramSession()
-    for (const identifier of [other.phone!, `0${other.phone!.slice(4)}`, other.email!.toUpperCase()]) {
-      const res = await http.post('/v1/account/password/first').set('authorization', bearer).send({ password: newPassword(), identifier })
-      expect(res.status, JSON.stringify(res.body)).toBe(409)
-      // The same sentence a verify gives, nothing about whose account it is
-      expect(res.body.error).toMatchObject({ code: 'CONTACT_IN_USE', message: AUTH_MESSAGES.contactInUse, fields: { identifier: AUTH_MESSAGES.contactInUse } })
-      expect(res.body.challengeId).toBeUndefined()
+    const { bearer } = await telegramSession()
+    const pairs: Array<[string, string]> = [
+      [other.phone!, nigerianPhone()],
+      [`0${other.phone!.slice(4)}`, `0${nigerianPhone().slice(4)}`],
+      [other.email!.toUpperCase(), uniqueEmail('free').toUpperCase()],
+    ]
+    for (const [taken, free] of pairs) {
+      const a = await firstPassword(bearer, taken)
+      const b = await firstPassword(bearer, free)
+      expect(a.status, JSON.stringify(a.body)).toBe(200)
+      expect(shape(a)).toEqual(shape(b))
+      expect(a.body).toMatchObject({ challengeId: expect.any(String) })
     }
+    // Each code went to the contact as given: the taken one to its owner, who alone can use it
     await deliveriesSettled()
-    expect(sms.last(other.phone!)).toBeNull()
-    expect(email.last(other.email!)).toBeNull()
-
-    const row = await userRow(legacy.id)
-    expect(row).toMatchObject({ passwordHash: null, phone: null, email: null })
-    const spent = await db.select().from(authChallenges).where(eq(authChallenges.userId, legacy.id))
-    expect(spent).toHaveLength(3)
-    for (const c of spent) expect(c).toMatchObject({ purpose: 'claim_contact', codeHash: null, payload: null, sendCount: 0, usedAt: expect.any(Date) })
-    const events = await db
-      .select({ n: count() })
-      .from(securityEvents)
-      .where(and(eq(securityEvents.kind, 'contact_in_use_refused'), eq(securityEvents.userId, legacy.id)))
-    expect(Number(events[0]?.n)).toBe(3)
+    expect(sms.codeFor(other.phone!)).toMatch(/^\d{6}$/)
+    expect(email.codeFor(other.email!)).toMatch(/^\d{6}$/)
   })
 
-  it('also refuses the number of another Telegram-era account', async () => {
-    const taken = nigerianPhone()
-    await legacyAccount(ctx, { phone: taken })
-    const { legacy, bearer } = await telegramSession()
-    const res = await http.post('/v1/account/password/first').set('authorization', bearer).send({ password: newPassword(), identifier: spaced(taken) })
-    expect(res.status).toBe(409)
-    expect(res.body.error.code).toBe('CONTACT_IN_USE')
-    expect((await userRow(legacy.id)).phone).toBeNull()
+  it('the code for a taken contact proves control, then the answer is CONTACT_IN_USE and neither account changes', async () => {
+    const other = await webMember(app, { email: true })
+    const legacyPhone = await legacyAccount(ctx, { phone: nigerianPhone() })
+    for (const [identifier, fake, to] of [
+      [spaced(other.phone!), sms, other.phone!],
+      [other.email!.toUpperCase(), email, other.email!],
+      [spaced(legacyPhone.phone!), sms, legacyPhone.phone!],
+    ] as const) {
+      const { legacy, bearer } = await telegramSession()
+      const owner = to === legacyPhone.phone ? legacyPhone.id : other.userId
+      const ownerBefore = await contactState(owner)
+      const start = await firstPassword(bearer, identifier)
+      expect(start.status, JSON.stringify(start.body)).toBe(200)
+      const done = await signupVerify(start.body.challengeId, await codeSentTo(fake, to))
+      expect(done.status, JSON.stringify(done.body)).toBe(409)
+      expect(done.body.error).toMatchObject({ code: 'CONTACT_IN_USE', message: AUTH_MESSAGES.contactInUse })
+      expect(await contactState(legacy.id)).toMatchObject({ phone: null, email: null, passwordHash: null })
+      expect(await contactState(owner)).toEqual(ownerBefore)
+    }
+    expect(await holdersOfPhone(other.phone!)).toEqual([other.userId])
+    expect(await holdersOfEmail(other.email!)).toEqual([other.userId])
+    expect(await holdersOfPhone(legacyPhone.phone!)).toEqual([legacyPhone.id])
   })
 
-  it('asking again and again is held to the code limits (3 an hour per number), like any code request', async () => {
+  it('after the SMS day caps a taken number and a free one still get the same answer', async () => {
     const other = await webMember(app)
     const { bearer } = await telegramSession()
-    const ask = () => http.post('/v1/account/password/first').set('authorization', bearer).send({ password: newPassword(), identifier: other.phone })
-    for (let i = 0; i < 3; i += 1) expect((await ask()).status).toBe(409)
-    const fourth = await ask()
-    expect(fourth.status).toBe(429)
-    expect(fourth.body.error.code).toBe('RATE_LIMITED')
+    const free = nigerianPhone()
+    // Known cap spent: the same 429 for both
+    await putSetting(db, 'auth.sms_daily_cap_known', 0, null)
+    try {
+      const a = await firstPassword(bearer, other.phone!)
+      const b = await firstPassword(bearer, free)
+      expect([a.status, b.status], JSON.stringify([a.body, b.body])).toEqual([429, 429])
+      expect({ ...a.body.error, requestId: null }).toEqual({ ...b.body.error, requestId: null })
+    } finally {
+      await putSetting(db, 'auth.sms_daily_cap_known', 500, null)
+    }
+    // Unknown cap spent: the usual answer for both (the free number's text is held back)
+    await putSetting(db, 'auth.sms_daily_cap', 0, null)
+    try {
+      const a = await firstPassword(bearer, other.phone!)
+      const b = await firstPassword(bearer, free)
+      expect([a.status, b.status], JSON.stringify([a.body, b.body])).toEqual([200, 200])
+      expect(shape(a)).toEqual(shape(b))
+      await deliveriesSettled()
+      expect(sms.last(free)).toBeNull()
+    } finally {
+      await putSetting(db, 'auth.sms_daily_cap', 500, null)
+    }
+  })
+
+  it('asking again and again is held to the code limits (3 an hour per number), taken or not', async () => {
+    const other = await webMember(app)
+    const free = nigerianPhone()
+    const { bearer } = await telegramSession()
+    for (const identifier of [other.phone!, free]) {
+      for (let i = 0; i < 3; i += 1) expect((await firstPassword(bearer, identifier)).status).toBe(200)
+      const fourth = await firstPassword(bearer, identifier)
+      expect(fourth.status).toBe(429)
+      expect(fourth.body.error.code).toBe('RATE_LIMITED')
+    }
   })
 
   it('a contact on no account still gets its code and ends on this account', async () => {
