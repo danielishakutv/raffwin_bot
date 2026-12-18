@@ -16,7 +16,7 @@ import { escapeHtml } from '../lib/html'
 import { HttpError } from '../lib/http-error'
 import { CACHE_KEYS } from '../lib/shared-cache'
 import { clearOverride, getGlobalFlags, setGlobal, setOverride, type FeatureOverrideRow } from '../services/features'
-import { createBroadcast, enqueue, openAppButton } from '../services/notify'
+import { createBroadcast, enqueue, openAppButton, type EnqueueResult } from '../services/notify'
 import { appendAudit } from './audit'
 import { normaliseHandle, resolvePlayers } from './messages'
 
@@ -154,13 +154,12 @@ export async function addOverride(ctx: AppContext, adminId: string, key: Feature
 
   const row = await ctx.db.transaction(async (tx) => {
     const o = await setOverride(tx, key, player.id, body.enabled, body.note, adminId)
-    let notified: 'queued' | 'duplicate' | null = null
+    let notified: EnqueueResult | null = null
     // Only a player with a Telegram account can be told by the bot
     if (body.notify && body.enabled && player.telegramId !== null) {
       const button = openAppButton(ctx)
       notified = await enqueue(tx, {
         userId: player.id,
-        telegramId: player.telegramId,
         kind: 'feature',
         text: escapeHtml(body.message ?? FEATURES[key].announce ?? `"${FEATURES[key].name}" is now on for you.`),
         buttons: button ? [[button]] : null,

@@ -314,8 +314,8 @@ the bot's outbox sender claims, reclaims and pauses only `channel = 'telegram'`
 rows, and skips one without a Telegram id (`no telegram`); draws, transfers,
 credits, reward notices and referral notices skip the bot message;
 `isAdminAccount` and `/v1/admin-signin` refuse an account without Telegram;
-"make admin from player" refuses one. `enqueue` keeps its signature
-(`telegramId: number`): the messaging package replaces it.
+"make admin from player" refuses one. `enqueue` no longer takes a
+Telegram id (package F2, see section 8).
 The referral summary still gives the bot link (`telegramReferralLink`) until
 the web app's `/r/<code>` page exists. `admin/permissions.ts` reads the five
 built-in roles; any other role key has no permissions until A4 reads `admin_roles`.
@@ -374,3 +374,170 @@ A2 fills it. `topupQuote` runs the same maths as the server.
 `DEFAULT_ROLES`, `IntegrationsResponse` (never shows a secret, only `hint`),
 `PAYSTACK_WEBHOOK_NOTE`, `AlertsPage`, `broadcastBody` channels and
 `smsInfo` for the page counter, `BOOKS_VS_EXPENSES`.
+
+## 8. Seams (package F2)
+
+Every place a later package plugs into already exists and is mounted. Fill in
+your own files; do not edit `app.ts`, `server.ts`, `http/routes.ts`,
+`http/middleware.ts`, `admin/routes.ts` or `services/worker.ts`. If one of
+them must change, report it.
+
+### Player routers (`apps/api/src/http/`)
+
+Each file exports one function `(ctx) => Router`, mounted by `v1Routes` on its
+own path, so paths inside are relative (`router.post('/login', ...)` is
+`POST /v1/auth/login`). Security events and logs still name the full route.
+
+| File | Function | Mounted at | Owner | Holds today |
+| --- | --- | --- | --- | --- |
+| `routes-auth.ts` | `authRoutes` | `/v1/auth` | A1 | `/telegram`, `/refresh`, `/logout`, moved unchanged |
+| `routes-account.ts` | `accountRoutes` | `/v1/account` | A1 | nothing |
+| `routes-public.ts` | `publicRoutes` | `/v1/public` (no sign-in) | A1 | nothing |
+| `routes-inbox.ts` | `inboxRoutes` | `/v1/inbox` | A2 | nothing |
+| `routes-topup.ts` | `topupRoutes` | `/v1/topup` | A3 | nothing |
+| `paystack-webhook.ts` | `mountPaystackWebhook(ctx, app, limiter)` | `POST /paystack/webhook` | A3 | a stub answering 404 `NOT_FOUND`, like a missing path |
+
+Helpers for these files: `requireAuth(ctx)`, `authOf(req)` and
+`requestMeta(ctx, req)` from `http/middleware.ts`. A router mounted on its own
+path may use `router.use(requireAuth(ctx))` at its top.
+
+The webhook is mounted **before** `express.json()`, with
+`express.raw({ type: () => true, limit: '64kb' })` already in place:
+`req.body` is the raw `Buffer`. Replace `handlePaystackWebhook` in that file.
+
+`requireAuth` now sets `sessions.last_used_at` on a session's first
+authenticated request and moves it at most every 5 minutes after that (spec
+8.1.3: a rotated-to session still null was never received).
+
+### Rate limiters (`app.ts`, per IP, one minute window)
+
+| Limit | Applies to |
+| --- | --- |
+| 300 (`rateLimits.global`) | all of `/v1` and all of `/admin/v1` |
+| 20 (`rateLimits.auth`), one shared budget | `STRICT_AUTH_PATHS`: `/v1/auth/signup`, `/login`, `/reset`, `/claim`, `/code`, `/telegram` (and everything under them). `/v1/auth/refresh` and `/logout` are **not** in it (spec 8.1.1) |
+| 20 each | `/v1/vouchers`, `/admin/v1/auth/ticket`, `/admin/v1/auth/web`, `/admin/v1/auth/reset` (request, check, complete), `/admin/v1/auth/device` |
+| 600 (`rateLimits.webhook`) | `POST /paystack/webhook` only |
+
+Name a new player sign-in route under one of the strict prefixes (for example
+`/v1/auth/code/resend`), or it gets only the 300 a minute limit.
+
+### Admin routers (`apps/api/src/admin/`)
+
+Each file exports `(ctx) => Router`, mounted by `adminRoutes` on `/admin/v1`
+**without a path of its own**, after `auditEveryRequest` (so every request is
+audited with no work in the router) and in this order:
+
+| File | Function | Paths | Owner | Holds today |
+| --- | --- | --- | --- | --- |
+| `routes-admin-auth.ts` | `adminAuthRoutes` | `/auth/*`, `/me`, `/me/*` | A4 | every sign-in, resume, logout, own password and device route, moved unchanged |
+| `routes-admins.ts` | `adminsRoutes` | `/team*`, `/admins*`, `/users/:id/make-admin` (and `/users/:id/claim-link`, spec 8.4.6) | A4 | the team, at-risk and admin account routes, moved unchanged |
+| `routes-roles.ts` | `rolesRoutes` | `/roles*`, `PUT /admins/:id/role` | A4 | nothing |
+| `routes-books.ts` | `booksRoutes` | `/books/*` | A4 | nothing |
+| `routes-broadcasts.ts` | `broadcastRoutes` | `/broadcasts*`, `/notifications`, `/engagement` | A2 | the broadcast, outbox and engagement routes, moved unchanged |
+| `routes-integrations.ts` | `integrationsRoutes` | `/integrations*` | A2 | nothing |
+| `routes-payments.ts` | `paymentsRoutes` | `/payments*` | A3 | nothing |
+
+Because they share `/admin/v1`, **never call `r.use(middleware)` without a
+path** in one of these files: it would run for every admin request that
+reaches it, other packages' routes included. Put `authed` and `perm(...)` on
+each route.
+
+Helpers, from `admin/route-helpers.ts`:
+
+```ts
+const { authed, perm, adminId, isSuper, can, askOrRun } = adminRouteKit(ctx)
+authed                       // requireAdmin
+perm(permission)             // requirePermission: 403 FORBIDDEN + security event admin_forbidden
+adminId(req)                 // the caller's admin id
+isSuper(req)                 // role === 'super_admin'
+can(req, permission)         // inline check on the caller's permission set
+askOrRun(req, res, action, payload, reason)   // super admins act at once, others queue an approval
+idParam(req)                 // :id as a uuid, else 404
+uuid                         // z.string().uuid()
+callerOf(req)                // { role, permissions } for can() and services
+toMe(user, permissions, channel, trustedDevice)   // AdminMe after a sign-in
+meOf(req)                    // AdminMe for the caller of an authed route
+```
+
+`adminOf(req)` (session.ts) now also carries `permissions: ReadonlySet<Permission>`,
+loaded by `requireAdmin` with the session.
+
+### Permissions: `can(caller, permission)` (`admin/permissions.ts`)
+
+```ts
+type Permission = AdminPermission            // @raffwin/shared/admin-web, 39 keys
+const PERMISSIONS: readonly Permission[]     // = ADMIN_PERMISSIONS, catalogue order
+interface PermissionCaller { role: AdminRole; permissions: ReadonlySet<Permission> }
+rolePermissions(ctx, role): Promise<ReadonlySet<Permission>>   // the one source of a role's set
+callerForRole(ctx, role): Promise<PermissionCaller>            // for an admin row loaded outside a request
+can(caller, permission): boolean                               // caller.permissions.has(permission)
+permissionList(set): Permission[]                              // catalogue order, for AdminMe.permissions
+```
+
+The catalogue now includes `roles.manage`, `integrations.manage`,
+`payments.read`, `payments.manage`, `books.read`, `books.write`,
+`alerts.receive` and `users.claim_link`. `rolePermissions` reads the built-in
+roles exactly as migration 0028 seeded them (`DEFAULT_ROLES`, so finance also
+holds `payments.read`, `books.read`, `books.write`, `alerts.receive`);
+`super_admin` always gets every permission; any other key gets none. **A4**
+makes `rolePermissions` read `admin_roles` (cached 10 s, invalidated on a role
+write); it is async already, so no caller changes. Callers updated:
+`requirePermission`, `decide` in `approvals.ts` (via `callerForRole`), the tag
+rules in `tags.ts` (`TagActor` is now `{ id, telegramId } & PermissionCaller`)
+and the three inline checks in `admin/routes.ts`.
+
+### Queueing a message: `enqueue(db, input)` (`services/notify.ts`)
+
+```ts
+enqueue(db | tx, {
+  userId, kind, text,          // text: Telegram HTML, already escaped
+  title?, buttons?, link?,     // title: inbox heading and email subject; link: in-app path
+  templateKey?, dedupeKey?, notBefore?, broadcastId?,
+}): Promise<'queued' | 'duplicate' | 'unreachable'>
+```
+
+No Telegram id is passed. Today the body writes exactly one `telegram` row in
+one statement, taking `telegram_id` from the `users` row, and writes nothing
+(`'unreachable'`) for a player without one or an unknown id. **A2** rewrites
+the body to write one row per reachable channel (spec 3.3); callers do not
+change. The call sites in `draw.ts`, `transfers.ts`, `guard.ts` and
+`approvals.ts` no longer check `telegramId` themselves, so they reach web
+players once A2 is done. Two checks stay for A2 to decide:
+`features-admin.ts addOverride` (keeps `notified: null` in its audit row for a
+player without Telegram) and `referral-notices.ts reachableReferrer`. The
+bulk inserts that bypass `enqueue` (`fanOutBatch`, `draw-reminders.ts`) are
+unchanged.
+
+### Background loops (`services/worker.ts`)
+
+The three existing loops are unchanged. `HOOK_LOOPS` adds two more, each run
+under its own advisory lock (`pg_try_advisory_xact_lock`, a process that
+cannot get it skips that tick):
+
+| Loop | Every | Lock | Tick (owner fills it in) |
+| --- | --- | --- | --- |
+| `outbound` | 1.5 s | `LOCK_KEYS.outboundSender` | `sendOutboundOnce(ctx)` in `services/messaging/outbound-loop.ts` (A2): `outbound_messages`, sms and email outbox rows, and `queueAlertDeliveries(ctx)` |
+| `reconcile` | 60 s | `LOCK_KEYS.paymentReconcile` | `reconcileOnce(ctx)` in `services/topup/loop.ts` (A3) |
+
+**Registering a loop:** fill in the tick function in your own file. It
+receives the context and returns `Record<string, number>` (how many items each
+outcome had); the worker logs the pass when any count is above zero, and logs
+a thrown error and carries on. Tests call the tick directly and never start
+the loops. A package that needs a loop that is not in this table asks for it
+(one line in `HOOK_LOOPS`).
+
+### Channels and start-up (`server.ts`)
+
+`ctx.channels.telegram` (= `ctx.sendTelegram`) exists only with `BOT_TOKEN`;
+without it there is no bot client, no webhook route and nothing is sent on
+Telegram, and the API starts normally. `ctx.channels.sms` and
+`ctx.channels.email` always exist in the server, built by
+`termiiSender(ctx)` in `providers/termii.ts` and `zeptoMailSender(ctx)` in
+`providers/zeptomail.ts` (**A2**). Today both reject every send with
+`ProviderError('not_configured')`; decide whether a channel works from the
+integration settings (`getTermii`, `getZeptoMail`), not from whether the slot
+is set. Tests install the fakes from `lib/channels.ts` as before.
+
+The server's logger adds the spec 8.1.16 wildcards `*.password`,
+`*.newPassword`, `*.code`, `*.token`, `*.apiKey`, `*.api_key`, `*.secretKey`
+to `REDACT_PATHS` from `lib/logger.ts`.

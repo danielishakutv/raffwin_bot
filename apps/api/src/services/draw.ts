@@ -422,15 +422,13 @@ async function drawConsolation(ctx: AppContext, tx: Tx, raffle: RaffleRow, plan:
   const button = openAppButton(ctx, 'See my win')
   for (const r of results) {
     const person = byId.get(r.userId)
-    // No Telegram account: the bot cannot tell them (the web app's messaging will)
-    if (!person || person.telegramId === null) continue
+    if (!person) continue
     const how =
       kind === 'raffs'
         ? `${r.raffs.toLocaleString('en-NG')} Raffs are already in your balance.`
         : `We will send it to ${escapeHtml(person.phone ?? 'the phone number on your account')} shortly, and tell you here when it is sent.${person.phone ? '' : ' Add your phone number in the app so we can send it.'}`
     await enqueue(tx, {
       userId: person.id,
-      telegramId: person.telegramId,
       kind: 'raffle_won',
       text: [`<b>You won ${escapeHtml(r.label)}!</b>`, '', `The ${escapeHtml(raffle.prizeName)} raffle did not reach its entries, so it ran a consolation draw, and your ticket ${r.ticket} won.`, '', how].join('\n'),
       buttons: button ? [[button]] : null,
@@ -554,8 +552,7 @@ async function drawWinners(ctx: AppContext, tx: Tx, raffle: RaffleRow, prizes: P
   const button = openAppButton(ctx, 'See my win')
   for (const r of results) {
     const person = byId.get(r.userId)
-    // No Telegram account: the bot cannot tell them (the web app's messaging will)
-    if (!person || person.telegramId === null) continue
+    if (!person) continue
     const lines = [
       `<b>You won!</b> ${escapeHtml(r.prizeItem)} in the ${escapeHtml(raffle.prizeName)} raffle, with ticket ${r.ticket}.`,
       '',
@@ -565,7 +562,6 @@ async function drawWinners(ctx: AppContext, tx: Tx, raffle: RaffleRow, prizes: P
     ]
     await enqueue(tx, {
       userId: person.id,
-      telegramId: person.telegramId,
       kind: 'raffle_won',
       text: lines.join('\n'),
       buttons: button ? [[button]] : null,

@@ -1,6 +1,16 @@
 /**
- * /v1 routes for the Mini App. Each handler: parse with the shared schema,
+ * /v1 routes for the player app. Each handler: parse with the shared schema,
  * call a service, return the shared shape. Errors go to errorHandler.
+ *
+ * Per-package router files, each mounted here on its own path:
+ *
+ *   /v1/auth     routes-auth.ts     player auth package (sign-up, sign-in, refresh, logout)
+ *   /v1/account  routes-account.ts  player auth package (contact, password, sessions)
+ *   /v1/public   routes-public.ts   player auth package (no sign-in needed)
+ *   /v1/inbox    routes-inbox.ts    messaging package
+ *   /v1/topup    routes-topup.ts    payments package (the webhook: paystack-webhook.ts)
+ *
+ * Rate limiters are mounted in app.ts, before this router.
  */
 import { Router } from 'express'
 import { z } from 'zod'
@@ -14,9 +24,7 @@ import {
   phoneBody,
   recipientQuery,
   redeemVoucherBody,
-  refreshBody,
   remindersBody,
-  telegramAuthBody,
   transferBody,
   usernameQuery,
 } from '@raffwin/shared/schemas'
@@ -26,7 +34,6 @@ import type { AppContext } from '../context'
 import { HttpError } from '../lib/http-error'
 import * as account from '../services/account'
 import { recordEvents } from '../services/analytics'
-import * as auth from '../services/auth'
 import * as entryService from '../services/entries'
 import { readMedia } from '../services/media'
 import { recentTransactions } from '../services/ledger'
@@ -39,28 +46,24 @@ import { redeemVoucher } from '../services/vouchers'
 import { ADMIN_RESET_CALLBACK, masterPrompt, startAdminSignIn } from '../bot/admin-login'
 import { masterHashOf } from '../admin/password-reset'
 import { authOf, requestMeta, requireAuth } from './middleware'
+import { accountRoutes } from './routes-account'
+import { authRoutes } from './routes-auth'
+import { inboxRoutes } from './routes-inbox'
+import { publicRoutes } from './routes-public'
+import { topupRoutes } from './routes-topup'
 
 export function v1Routes(ctx: AppContext): Router {
   const router = Router()
   const authed = requireAuth(ctx)
   const me = (req: Request) => authOf(req).user
 
-  /* Auth ------------------------------------------------------------------ */
+  /* Each package's router file (see the list at the top) ---------------- */
 
-  router.post('/auth/telegram', async (req, res) => {
-    const { initData } = telegramAuthBody.parse(req.body)
-    res.json(await auth.loginWithInitData(ctx, initData, requestMeta(ctx, req)))
-  })
-
-  router.post('/auth/refresh', async (req, res) => {
-    const { refreshToken } = refreshBody.parse(req.body)
-    res.json(await auth.refreshSession(ctx, refreshToken, requestMeta(ctx, req)))
-  })
-
-  router.post('/auth/logout', authed, async (req, res) => {
-    await auth.logout(ctx, authOf(req).sessionId)
-    res.status(204).end()
-  })
+  router.use('/auth', authRoutes(ctx))
+  router.use('/account', accountRoutes(ctx))
+  router.use('/public', publicRoutes(ctx))
+  router.use('/inbox', inboxRoutes(ctx))
+  router.use('/topup', topupRoutes(ctx))
 
   /* Account --------------------------------------------------------------- */
 

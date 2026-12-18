@@ -8,6 +8,12 @@
  *                           before a draw (draw-reminders.ts), then every raffle past
  *                           its deadline drawn or, under 5 entries, refunded (draw.ts)
  *
+ * and the web platform's hook loops (HOOK_LOOPS below), each owned by a
+ * package that fills in its pass in its own file; this file does not change:
+ *
+ *   outbound   every 1.5 s  SMS, email and admin alerts (messaging/outbound-loop.ts)
+ *   reconcile  every 60 s   pending Paystack top-ups (topup/loop.ts)
+ *
  * PM2 may run several API processes, and every one starts these loops. Each
  * tick first takes a Postgres advisory lock (held by a transaction for the
  * length of the tick); a process that cannot get it skips that tick, so two
@@ -16,15 +22,18 @@
  */
 import { sql } from 'drizzle-orm'
 import type { AppContext } from '../context'
+import { LOCK_KEYS } from '../lib/locks'
 import { ensureSeedCommitments, runDrawsOnce } from './draw'
 import { runDrawRemindersOnce } from './draw-reminders'
 import { runEngagementOnce } from './engagement'
+import { sendOutboundOnce } from './messaging/outbound-loop'
 import { fanOutOnce, sendPendingOnce } from './notify'
+import { reconcileOnce } from './topup/loop'
 
-/** Advisory lock keys, one per loop (admin/audit.ts uses 727_001) */
-const SENDER_LOCK_KEY = 727_101
-const SCHEDULER_LOCK_KEY = 727_102
-const DRAWS_LOCK_KEY = 727_103
+/** Advisory lock keys, one per loop (every key in the codebase: lib/locks.ts) */
+const SENDER_LOCK_KEY = LOCK_KEYS.outboxSender
+const SCHEDULER_LOCK_KEY = LOCK_KEYS.scheduler
+const DRAWS_LOCK_KEY = LOCK_KEYS.draws
 
 const SENDER_INTERVAL_MS = 1_500
 const SCHEDULER_INTERVAL_MS = 60_000
@@ -48,6 +57,27 @@ async function withLoopLock(ctx: AppContext, key: number, work: () => Promise<vo
 interface Loop {
   stop(): Promise<void>
 }
+
+/**
+ * A loop a package fills in without touching this file: `tick` lives in the
+ * package's own module, runs under its own advisory lock, and returns how
+ * many items each outcome had. A pass with any count above zero is logged;
+ * a thrown error is logged and the next pass runs as usual. Tests call the
+ * tick functions directly and never start the loops.
+ */
+export interface HookLoop {
+  name: string
+  lockKey: number
+  intervalMs: number
+  tick: (ctx: AppContext) => Promise<Record<string, number>>
+}
+
+export const HOOK_LOOPS: readonly HookLoop[] = [
+  // Messaging package: outbound_messages, sms and email outbox rows, admin alert deliveries
+  { name: 'outbound', lockKey: LOCK_KEYS.outboundSender, intervalMs: 1_500, tick: sendOutboundOnce },
+  // Payments package: verify and settle pending top-ups, abandon stale ones
+  { name: 'reconcile', lockKey: LOCK_KEYS.paymentReconcile, intervalMs: 60_000, tick: reconcileOnce },
+]
 
 function startLoop(ctx: AppContext, name: string, key: number, intervalMs: number, tick: () => Promise<void>): Loop {
   let stopped = false
@@ -84,7 +114,7 @@ function startLoop(ctx: AppContext, name: string, key: number, intervalMs: numbe
   }
 }
 
-/** Starts the sender, the scheduler and the draws. Returns a function that stops them (await it before closing the pool). */
+/** Starts the sender, the scheduler, the draws and the hook loops. Returns a function that stops them (await it before closing the pool). */
 export function startWorkers(ctx: AppContext): () => Promise<void> {
   const sender = startLoop(ctx, 'sender', SENDER_LOCK_KEY, SENDER_INTERVAL_MS, async () => {
     const counts = await sendPendingOnce(ctx)
@@ -120,9 +150,16 @@ export function startWorkers(ctx: AppContext): () => Promise<void> {
     if (pass.drawn || pass.cancelled || pass.failed) ctx.log.info({ worker: 'draws', ...pass }, 'draw pass')
   })
 
-  ctx.log.info('workers started (outbox sender, scheduler, draws)')
+  const hooks = HOOK_LOOPS.map((hook) =>
+    startLoop(ctx, hook.name, hook.lockKey, hook.intervalMs, async () => {
+      const counts = await hook.tick(ctx)
+      if (Object.values(counts).some((n) => n > 0)) ctx.log.info({ worker: hook.name, ...counts }, `${hook.name} pass`)
+    }),
+  )
+
+  ctx.log.info(`workers started (outbox sender, scheduler, draws, ${HOOK_LOOPS.map((h) => h.name).join(', ')})`)
   return async () => {
-    await Promise.all([sender.stop(), scheduler.stop(), draws.stop()])
+    await Promise.all([sender.stop(), scheduler.stop(), draws.stop(), ...hooks.map((h) => h.stop())])
     ctx.log.info('workers stopped')
   }
 }

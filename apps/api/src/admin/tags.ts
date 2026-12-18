@@ -18,10 +18,10 @@ import { playerTags, users, userTags, type AdminUserRow, type PlayerTagRow } fro
 import { HttpError } from '../lib/http-error'
 import { mayEnterSql } from '../services/tags'
 import { appendAudit } from './audit'
-import { can } from './permissions'
+import { can, type PermissionCaller } from './permissions'
 
-/** The admin making a tag change: their role decides blocking tags; their own player account is off limits */
-export type TagActor = Pick<AdminUserRow, 'id' | 'role' | 'telegramId'>
+/** The admin making a tag change: their role's permissions decide blocking tags; their own player account is off limits */
+export type TagActor = Pick<AdminUserRow, 'id' | 'telegramId'> & PermissionCaller
 
 /**
  * Tagging rules on top of 'users.tag': only admins who may suspend players
@@ -30,7 +30,7 @@ export type TagActor = Pick<AdminUserRow, 'id' | 'role' | 'telegramId'>
  */
 function checkTagChange(actor: TagActor, changing: { name: string; blocksEntries: boolean }[], targetTelegramIds: (number | null)[]): void {
   const blocking = changing.find((t) => t.blocksEntries)
-  if (blocking && !can(actor.role, 'users.suspend')) throw new HttpError('FORBIDDEN', `Only admins who can suspend players may add or remove "${blocking.name}".`)
+  if (blocking && !can(actor, 'users.suspend')) throw new HttpError('FORBIDDEN', `Only admins who can suspend players may add or remove "${blocking.name}".`)
   if (actor.telegramId !== null && targetTelegramIds.includes(actor.telegramId)) throw new HttpError('FORBIDDEN', 'You cannot change the tags on your own player account. Ask another admin.')
 }
 

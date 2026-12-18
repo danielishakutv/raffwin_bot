@@ -46,7 +46,7 @@ import { requestMeta } from '../http/middleware'
 import type { Tx } from '../services/ledger'
 import { appendAudit } from './audit'
 import { registerDevice } from './devices'
-import { can, type Permission } from './permissions'
+import { can, rolePermissions, type Permission } from './permissions'
 
 export const TICKET_MINUTES = 5
 
@@ -64,6 +64,8 @@ export interface AdminCaller {
   channel: AdminChannel
   /** The trusted device this session came from, if any */
   deviceId: string | null
+  /** What the admin's role holds, loaded with the session (rolePermissions); check with can() */
+  permissions: ReadonlySet<Permission>
 }
 
 declare global {
@@ -322,7 +324,8 @@ export function requireAdmin(ctx: AppContext): RequestHandler {
     if (now - row.session.lastSeenAt.getTime() > 60_000) {
       await ctx.db.update(adminSessions).set({ lastSeenAt: new Date(now) }).where(eq(adminSessions.id, row.session.id))
     }
-    req.admin = { user: row.admin, sessionId: row.session.id, channel: row.session.channel, deviceId: row.session.deviceId }
+    const permissions = await rolePermissions(ctx, row.admin.role)
+    req.admin = { user: row.admin, sessionId: row.session.id, channel: row.session.channel, deviceId: row.session.deviceId, permissions }
     next()
   }
 }
@@ -356,8 +359,8 @@ export function auditEveryRequest(ctx: AppContext): RequestHandler {
 
 export function requirePermission(ctx: AppContext, permission: Permission): RequestHandler {
   return async (req: Request, _res: Response, next: NextFunction) => {
-    const { user } = adminOf(req)
-    if (!can(user.role, permission)) {
+    const { user, permissions } = adminOf(req)
+    if (!can({ role: user.role, permissions }, permission)) {
       const meta = requestMeta(ctx, req)
       await recordSecurityEvent(ctx.db, ctx.log, {
         severity: 'medium',

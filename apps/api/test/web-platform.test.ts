@@ -75,8 +75,8 @@ describe('migration 0028 in the database', () => {
   it('a notification is unique per player, channel and dedupe key', async () => {
     const m = await member(http)
     const key = `same:${randomUUID()}`
-    expect(await enqueue(db, { userId: m.userId, telegramId: m.telegramId, kind: 'system', text: 'x', dedupeKey: key })).toBe('queued')
-    expect(await enqueue(db, { userId: m.userId, telegramId: m.telegramId, kind: 'system', text: 'x', dedupeKey: key })).toBe('duplicate')
+    expect(await enqueue(db, { userId: m.userId, kind: 'system', text: 'x', dedupeKey: key })).toBe('queued')
+    expect(await enqueue(db, { userId: m.userId, kind: 'system', text: 'x', dedupeKey: key })).toBe('duplicate')
     // The same key on another channel is another message
     await db.insert(notifications).values({ userId: m.userId, telegramId: null, channel: 'inapp', kind: 'system', text: 'x', dedupeKey: key, status: 'sent' })
     const rows = await db.select().from(notifications).where(eq(notifications.dedupeKey, key))

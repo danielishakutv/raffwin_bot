@@ -213,8 +213,6 @@ export async function creditPurchase(ctx: AppContext, c: CreditRequest): Promise
       const n = (x: number) => x.toLocaleString('en-NG')
       await enqueue(tx, {
         userId: user.id,
-        // The player was found by this Telegram id
-        telegramId: c.telegramId,
         kind: 'purchase',
         text: [
           `<b>${n(raffs)} Raffs are in your balance</b>`,

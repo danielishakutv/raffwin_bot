@@ -97,7 +97,7 @@ async function rowById(id: string) {
 /** Queues one message and returns its row id. */
 async function queue(user: TelegramPlayer, kind: (typeof notifications.$inferInsert)['kind'] = 'announcement', notBefore?: Date) {
   const dedupeKey = `t:${randomBytes(6).toString('hex')}`
-  expect(await enqueue(db, { userId: user.id, telegramId: user.telegramId, kind, text: `hello ${kind}`, dedupeKey, notBefore })).toBe(
+  expect(await enqueue(db, { userId: user.id, kind, text: `hello ${kind}`, dedupeKey, notBefore })).toBe(
     'queued',
   )
   const [row] = await db
@@ -227,12 +227,12 @@ describe('enqueue', () => {
     const a = await player()
     const b = await player()
     const base = { kind: 'transfer' as const, text: 'x', dedupeKey: 'transfer:1' }
-    expect(await enqueue(db, { ...base, userId: a.id, telegramId: a.telegramId })).toBe('queued')
-    expect(await enqueue(db, { ...base, userId: a.id, telegramId: a.telegramId })).toBe('duplicate')
-    expect(await enqueue(db, { ...base, userId: b.id, telegramId: b.telegramId })).toBe('queued')
+    expect(await enqueue(db, { ...base, userId: a.id })).toBe('queued')
+    expect(await enqueue(db, { ...base, userId: a.id })).toBe('duplicate')
+    expect(await enqueue(db, { ...base, userId: b.id })).toBe('queued')
     // No key: every call queues
-    expect(await enqueue(db, { userId: a.id, telegramId: a.telegramId, kind: 'system', text: 'y' })).toBe('queued')
-    expect(await enqueue(db, { userId: a.id, telegramId: a.telegramId, kind: 'system', text: 'y' })).toBe('queued')
+    expect(await enqueue(db, { userId: a.id, kind: 'system', text: 'y' })).toBe('queued')
+    expect(await enqueue(db, { userId: a.id, kind: 'system', text: 'y' })).toBe('queued')
     expect(await rowsFor([a.id])).toHaveLength(3)
   })
 
@@ -439,7 +439,7 @@ describe('sendPendingOnce', () => {
   it('sends due messages as HTML with their buttons and records the message id', async () => {
     const a = await player()
     const button = openAppButton(ctx)!
-    await enqueue(db, { userId: a.id, telegramId: a.telegramId, kind: 'system', text: '<b>hi</b>', buttons: [[button]] })
+    await enqueue(db, { userId: a.id, kind: 'system', text: '<b>hi</b>', buttons: [[button]] })
     const bot = fakeBot()
     ctx.sendTelegram = bot.send
     const counts = await send()

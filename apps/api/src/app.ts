@@ -12,14 +12,34 @@ import pkg from '../package.json' with { type: 'json' }
 import { adminRoutes } from './admin/routes'
 import type { AppContext } from './context'
 import { errorHandler, notFound, requestMeta } from './http/middleware'
+import { mountPaystackWebhook } from './http/paystack-webhook'
 import { mountRelay, RELAY_MOUNT, relayPrefix } from './http/relay'
 import { v1Routes } from './http/routes'
 import { recordSecurityEvent } from './lib/security-events'
 
 export interface AppOptions {
-  /** Requests per minute per IP: all of /v1, and the auth endpoints on their own */
-  rateLimits?: { global: number; auth: number }
+  /**
+   * Requests per minute per IP: all of /v1 (and /admin/v1), the sign-in
+   * endpoints on their own, and the Paystack webhook (default 600).
+   */
+  rateLimits?: { global: number; auth: number; webhook?: number }
 }
+
+/**
+ * The player sign-in routes that get the strict limiter (spec 8.1.1): every
+ * route that checks a password or a code, or starts sending one. /v1/auth/refresh
+ * and /v1/auth/logout are left to the /v1 limiter: every open tab refreshes on
+ * its own, and a strict limit there would sign people out. One limiter
+ * instance, so the budget is shared across these paths, as it was for /v1/auth.
+ */
+export const STRICT_AUTH_PATHS = [
+  '/v1/auth/signup',
+  '/v1/auth/login',
+  '/v1/auth/reset',
+  '/v1/auth/claim',
+  '/v1/auth/code',
+  '/v1/auth/telegram',
+] as const
 
 export function createApp(ctx: AppContext, options: AppOptions = {}): Express {
   const limits = options.rateLimits ?? { global: 300, auth: 20 }
@@ -52,8 +72,9 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Express {
       maxAge: 600,
     }),
   )
-  // Before the JSON parser: the relay's signature covers the raw body
+  // Before the JSON parser: the relay's and Paystack's signatures cover the raw body
   mountRelay(ctx, app, limiter(ctx, limits.global, 'relay'))
+  mountPaystackWebhook(ctx, app, limiter(ctx, limits.webhook ?? 600, 'paystack_webhook'))
   app.use(express.json({ limit: '16kb' }))
 
   app.get('/health', async (_req, res) => {
@@ -73,10 +94,11 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Express {
     })
   })
 
+  // Only with a bot token (and a webhook secret and app address); without one nothing Telegram is mounted
   mountBotWebhook(ctx, app)
 
   app.use('/v1', limiter(ctx, limits.global, 'global'))
-  app.use('/v1/auth', limiter(ctx, limits.auth, 'auth'))
+  app.use([...STRICT_AUTH_PATHS], limiter(ctx, limits.auth, 'auth'))
   // Guessing voucher codes: per address here, per player in services/vouchers.ts
   app.use('/v1/vouchers', limiter(ctx, limits.auth, 'voucher'))
   app.use('/v1', v1Routes(ctx))
@@ -84,6 +106,9 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Express {
   app.use('/admin/v1', limiter(ctx, limits.global, 'admin'))
   app.use('/admin/v1/auth/ticket', limiter(ctx, limits.auth, 'admin_login'))
   app.use('/admin/v1/auth/web', limiter(ctx, limits.auth, 'admin_web_login'))
+  // Password reset (request, check, complete) and trusted-device sign-in: guessable secrets (spec 8.4.4)
+  app.use('/admin/v1/auth/reset', limiter(ctx, limits.auth, 'admin_reset'))
+  app.use('/admin/v1/auth/device', limiter(ctx, limits.auth, 'admin_device'))
   app.use('/admin/v1', adminRoutes(ctx))
 
   app.use(notFound)

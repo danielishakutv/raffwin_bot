@@ -285,8 +285,6 @@ async function sendTest(ctx: AppContext, admin: AdminUserRow, body: BroadcastBod
     // Queued straight away (no waiting for the scheduler's fan-out): the sender picks it up within seconds
     await enqueue(tx, {
       userId: player.id,
-      // The player was found by this Telegram id
-      telegramId: chatId,
       kind: 'announcement',
       text: broadcastText(b),
       buttons: button ? [[button]] : null,

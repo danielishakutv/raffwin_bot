@@ -1,93 +1,57 @@
 /**
- * Role -> permissions. Checked on every admin route; the role list lives in
- * the schema (ADMIN_ROLES). Sensitive changes are only ever *requested* by a
- * permission here and executed when a second admin approves (approvals.ts).
+ * Role -> permissions. Checked on every admin route. Sensitive changes are
+ * only ever *requested* by a permission here and executed when a second
+ * admin approves (approvals.ts).
+ *
+ * The catalogue (key, label, group, description) is PERMISSION_CATALOGUE in
+ * @raffwin/shared/admin-web, spec 4.2 and 8.4.6. A caller is checked with
+ * can(caller, permission), where the caller carries its role key and the
+ * set that role holds. rolePermissions is the one place that set comes
+ * from: today the five built-in roles as migration 0028 seeded them
+ * (DEFAULT_ROLES); the roles package makes it read admin_roles (cached),
+ * which is why it is async already. super_admin always holds everything.
  */
-import type { AdminRole, BuiltInAdminRole } from '../db/schema'
+import { ADMIN_PERMISSIONS, DEFAULT_ROLES, SUPER_ADMIN_ROLE, type AdminPermission } from '@raffwin/shared/admin-web'
+import type { AppContext } from '../context'
+import type { AdminRole } from '../db/schema'
 
-export const PERMISSIONS = [
-  'overview.read',
-  'raffles.read',
-  'raffles.write',
-  'raffles.cancel.request',
-  'users.read',
-  'users.suspend',
-  'users.adjust.request',
-  /** Attach a referrer to an account that has none (super_admin only) */
-  'users.referrer.assign',
-  'settings.read',
-  'settings.limits.write',
-  'settings.rate.request',
-  'approvals.read',
-  'approvals.decide',
-  'security.read',
-  'audit.read',
-  /** Add, disable and reset admins: super_admin only */
-  'admins.manage',
-  /** Finance report and expenses: super_admin and finance */
-  'finance.read',
-  'finance.write',
-  /** Feature switches: everyone reads them; only a super admin turns them on or off */
-  'features.read',
-  'features.manage',
-  /** Bot messages: the outbox and broadcast history; sending to players is super_admin only */
-  'messages.read',
-  'messages.send',
-  /** Reminder timing, come-back offer, streak rewards, transfer caps (super_admin) */
-  'engagement.write',
-  /** Voucher batches: see them and look a code up; ask for a batch, hand out its codes, void */
-  'vouchers.read',
-  'vouchers.write',
-  /** Delete a player for good, all their data with them (super_admin only) */
-  'users.delete',
-  /** Reset players, raffles, finance and messages back to zero (super_admin only) */
-  'system.reset',
-  /** Put tags on players (support, raffle managers, super admins) */
-  'users.tag',
-  /** Make, edit and archive tags themselves (super_admin only) */
-  'tags.manage',
-  /** Publish or draw a raffle below its cost; the loss is marketing cost (super admin only) */
-  'raffles.promo',
-  /** Analytics: how players behave, money flows and named player segments (super admin, finance, raffle manager) */
-  'analytics.read',
-] as const
+export type Permission = AdminPermission
 
-export type Permission = (typeof PERMISSIONS)[number]
+/** Every permission, in catalogue order */
+export const PERMISSIONS: readonly Permission[] = ADMIN_PERMISSIONS
 
-const READ: Permission[] = [
-  'overview.read',
-  'raffles.read',
-  'users.read',
-  'settings.read',
-  'approvals.read',
-  'security.read',
-  'audit.read',
-  'features.read',
-  'messages.read',
-  'vouchers.read',
-]
+/** Who is asking: an admin's role key and the permissions that role holds */
+export interface PermissionCaller {
+  readonly role: AdminRole
+  readonly permissions: ReadonlySet<Permission>
+}
+
+const ALL: ReadonlySet<Permission> = new Set(PERMISSIONS)
+const NONE: ReadonlySet<Permission> = new Set()
 
 /**
- * The five built-in roles. Roles made in Settings > Roles (admin_roles, spec
- * 4.5) are read from the database by the roles package; until then any other
- * role key holds no permission at all, which fails closed.
+ * The five built-in roles. Any other role key (one made in Settings > Roles)
+ * holds no permission at all until the roles package reads admin_roles,
+ * which fails closed.
  */
-const ROLE_PERMISSIONS: Record<BuiltInAdminRole, ReadonlySet<Permission>> = {
-  viewer: new Set(READ),
-  support: new Set([...READ, 'users.suspend', 'users.tag']),
-  raffle_manager: new Set([...READ, 'raffles.write', 'raffles.cancel.request', 'users.tag', 'analytics.read']),
-  finance: new Set([...READ, 'settings.rate.request', 'users.adjust.request', 'approvals.decide', 'finance.read', 'finance.write', 'vouchers.write', 'analytics.read']),
-  super_admin: new Set(PERMISSIONS),
+const BUILT_IN: ReadonlyMap<string, ReadonlySet<Permission>> = new Map(DEFAULT_ROLES.map((r) => [r.key, new Set(r.permissions)]))
+
+/** The permissions a role holds now */
+export async function rolePermissions(_ctx: Pick<AppContext, 'db'>, role: AdminRole): Promise<ReadonlySet<Permission>> {
+  if (role === SUPER_ADMIN_ROLE) return ALL
+  return BUILT_IN.get(role) ?? NONE
 }
 
-function permissionSet(role: AdminRole): ReadonlySet<Permission> {
-  return Object.hasOwn(ROLE_PERMISSIONS, role) ? ROLE_PERMISSIONS[role as BuiltInAdminRole] : new Set()
+/** A caller for an admin row loaded outside a request (approvals, workers) */
+export async function callerForRole(ctx: Pick<AppContext, 'db'>, role: AdminRole): Promise<PermissionCaller> {
+  return { role, permissions: await rolePermissions(ctx, role) }
 }
 
-export function can(role: AdminRole, permission: Permission): boolean {
-  return permissionSet(role).has(permission)
+export function can(caller: PermissionCaller, permission: Permission): boolean {
+  return caller.permissions.has(permission)
 }
 
-export function permissionsOf(role: AdminRole): Permission[] {
-  return [...permissionSet(role)]
+/** A permission set as a list, in catalogue order (AdminMe.permissions) */
+export function permissionList(permissions: ReadonlySet<Permission>): Permission[] {
+  return PERMISSIONS.filter((p) => permissions.has(p))
 }

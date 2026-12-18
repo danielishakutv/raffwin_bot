@@ -16,7 +16,7 @@ import { enqueue, openAppButton } from '../services/notify'
 import { putSetting, type RateSettings, type SalesSettings } from '../services/settings'
 import { appendAudit } from './audit'
 import { announceRaffleCancelled, type NotDrawn } from './messages'
-import { can } from './permissions'
+import { callerForRole, can } from './permissions'
 import { applyRisk, isRiskAction, tellRiskDecision } from './risk'
 
 const EXPIRY_HOURS = 72
@@ -216,6 +216,7 @@ export async function decide(
 ): Promise<AdminApproval> {
   const [decider] = await ctx.db.select().from(adminUsers).where(eq(adminUsers.id, deciderId))
   if (!decider || decider.status !== 'active') throw new HttpError('FORBIDDEN', 'Your role cannot decide approvals.')
+  const deciderCaller = await callerForRole(ctx, decider.role)
 
   let decided: { action: Action; payload: Record<string, unknown>; approved: boolean } | null = null
   try {
@@ -227,7 +228,7 @@ export async function decide(
         if ((a.payload as { adminId?: string }).adminId === deciderId) {
           throw new HttpError('FORBIDDEN', 'Two other admins decide this; it is about you.')
         }
-      } else if (!can(decider.role, 'approvals.decide')) {
+      } else if (!can(deciderCaller, 'approvals.decide')) {
         throw new HttpError('FORBIDDEN', 'Your role cannot decide approvals.')
       }
       if (a.status !== 'pending') throw new HttpError('INVALID_INPUT', `This request is already ${a.status}.`)
@@ -381,14 +382,11 @@ async function bulkAdjust(ctx: AppContext, tx: Tx, p: Payloads['balance_adjustme
 }
 
 /** "You received 500 Raffs from Raffle Win", to the player's bot chat (sent by the outbox). */
-async function tellCredit(ctx: AppContext, tx: Tx, user: { id: string; telegramId: number | null }, raffs: number, ledgerId: string, balance: number): Promise<boolean> {
-  // No Telegram account: the bot cannot tell them (other channels arrive with the web app's messaging)
-  if (user.telegramId === null) return false
+async function tellCredit(ctx: AppContext, tx: Tx, user: { id: string }, raffs: number, ledgerId: string, balance: number): Promise<boolean> {
   const amount = `${raffs.toLocaleString('en-NG')} ${raffs === 1 ? 'Raff' : 'Raffs'}`
   const button = openAppButton(ctx, 'Open my wallet', 'wallet')
   const queued = await enqueue(tx, {
     userId: user.id,
-    telegramId: user.telegramId,
     kind: 'credit',
     text: `<b>You received ${amount} from Raffle Win</b>\n\nThey are already in your balance, which is now ${balance.toLocaleString('en-NG')} Raffs. Use them to enter a raffle.`,
     buttons: button ? [[button]] : null,

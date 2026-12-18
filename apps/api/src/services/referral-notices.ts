@@ -51,7 +51,6 @@ export async function tellReferrerJoined(ctx: AppContext, db: Db, referrerId: st
   const button = openAppButton(ctx, 'See my referrals', 'referrals')
   await enqueue(db, {
     userId: referrer.id,
-    telegramId: referrer.telegramId,
     kind: 'referral',
     templateKey: 'referral_joined',
     text: [
@@ -73,7 +72,6 @@ export async function tellReferrerTopUp(ctx: AppContext, tx: Tx, player: Player 
   const button = openAppButton(ctx, 'See my referrals', 'referrals')
   await enqueue(tx, {
     userId: referrer.id,
-    telegramId: referrer.telegramId,
     kind: 'referral',
     templateKey: 'referral_topup',
     text: [

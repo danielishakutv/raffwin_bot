@@ -15,10 +15,26 @@ import { AccessTokens } from './lib/access-token'
 import { withChannels } from './lib/channels'
 import { loggerOptions } from './lib/logger'
 import { SharedCache } from './lib/shared-cache'
+import { termiiSender } from './providers/termii'
+import { zeptoMailSender } from './providers/zeptomail'
 import { startWorkers } from './services/worker'
 
+/**
+ * Spec 8.1.16: secrets never reach a log line. lib/logger.ts redacts the
+ * request headers, the Set-Cookie answer and the known request body fields;
+ * these wildcards add the same field names one level deep in anything the
+ * code itself logs (a provider answer, a parsed body, a settings object).
+ */
+const SECRET_FIELD_PATHS = ['*.password', '*.newPassword', '*.code', '*.token', '*.apiKey', '*.api_key', '*.secretKey'] as const
+
 const config = loadConfig()
-const log = pino(loggerOptions(config))
+const baseLogOptions = loggerOptions(config)
+const baseRedact = baseLogOptions.redact
+const redactPaths = Array.isArray(baseRedact) ? baseRedact : (baseRedact?.paths ?? [])
+const log = pino({
+  ...baseLogOptions,
+  redact: { paths: [...new Set([...redactPaths, ...SECRET_FIELD_PATHS])], censor: '[redacted]' },
+})
 
 const handle = createDb(config.DATABASE_URL, {
   // A PostgreSQL restart ends idle connections; without this the process exited (8 Dec 2026)
@@ -46,7 +62,12 @@ function telegramSender(api: Api): SendTelegram {
   }
 }
 
-// Text messages and email are wired by the messaging package (Termii, ZeptoMail); until then only Telegram
+/**
+ * Channels (spec 3.1): Telegram only with a bot token; text messages and
+ * email always have a sender, which reads its provider settings from the
+ * integrations table on each send (providers/termii.ts, providers/zeptomail.ts)
+ * and refuses with ProviderError 'not_configured' while there are none.
+ */
 const ctx: AppContext = withChannels({
   config,
   db: handle.db,
@@ -56,6 +77,10 @@ const ctx: AppContext = withChannels({
   sendTelegram: botApi ? telegramSender(botApi) : undefined,
   cache: config.LIVE_CACHE_MS > 0 ? new SharedCache(config.LIVE_CACHE_MS) : undefined,
 })
+// The senders need the finished context (database, cache, log), so they are put on after it is built
+ctx.channels.sms = termiiSender(ctx)
+ctx.channels.email = zeptoMailSender(ctx)
+if (!botApi) log.info('no BOT_TOKEN: Telegram is off (no bot webhook, no Telegram messages)')
 const app = createApp(ctx)
 
 let stopWorkers: (() => Promise<void>) | null = null

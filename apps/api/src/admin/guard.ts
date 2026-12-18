@@ -73,14 +73,13 @@ export async function markRewardSent(ctx: AppContext, adminId: string, id: strin
       after: { network: body.network, reference: body.reference, amountNaira: row.amountNaira, kind: row.kind },
     })
     const [winner] = row.userId
-      ? await tx.select({ id: users.id, telegramId: users.telegramId }).from(users).where(eq(users.id, row.userId))
+      ? await tx.select({ id: users.id }).from(users).where(eq(users.id, row.userId))
       : []
     const [raffle] = await tx.select({ prizeName: raffles.prizeName }).from(raffles).where(eq(raffles.id, row.raffleId))
-    if (winner && winner.telegramId !== null) {
+    if (winner) {
       const what = row.kind === 'data' ? `${naira(row.amountNaira)} data` : `${naira(row.amountNaira)} airtime`
       await enqueue(tx, {
         userId: winner.id,
-        telegramId: winner.telegramId,
         kind: 'raffle_won',
         text: `<b>Your ${escapeHtml(what)} is on its way</b>\n\nWe have sent your reward from the ${escapeHtml(raffle?.prizeName ?? '')} raffle to ${escapeHtml(row.phone ?? 'your number')} (${escapeHtml(body.network)}). Reference: ${escapeHtml(body.reference)}.`,
         dedupeKey: `reward_sent:${id}`,

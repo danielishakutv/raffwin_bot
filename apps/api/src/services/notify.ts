@@ -31,6 +31,8 @@ import { featureSql } from './features'
 import { mayEnterSql } from './tags'
 
 type Writer = Pick<Db, 'insert'>
+/** The database or a transaction: enqueue writes with one raw statement */
+type Executor = Pick<Db, 'execute'>
 type NotificationKind = NotificationRow['kind']
 type BroadcastKind = BroadcastRow['kind']
 
@@ -38,12 +40,14 @@ type BroadcastKind = BroadcastRow['kind']
 
 export interface EnqueueInput {
   userId: string
-  /** Private chat id = the player's Telegram id */
-  telegramId: number
   kind: NotificationKind
   /** Telegram HTML, already escaped (lib/html.ts) */
   text: string
+  /** Plain-text heading for the inbox and the email subject (spec 3.3) */
+  title?: string | null
   buttons?: NotificationButton[][] | null
+  /** Where the message leads: an in-app path such as /wallet (spec 3.3) */
+  link?: string | null
   /** Which reminder text or template produced it (r01.., ...) */
   templateKey?: string | null
   /** One message per player per key, e.g. transfer:<id>; a second enqueue is a no-op */
@@ -53,25 +57,42 @@ export interface EnqueueInput {
   broadcastId?: string | null
 }
 
-/** Queues one message to one player. 'duplicate' = that player already has one with this dedupe key. */
-export async function enqueue(db: Writer, input: EnqueueInput): Promise<'queued' | 'duplicate'> {
-  const rows = await db
-    .insert(notifications)
-    .values({
-      userId: input.userId,
-      telegramId: input.telegramId,
-      kind: input.kind,
-      text: input.text,
-      buttons: input.buttons ?? null,
-      templateKey: input.templateKey ?? null,
-      dedupeKey: input.dedupeKey ?? null,
-      broadcastId: input.broadcastId ?? null,
-      ...(input.notBefore ? { notBefore: input.notBefore } : {}),
-    })
-    // The only unique rule a new row can hit is (user_id, dedupe_key)
-    .onConflictDoNothing()
-    .returning({ id: notifications.id })
-  return rows.length ? 'queued' : 'duplicate'
+/**
+ * queued      a row was written
+ * duplicate   that player already has one with this dedupe key
+ * unreachable nothing was written: no such player, or one the outbox cannot reach
+ *             (today: no Telegram id)
+ */
+export type EnqueueResult = 'queued' | 'duplicate' | 'unreachable'
+
+/**
+ * Queues one message to one player. The channel and its address come from
+ * the player's row in the same statement, so a caller never passes one.
+ * Today that is one Telegram row when the player has a Telegram id, and
+ * nothing for a player without one; the messaging package turns this into
+ * one row per channel the player can be reached on (spec 3.3).
+ */
+export async function enqueue(db: Executor, input: EnqueueInput): Promise<EnqueueResult> {
+  const buttons = input.buttons ? JSON.stringify(input.buttons) : null
+  const notBefore = input.notBefore ? input.notBefore.toISOString() : null
+  const result = await db.execute<{ reachable: number; inserted: number }>(sql`
+    with target as (
+      select id, telegram_id from ${users} where id = ${input.userId}::uuid and telegram_id is not null
+    ), added as (
+      insert into ${notifications}
+        (user_id, telegram_id, channel, kind, text, title, link, buttons, template_key, dedupe_key, broadcast_id, not_before)
+      select id, telegram_id, 'telegram', ${input.kind}::text, ${input.text}::text, ${input.title ?? null}::text,
+             ${input.link ?? null}::text, ${buttons}::jsonb, ${input.templateKey ?? null}::text,
+             ${input.dedupeKey ?? null}::text, ${input.broadcastId ?? null}::uuid, coalesce(${notBefore}::timestamptz, now())
+      from target
+      -- The only unique rule a new row can hit is (user_id, channel, dedupe_key)
+      on conflict do nothing
+      returning id
+    )
+    select (select count(*) from target)::int as reachable, (select count(*) from added)::int as inserted`)
+  const row = result.rows[0]
+  if (!row || row.reachable === 0) return 'unreachable'
+  return row.inserted > 0 ? 'queued' : 'duplicate'
 }
 
 /**

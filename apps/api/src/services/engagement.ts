@@ -253,7 +253,6 @@ async function makeComebackOffers(ctx: AppContext, s: EngagementSettings, counts
         if (!offer) return false
         await enqueue(tx, {
           userId: id,
-          telegramId: u.telegramId,
           kind: 'comeback',
           text: comebackText(firstName(u), s.comebackRaffs, OFFER_DAYS),
           buttons: engagementButtons(ctx),
@@ -383,7 +382,6 @@ async function queueDueReminders(
         const spell = (u.lastSeenAt ?? u.createdAt).getTime()
         const outcome = await enqueue(tx, {
           userId: u.id,
-          telegramId: u.telegramId,
           kind: 'reminder',
           text: renderReminder(key, firstName(u)),
           buttons: engagementButtons(ctx),

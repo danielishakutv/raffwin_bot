@@ -56,7 +56,7 @@ export function requireAuth(ctx: AppContext): RequestHandler {
 
     // The session check makes logout and reuse-revocation take effect immediately
     const [row] = await ctx.db
-      .select({ user: users })
+      .select({ user: users, lastUsedAt: sessions.lastUsedAt })
       .from(sessions)
       .innerJoin(users, eq(users.id, sessions.userId))
       .where(
@@ -72,9 +72,26 @@ export function requireAuth(ctx: AppContext): RequestHandler {
       throw new HttpError('ACCOUNT_SUSPENDED', 'This account is suspended. Send /paysupport to the bot for help.')
     }
     req.auth = { user: row.user, sessionId: result.claims.sessionId }
+    await noteSessionUse(ctx, result.claims.sessionId, row.lastUsedAt)
     await noteActivity(ctx, row.user)
     next()
   }
+}
+
+/** How stale sessions.last_used_at may get before a request moves it (the sessions list shows it) */
+const SESSION_USE_REFRESH_MS = 5 * 60_000
+
+/**
+ * sessions.last_used_at (spec 8.1.3): set by the first request a session
+ * authenticates, so a rotated-to session that is still null was never
+ * received by the client and its refresh may be replayed; after that it is
+ * moved at most every 5 minutes for "Signed-in devices". Not swallowed: the
+ * first mark decides how a later refresh is treated.
+ */
+async function noteSessionUse(ctx: AppContext, sessionId: string, lastUsedAt: Date | null): Promise<void> {
+  const now = ctx.now()
+  if (lastUsedAt && now - lastUsedAt.getTime() < SESSION_USE_REFRESH_MS) return
+  await ctx.db.update(sessions).set({ lastUsedAt: new Date(now) }).where(eq(sessions.id, sessionId))
 }
 
 /**
