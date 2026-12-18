@@ -15,8 +15,11 @@ export const USERNAME_RE = /^[a-z0-9_]{3,20}$/
  * ada@xn--bcher-kva.de); none of those other ways is accepted:
  *
  *   local part   an unquoted ASCII dot-atom: letters, digits and
- *                !#$%&'*+/=?^_`{|}~- with single dots between them (none
- *                leading, trailing or doubled), at most 64 characters
+ *                #$&'*+/=?^_`{|}~- with single dots between them (none
+ *                leading, trailing or doubled), at most 64 characters.
+ *                '%' and '!' are left out: old mail servers still route
+ *                ada%example.com@relay.com and relay!ada@example.com to
+ *                another mailbox, so they would be a second text for one
  *   domain       LDH labels of 1 to 63 characters (no hyphen at either end),
  *                at least two labels, an alphabetic TLD of 2 to 63, no
  *                trailing dot (a punycode label such as xn--bcher-kva is
@@ -26,7 +29,7 @@ export const USERNAME_RE = /^[a-z0-9_]{3,20}$/
  * Case-insensitive here; normalizeEmail stores the lower-case form.
  */
 export const EMAIL_RE =
-  /^(?=[^@]{1,64}@)(?=.{6,254}$)[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i
+  /^(?=[^@]{1,64}@)(?=.{6,254}$)[a-z0-9#$&'*+/=?^_`{|}~-]+(?:\.[a-z0-9#$&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i
 
 /** Anything outside ASCII (an accented letter, a Unicode domain, a zero-width space); surrogate pairs fall in this range too */
 const NON_ASCII_RE = /[\u0080-￿]/
@@ -119,7 +122,8 @@ export function validateIdentifier(raw: string): string | null {
   const v = raw.trim()
   if (!v) return 'Enter your phone number or email'
   if (parseIdentifier(v)) return null
-  return v.includes('@') ? emailProblem(v) : 'Enter a valid Nigerian number, e.g. 0803 123 4567, or an email'
+  // A full-width or small at sign (＠ ﹫) means an email was meant: say how to write it, not "enter a number"
+  return /[@＠﹫]/.test(v) ? emailProblem(v) : 'Enter a valid Nigerian number, e.g. 0803 123 4567, or an email'
 }
 
 /** +2348031234567 -> "+234 803 *** 4567": enough to recognise your own number, not enough to learn someone else's */

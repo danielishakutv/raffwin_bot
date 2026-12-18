@@ -23,7 +23,7 @@ describe('the email rule accepts the plain form', () => {
       'ada@example.com',
       "o'neil@example.co.uk",
       'a_b-c@sub.example.ng',
-      "!#$%&'*+/=?^_`{|}~-@example.com",
+      "#$&'*+/=?^_`{|}~-@example.com",
       'ada@my-mail.example.com',
       'ada@xn--bcher-kva.de',
       'ada@123.example.com',
@@ -60,6 +60,8 @@ describe('the email rule refuses every other form of a mailbox', () => {
     ['a space', 'ada obi@example.com'],
     ['two @', 'ada@@example.com'],
     ['an IP literal', 'ada@[127.0.0.1]'],
+    ['a percent route to another mailbox', 'ada%example.com@relay.com'],
+    ['a bang path to another mailbox', 'relay!ada@example.com'],
     ['local part over 64 characters', `${'a'.repeat(65)}@example.com`],
     ['label over 63 characters', `ada@${'x'.repeat(64)}.com`],
     ['address over 254 characters', `${LOCAL_64}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(58)}.com`],
@@ -75,6 +77,13 @@ describe('the email rule refuses every other form of a mailbox', () => {
       expect(signupStartBody.safeParse({ identifier: raw, password: 'Tr0ub4dor&3', fullName: 'Ada Obi' }).success).toBe(false)
     })
   }
+
+  it('answers a full-width or small at sign with the plain-form message, not the phone one', () => {
+    for (const raw of ['ada＠example.com', 'ada﹫example.com']) {
+      expect(parseIdentifier(raw), raw).toBeNull()
+      expect(validateIdentifier(raw), raw).toMatch(/plain form of your email address/)
+    }
+  })
 
   it('refuses a non-ASCII address and says to use the plain form, never converting it', () => {
     for (const raw of ['ada@bücher.de', 'adé@example.com', 'ada@例え.jp', 'ada@example.cоm' /* Cyrillic o */, 'ada​@example.com', 'Kada@example.com' /* Kelvin sign, lower-cases to k */]) {
