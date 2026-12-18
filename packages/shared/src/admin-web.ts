@@ -124,6 +124,24 @@ export const adminResetCompleteBody = z
   })
   .refine((b) => b.password !== undefined || b.master !== undefined, { message: 'Set a new password, a new master password, or both', path: ['password'] })
 
+/**
+ * POST /admin/v1/auth/reset: completing a reset link the old bot made (kept
+ * until any link already sent runs out). The same second-step rule as the
+ * email form (spec 8.4.4): an admin with an authenticator must give `totp` or
+ * `recoveryCode`, because a Telegram account alone is not enough to replace
+ * a password protected by one.
+ */
+export const telegramResetCompleteBody = z
+  .object({
+    token: z.string().min(30).max(100),
+    initData: z.string().min(1).max(8192),
+    password: newAdminSecret.optional(),
+    master: newAdminSecret.optional(),
+    totp: totpCode.optional(),
+    recoveryCode: recoveryCode.optional(),
+  })
+  .refine((b) => b.password !== undefined || b.master !== undefined, { message: 'Set a new password, a new master password, or both', path: ['password'] })
+
 /* ============================================================================
  * Admin accounts (spec 4.1, 4.2, 8.4.5)
  * ========================================================================== */

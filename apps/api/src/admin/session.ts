@@ -241,6 +241,12 @@ export async function openSession(
 ): Promise<{ token: string; expiresAt: number }> {
   const token = newRefreshToken()
   const expiresAt = ctx.now() + ctx.config.ADMIN_SESSION_HOURS * 3_600_000
+  // admin:reset-2fa allows one enrol (spec 8.4.3): any completed sign-in, by
+  // whatever step, uses it up, so 'enrol' (no possession factor at all) is not
+  // offered again weeks later when email happens to be down (ADM-3)
+  if (input.admin.enrolAllowed) {
+    await tx.update(adminUsers).set({ enrolAllowed: false, updatedAt: sql`now()` }).where(eq(adminUsers.id, input.admin.id))
+  }
   await tx.insert(adminSessions).values({
     adminId: input.admin.id,
     tokenHash: sha256Hex(token),
@@ -459,7 +465,8 @@ async function recordOutbound(ctx: AppContext, r: OutboundRecord): Promise<void>
       purpose: r.purpose,
       destination: r.destination,
       toName: r.toName ?? null,
-      subject: r.subject ?? null,
+      // The subject too: a code or link token there must not be stored either (carry-forward 10)
+      subject: r.subject === null || r.subject === undefined ? null : maskForRecord(r.subject),
       body: maskForRecord(r.body),
       status: r.ok ? 'sent' : 'failed',
       attempts: 1,

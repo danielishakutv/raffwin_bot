@@ -113,10 +113,13 @@ describe('making and editing roles', () => {
     expect((await post(keeper, '/admin/v1/roles', { name: unique('Reset'), permissions: ['system.reset'] })).status).toBe(403)
     const ok = await post(keeper, '/admin/v1/roles', { name: unique('Reader'), permissions: ['users.read'] })
     expect(ok.status, JSON.stringify(ok.body)).toBe(201)
-    // Editing: a permission the role already had may stay even if the editor lacks it; adding one is checked
+    // Editing: only a role whose every permission the editor holds (carry-forward 9), and adding one is checked too
     const wide = await roleWith(boss, ['users.read', 'finance.read'], 'Wide')
-    expect((await put(keeper, `/admin/v1/roles/${wide}`, { name: unique('Wide again'), permissions: ['users.read', 'finance.read'] })).status).toBe(200)
-    expect((await put(keeper, `/admin/v1/roles/${wide}`, { name: unique('Wider'), permissions: ['users.read', 'finance.read', 'finance.write'] })).status).toBe(403)
+    expect((await put(keeper, `/admin/v1/roles/${wide}`, { name: unique('Wide again'), permissions: ['users.read', 'finance.read'] })).status).toBe(403)
+    expect((await put(keeper, `/admin/v1/roles/${wide}`, { name: unique('Narrowed'), permissions: ['users.read'] })).status).toBe(403)
+    const narrow = await roleWith(boss, ['users.read'], 'Narrow')
+    expect((await put(keeper, `/admin/v1/roles/${narrow}`, { name: unique('Narrow again'), permissions: ['users.read', 'overview.read'] })).status).toBe(200)
+    expect((await put(keeper, `/admin/v1/roles/${narrow}`, { name: unique('Wider'), permissions: ['users.read', 'finance.write'] })).status).toBe(403)
   })
 
   it('an edit reaches the members at once (the permission cache is cleared)', async () => {

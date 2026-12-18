@@ -33,6 +33,8 @@ export const LOCK_KEYS = {
   bookTransfer: 727_401,
   /** Role changes and the "one super admin must remain" check (one bigint) */
   adminRoles: 727_402,
+  /** Password and authenticator checks behind an admin session (/me/*): space + hashtext(admin id) */
+  adminSecretChecksSpace: 727_403,
 } as const
 
 export type LockKey = (typeof LOCK_KEYS)[keyof typeof LOCK_KEYS]

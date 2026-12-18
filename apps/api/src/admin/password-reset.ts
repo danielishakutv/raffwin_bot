@@ -13,16 +13,19 @@
  *      from it or a recovery code; a super admin may set a new master password
  *      only with one of them. Five wrong codes burn the link.
  *
- * Through Telegram (owner, 15 Dec), kept while a bot token is configured:
- * reset through the Telegram account that is already bound to the admin,
- * because that account is the trusted factor.
+ * Through Telegram (owner, 15 Dec): reset through the Telegram account that
+ * is already bound to the admin. Retired with the web app (review E2E-4): the
+ * bot no longer answers "Forgot a password?" (an old button gets the move
+ * notice), because the web app cannot open the link it made. The completion
+ * below stays only for a link already sent, which works for 15 minutes.
  *
- *   1. In the bot, under the admin sign-in prompt, "Forgot a password?".
- *      If that Telegram account is bound to an active admin, the bot sends a
- *      one-time "Reset password" button (15 minutes, at most 3 an hour).
- *   2. The button opens the Mini App. It must be the same Telegram account
- *      (fresh signed initData) and the unused link; then the admin sets a new
- *      admin password, and a super admin may also set a new master password.
+ *   1. (retired) In the bot, "Forgot a password?" sent a one-time button
+ *      (startPasswordReset, 15 minutes, at most 3 an hour).
+ *   2. The button opened the Mini App. It must be the same Telegram account
+ *      (fresh signed initData) and the unused link, plus a code from the
+ *      authenticator when the admin has one (spec 8.4.4, as by email); then
+ *      the admin sets a new admin password, and a super admin may also set a
+ *      new master password.
  *
  * A reset ends every session of that admin, revokes their trusted devices
  * (as an admin-made reset does), and is written to the
@@ -39,8 +42,8 @@
 import { and, eq, gt, gte, isNull, ne, sql } from 'drizzle-orm'
 import type { Request } from 'express'
 import type { AdminResetInfo } from '@raffwin/shared/admin-types'
-import { resetCheckBody, resetCompleteBody } from '@raffwin/shared/admin-schemas'
-import { adminEmailResetCheckBody, adminResetCompleteBody, adminResetRequestBody } from '@raffwin/shared/admin-web'
+import { resetCheckBody } from '@raffwin/shared/admin-schemas'
+import { adminEmailResetCheckBody, adminResetCompleteBody, adminResetRequestBody, telegramResetCompleteBody } from '@raffwin/shared/admin-web'
 import type { AppContext, RequestMeta } from '../context'
 import { adminLoginFlows, adminMasterSecret, adminPasswordResets, adminSessions, adminUsers, securityEvents, type AdminUserRow } from '../db/schema'
 import { newLinkToken, newRefreshToken, sha256Hex } from '../lib/crypto'
@@ -155,9 +158,15 @@ export async function checkPasswordReset(ctx: AppContext, req: Request): Promise
   return infoOf(ctx, admin)
 }
 
-/** Step 2b: the new password(s). Single use; everything signed in as this admin is signed out. */
+/**
+ * Step 2b: the new password(s). Single use; everything signed in as this
+ * admin is signed out. An admin with an authenticator must give a code from
+ * it or a recovery code, as in the email form (spec 8.4.4): the bound
+ * Telegram account alone does not replace a password the authenticator
+ * protects. Five wrong codes burn the link.
+ */
 export async function completePasswordReset(ctx: AppContext, req: Request): Promise<{ passwordChanged: boolean; masterChanged: boolean }> {
-  const body = resetCompleteBody.parse(req.body)
+  const body = telegramResetCompleteBody.parse(req.body)
   const meta = requestMeta(ctx, req)
   const now = new Date(ctx.now())
   const passwordHash = body.password ? await hashPassword(body.password) : null
@@ -165,13 +174,25 @@ export async function completePasswordReset(ctx: AppContext, req: Request): Prom
   if (!(await masterHashOf(ctx))) throw new HttpError('NOT_READY', 'Admin sign-in is switched off on this server.')
 
   const result = await ctx.db.transaction(async (tx) => {
-    const { admin, resetId, telegramId } = await checkLink(ctx, tx, req, body.token, body.initData, true)
+    const checked = await checkLink(ctx, tx, req, body.token, body.initData, true)
+    const { resetId, telegramId } = checked
+    const [locked] = await tx.select().from(adminUsers).where(eq(adminUsers.id, checked.admin.id)).for('update')
+    const admin = locked ?? checked.admin
     if (masterHash && admin.role !== 'super_admin') throw new HttpError('FORBIDDEN', 'Only a super admin can set the master password.', { master: 'Super admins only' })
     if (body.password && body.master && body.password === body.master) {
       throw new HttpError('INVALID_INPUT', 'Use a different password for the master password and your own.', { master: 'Same as your password' })
     }
     if (body.password && (await verifyPassword(admin.passwordHash, body.password))) {
       throw new HttpError('INVALID_INPUT', 'That is your current password. If you remember it, sign in with it.', { password: 'Same as now' })
+    }
+    let secondStep: 'totp' | 'recovery' | null = null
+    if (isEnrolled(admin)) {
+      if (body.totp === undefined && body.recoveryCode === undefined) {
+        throw new HttpError('TOTP_REQUIRED', 'Enter the code from your authenticator app, or one of your recovery codes.', { totp: 'Enter the 6-digit code' })
+      }
+      const right = body.recoveryCode !== undefined ? await spendRecoveryCode(tx, admin.id, body.recoveryCode, now) : await checkTotp(ctx, tx, admin, body.totp as string)
+      if (!right) return { kind: 'wrong_code' as const, admin, resetId }
+      secondStep = body.recoveryCode !== undefined ? 'recovery' : 'totp'
     }
 
     await tx.update(adminPasswordResets).set({ usedAt: now }).where(eq(adminPasswordResets.id, resetId))
@@ -205,11 +226,13 @@ export async function completePasswordReset(ctx: AppContext, req: Request): Prom
       action: 'admin.password.self_reset',
       targetType: 'admin',
       targetId: admin.id,
-      after: { via: 'telegram', passwordChanged: !!passwordHash, masterChanged: !!masterHash, devicesRevoked },
+      after: { via: 'telegram', secondStep, passwordChanged: !!passwordHash, masterChanged: !!masterHash, devicesRevoked },
       ipHash: meta.ipHash,
     })
-    return { admin, devicesRevoked }
+    return { kind: 'ok' as const, admin, devicesRevoked }
   })
+
+  if (result.kind === 'wrong_code') return wrongResetCode(ctx, meta, result.admin.id, result.resetId, now, EXPIRED)
 
   await recordSecurityEvent(ctx.db, ctx.log, {
     severity: 'high',
@@ -391,6 +414,29 @@ async function wrongResetCodes(ctx: AppContext, resetId: string, since: Date): P
   return row?.n ?? 0
 }
 
+/**
+ * A wrong authenticator or recovery code on a reset link (either form):
+ * recorded, and the fifth burns the link, so guessing a 6-digit code needs a
+ * new link each time. Always throws.
+ */
+async function wrongResetCode(ctx: AppContext, meta: RequestMeta, adminId: string, resetId: string, now: Date, expired: string): Promise<never> {
+  await recordSecurityEvent(ctx.db, ctx.log, {
+    severity: 'high',
+    category: 'admin',
+    kind: 'admin_reset_wrong_totp',
+    ipHash: meta.ipHash,
+    route: meta.route,
+    requestId: meta.requestId,
+    details: { adminId, resetId },
+    actionTaken: 'blocked',
+  })
+  if ((await wrongResetCodes(ctx, resetId, new Date(now.getTime() - RESET_MINUTES * 60_000))) >= RESET_TOTP_TRIES) {
+    await ctx.db.update(adminPasswordResets).set({ usedAt: now }).where(and(eq(adminPasswordResets.id, resetId), isNull(adminPasswordResets.usedAt)))
+    throw new HttpError('AUTH_INVALID', `That code is not right, and that was the last try. ${expired}`)
+  }
+  throw new HttpError('TOTP_REQUIRED', 'That code is not right.', { totp: 'Not right' })
+}
+
 /** POST /auth/reset/complete: the new password(s), with an authenticator code when the admin has one */
 export async function completeEmailReset(ctx: AppContext, req: Request): Promise<{ passwordChanged: boolean; masterChanged: boolean }> {
   const body = adminResetCompleteBody.parse(req.body)
@@ -469,24 +515,7 @@ export async function completeEmailReset(ctx: AppContext, req: Request): Promise
     return { kind: 'ok' as const, admin: a, devicesRevoked }
   })
 
-  if (result.kind === 'wrong_code') {
-    await recordSecurityEvent(ctx.db, ctx.log, {
-      severity: 'high',
-      category: 'admin',
-      kind: 'admin_reset_wrong_totp',
-      ipHash: meta.ipHash,
-      route: meta.route,
-      requestId: meta.requestId,
-      details: { adminId: result.admin.id, resetId: result.resetId },
-      actionTaken: 'blocked',
-    })
-    // Five wrong codes and the link is gone: guessing a 6-digit code needs a new email each time
-    if ((await wrongResetCodes(ctx, result.resetId, new Date(now.getTime() - RESET_MINUTES * 60_000))) >= RESET_TOTP_TRIES) {
-      await ctx.db.update(adminPasswordResets).set({ usedAt: now }).where(and(eq(adminPasswordResets.id, result.resetId), isNull(adminPasswordResets.usedAt)))
-      throw new HttpError('AUTH_INVALID', `That code is not right, and that was the last try. ${EMAIL_EXPIRED}`)
-    }
-    throw new HttpError('TOTP_REQUIRED', 'That code is not right.', { totp: 'Not right' })
-  }
+  if (result.kind === 'wrong_code') return wrongResetCode(ctx, meta, result.admin.id, result.resetId, now, EMAIL_EXPIRED)
 
   await recordSecurityEvent(ctx.db, ctx.log, {
     severity: 'high',

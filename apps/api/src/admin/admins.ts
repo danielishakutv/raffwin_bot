@@ -10,6 +10,8 @@
  *    actor holds every one of (roles.ts assertCanAssign);
  *  - only a super admin creates, changes the role of, resets, disables or
  *    enables a super admin account, or makes anyone a super admin;
+ *  - changing the role of, resetting the password of, disabling or enabling
+ *    an admin needs every permission their role holds (assertHoldsAllOf);
  *  - nobody changes their own role, and the last active super admin is never
  *    disabled or demoted.
  *
@@ -26,17 +28,18 @@ import {
   type AdminAccountView,
   type AdminEmailChallenge,
 } from '@raffwin/shared/admin-web'
+import { isDevOrTest } from '../config'
 import type { AppContext, RequestMeta } from '../context'
 import { uniqueViolation } from '../db/client'
-import { adminRoles, adminSessions, adminUsers, authChallenges, users, type AdminUserRow } from '../db/schema'
+import { adminSessions, adminUsers, authChallenges, users, type AdminUserRow } from '../db/schema'
 import { newOneTimeCode, oneTimeCodeHash, sameHex } from '../lib/crypto'
 import { HttpError } from '../lib/http-error'
 import { recordSecurityEvent } from '../lib/security-events'
 import type { Tx } from '../services/ledger'
 import { appendAudit } from './audit'
 import { revokeAllDevices } from './devices'
-import { isSuperRole, roleName, rolePermissions, type PermissionCaller } from './permissions'
-import { assertCanAssign, lockRoles, otherActiveSuperAdmins, type RoleActor } from './roles'
+import { isSuperRole, roleName, type PermissionCaller } from './permissions'
+import { assertCanAssign, assertCanAssignLocked, lockedRolePermissions, lockRoles, otherActiveSuperAdmins, type RoleActor } from './roles'
 import { adminEmailReady, emailAdmin, hashPassword, verifyPassword } from './session'
 import { isEnrolled } from './totp'
 
@@ -116,9 +119,9 @@ export async function create(ctx: AppContext, actor: AdminActor, body: z.infer<t
   let row: AdminUserRow
   try {
     row = await ctx.db.transaction(async (tx) => {
-      // Under the roles lock, so the role cannot be archived between the check above and this insert
+      // Under the roles lock, on the role as stored now: it cannot be archived or widened between the check and the insert
       await lockRoles(tx)
-      await assertRoleLive(tx, body.role)
+      await assertCanAssignLocked(tx, actor, body.role)
       const [created] = await tx
         .insert(adminUsers)
         .values({ name: body.name, username: body.username, email: body.email, telegramUsername: body.telegramUsername ?? null, role: body.role, passwordHash })
@@ -132,13 +135,6 @@ export async function create(ctx: AppContext, actor: AdminActor, body: z.infer<t
   }
   await createdEvent(ctx, 'POST /admin/v1/admins', { byAdminId: actor.id, adminId: row.id, role: body.role })
   return { admin: await toView(ctx, row), password }
-}
-
-/** The role still has a live row (re-read past the cache, inside the roles lock) */
-async function assertRoleLive(tx: Tx, role: string): Promise<void> {
-  if (role === SUPER_ADMIN_ROLE) return
-  const [live] = await tx.select({ key: adminRoles.key }).from(adminRoles).where(and(eq(adminRoles.key, role), isNull(adminRoles.archivedAt)))
-  if (!live) throw new HttpError('INVALID_INPUT', 'That role is archived or no longer exists.', { role: 'Not available' })
 }
 
 const TELEGRAM_USERNAME = /^[a-z0-9_]{5,32}$/
@@ -174,7 +170,7 @@ export async function createFromPlayer(
   try {
     row = await ctx.db.transaction(async (tx) => {
       await lockRoles(tx)
-      await assertRoleLive(tx, body.role)
+      await assertCanAssignLocked(tx, actor, body.role)
       const [created] = await tx
         .insert(adminUsers)
         .values({ name: body.name, username: body.username, email: body.email ?? null, telegramId: player.telegramId, telegramUsername, role: body.role, passwordHash })
@@ -196,15 +192,25 @@ export async function createFromPlayer(
   return { admin: await toView(ctx, row), password }
 }
 
-/** New password, shown once; every session of that admin ends and every trusted device is revoked. */
+/**
+ * New password, shown once; every session of that admin ends and every
+ * trusted device is revoked. Only for an admin whose role holds nothing the
+ * actor lacks (carry-forward 8): whoever knows the new password could
+ * otherwise sign in as someone who outranks them. It also uses up a pending
+ * enrol from admin:reset-2fa, so the person who chose the password cannot be
+ * the one who sets up the new authenticator; the shell reset can be run again.
+ */
 export async function resetPassword(ctx: AppContext, actor: AdminActor, id: string): Promise<{ admin: AdminAccountView; password: string }> {
   const password = generatePassword()
   const passwordHash = await hashPassword(password)
   const row = await ctx.db.transaction(async (tx) => {
+    // The roles lock: the target's role is read as it stands, and cannot change before this commits
+    await lockRoles(tx)
     const [target] = await tx.select().from(adminUsers).where(eq(adminUsers.id, id)).for('update')
     if (!target) throw new HttpError('NOT_FOUND', 'No such admin.')
     assertCanTouch(actor, target, 'reset the password of')
-    const [updated] = await tx.update(adminUsers).set({ passwordHash, updatedAt: sql`now()` }).where(eq(adminUsers.id, id)).returning()
+    await assertHoldsAllOf(tx, actor, target, 'reset the password of')
+    const [updated] = await tx.update(adminUsers).set({ passwordHash, enrolAllowed: false, updatedAt: sql`now()` }).where(eq(adminUsers.id, id)).returning()
     if (!updated) throw new HttpError('NOT_FOUND', 'No such admin.')
     await tx.update(adminSessions).set({ revokedAt: sql`now()` }).where(eq(adminSessions.adminId, id))
     // A reset means the old password may be known: no device is trusted on it any more
@@ -223,6 +229,7 @@ export async function setStatus(ctx: AppContext, actor: AdminActor, id: string, 
     const [target] = await tx.select().from(adminUsers).where(eq(adminUsers.id, id)).for('update')
     if (!target) throw new HttpError('NOT_FOUND', 'No such admin.')
     assertCanTouch(actor, target, status === 'disabled' ? 'disable' : 'enable')
+    await assertHoldsAllOf(tx, actor, target, status === 'disabled' ? 'disable' : 'enable')
     if (status === 'disabled' && target.role === SUPER_ADMIN_ROLE && target.status === 'active' && (await otherActiveSuperAdmins(tx, id)) === 0) {
       throw new HttpError('INVALID_INPUT', 'This is the last active super admin. Make another super admin first.')
     }
@@ -236,15 +243,17 @@ export async function setStatus(ctx: AppContext, actor: AdminActor, id: string, 
 }
 
 /**
- * The actor holds every permission the target's current role holds. An
- * archived or missing role holds nothing, so moving an admin off one is
- * always allowed; super_admin is covered by assertCanTouch.
+ * The actor holds every permission the target's current role holds, read
+ * from the database inside the caller's transaction (under lockRoles), not
+ * from the per-process cache. An archived or missing role holds nothing, so
+ * acting on an admin with one is always allowed; super_admin is covered by
+ * assertCanTouch. `what` completes "so you cannot ... them".
  */
-async function assertHoldsAllOf(ctx: AppContext, actor: PermissionCaller, target: Pick<AdminUserRow, 'role' | 'name'>): Promise<void> {
+async function assertHoldsAllOf(tx: Tx, actor: PermissionCaller, target: Pick<AdminUserRow, 'role' | 'name'>, what: string): Promise<void> {
   if (target.role === SUPER_ADMIN_ROLE) return
-  const held = await rolePermissions(ctx, target.role)
+  const held = await lockedRolePermissions(tx, target.role)
   if ([...held].some((p) => !actor.permissions.has(p))) {
-    throw new HttpError('FORBIDDEN', `${target.name} can do things you cannot, so you cannot change their role.`)
+    throw new HttpError('FORBIDDEN', `${target.name} can do things you cannot, so you cannot ${what} them.`)
   }
 }
 
@@ -263,11 +272,11 @@ export async function changeRole(ctx: AppContext, actor: AdminActor, id: string,
     if (!target) throw new HttpError('NOT_FOUND', 'No such admin.')
     assertCanTouch(actor, target, 'change the role of')
     if (target.role === body.role) throw new HttpError('INVALID_INPUT', `${target.name} already has that role.`, { role: 'Unchanged' })
-    await assertHoldsAllOf(ctx, actor, target)
+    await assertHoldsAllOf(tx, actor, target, 'change the role of')
     if (target.role === SUPER_ADMIN_ROLE && target.status === 'active' && (await otherActiveSuperAdmins(tx, id)) === 0) {
       throw new HttpError('INVALID_INPUT', 'This is the last active super admin. Make another super admin first.')
     }
-    await assertRoleLive(tx, body.role)
+    await assertCanAssignLocked(tx, actor, body.role)
     const [updated] = await tx.update(adminUsers).set({ role: body.role, updatedAt: sql`now()` }).where(eq(adminUsers.id, id)).returning()
     if (!updated) throw new HttpError('NOT_FOUND', 'No such admin.')
     before = target
@@ -348,8 +357,8 @@ async function ownEmailEvent(ctx: AppContext, meta: RequestMeta, kind: string, s
 
 /**
  * POST /me/email/start: the current password, then a 6-digit code to the
- * new address. Outside production, with email not set up, the code is in the
- * answer (devCode) so the flow can be tried without a provider.
+ * new address. In development and test, with email not set up, the code is in
+ * the answer (devCode) so the flow can be tried without a provider.
  */
 export async function startOwnEmail(ctx: AppContext, adminId: string, body: { email: string; password: string }, meta: RequestMeta): Promise<AdminEmailChallenge> {
   const [admin] = await ctx.db.select().from(adminUsers).where(eq(adminUsers.id, adminId))
@@ -370,7 +379,8 @@ export async function startOwnEmail(ctx: AppContext, adminId: string, body: { em
     throw new HttpError('RATE_LIMITED', 'You have asked for several codes in the last hour. Wait a while and try again.')
   }
   const ready = await adminEmailReady(ctx)
-  const devMode = !ready && ctx.config.NODE_ENV !== 'production'
+  // An allow-list: on staging (a public site) an unconfigured email is NOT_READY, never a devCode
+  const devMode = !ready && isDevOrTest(ctx.config)
   if (!ready && !devMode) {
     throw new HttpError('NOT_READY', 'Email is not set up on this server yet. A super admin turns it on in Settings, Integrations.')
   }
@@ -395,7 +405,8 @@ export async function startOwnEmail(ctx: AppContext, adminId: string, body: { em
         adminId,
         to: body.email,
         toName: admin.name,
-        subject: `Your Raffle Win admin code: ${code}`,
+        // Never the code in a subject: subjects show in notifications and lock screens
+        subject: 'Your Raffle Win admin code',
         text: `Your code to confirm this email for your Raffle Win admin account is ${code}. It works for ${EMAIL_CODE_MINUTES} minutes.\n\nIf you did not ask for it, ignore this email and tell the other admins.`,
         purpose: 'admin_email',
         refType: 'auth_challenge',

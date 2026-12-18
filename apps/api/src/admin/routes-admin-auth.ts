@@ -3,9 +3,11 @@
  * in and looks after their own account (owner: admin package, spec 4.1 and
  * 8.4). Mounted by adminRoutes on /admin/v1, after auditEveryRequest.
  *
- * Limiters (app.ts): /auth/ticket, /auth/web, /auth/reset and /auth/device
- * each have the strict per-IP limiter (spec 8.4.4); the rest sit under the
- * 300 a minute /admin/v1 limiter.
+ * Limiters (app.ts): /auth/ticket, /auth/web, /auth/reset, /auth/device and
+ * the /me routes that check a password or code (/me/password,
+ * /me/email/start, /me/totp) each have the strict per-IP limiter (spec
+ * 8.4.4, ADM-2); the rest sit under the 300 a minute /admin/v1 limiter. Those
+ * /me checks are also limited per admin (secret-guard.ts).
  *
  * Every sign-in answers with loginResponse and every /me answer with
  * callerMe (session.ts): the role's name as it reads now and the server-side
@@ -21,6 +23,7 @@ import * as devices from './devices'
 import { deviceSignInBrowser, deviceSignInTelegram } from './devices'
 import { checkEmailReset, checkPasswordReset, completeEmailReset, completePasswordReset, requestEmailReset } from './password-reset'
 import { adminRouteKit, idParam } from './route-helpers'
+import { guardSecretCheck } from './secret-guard'
 import { adminOf, callerMe, exchangeTicket, idleMinutesFor, loginResponse, logout, resumeSession } from './session'
 import { confirmTotp, disableTotp, dismissPrompt, startTotp } from './totp'
 import { startWebLogin, verifyWebLogin } from './web-login'
@@ -28,6 +31,8 @@ import { startWebLogin, verifyWebLogin } from './web-login'
 export function adminAuthRoutes(ctx: AppContext): Router {
   const r = Router()
   const { authed, adminId } = adminRouteKit(ctx)
+  /** The caller and their session: what the /me password and code checks are limited by (secret-guard.ts) */
+  const who = (req: Parameters<typeof adminOf>[0]) => ({ adminId: adminOf(req).user.id, sessionId: adminOf(req).sessionId })
 
   // One-time ticket from the bot's admin sign-in + this Mini App's initData -> bearer token
   r.post('/auth/ticket', async (req, res) => {
@@ -95,12 +100,15 @@ export function adminAuthRoutes(ctx: AppContext): Router {
   })
   // Change your own password: the current one is required; your other sessions end
   r.post('/me/password', authed, async (req, res) => {
-    await admins.changeOwnPassword(ctx, adminOf(req).user.id, adminOf(req).sessionId, admins.passwordBody.parse(req.body))
+    const body = admins.passwordBody.parse(req.body)
+    await guardSecretCheck(ctx, who(req), requestMeta(ctx, req), () => admins.changeOwnPassword(ctx, adminOf(req).user.id, adminOf(req).sessionId, body))
     res.json({ ok: true })
   })
   // Your own email (spec 8.4.2): a code to the new address, a notice to the old one
   r.post('/me/email/start', authed, async (req, res) => {
-    res.json(await admins.startOwnEmail(ctx, adminId(req), adminEmailStartBody.parse(req.body), requestMeta(ctx, req)))
+    const body = adminEmailStartBody.parse(req.body)
+    const meta = requestMeta(ctx, req)
+    res.json(await guardSecretCheck(ctx, who(req), meta, () => admins.startOwnEmail(ctx, adminId(req), body, meta)))
   })
   r.post('/me/email/verify', authed, async (req, res) => {
     await admins.verifyOwnEmail(ctx, adminId(req), adminEmailVerifyBody.parse(req.body), requestMeta(ctx, req))
@@ -109,7 +117,8 @@ export function adminAuthRoutes(ctx: AppContext): Router {
   // An authenticator app (spec 4.1, 8.4.4): start needs the password; confirm shows the recovery codes once
   r.post('/me/totp/start', authed, async (req, res) => {
     const { password } = totpStartBody.parse(req.body)
-    res.json(await startTotp(ctx, adminId(req), password, requestMeta(ctx, req)))
+    const meta = requestMeta(ctx, req)
+    res.json(await guardSecretCheck(ctx, who(req), meta, () => startTotp(ctx, adminId(req), password, meta)))
   })
   r.post('/me/totp/confirm', authed, async (req, res) => {
     const { code } = totpConfirmBody.parse(req.body)
@@ -117,7 +126,9 @@ export function adminAuthRoutes(ctx: AppContext): Router {
     res.json({ recoveryCodes, me: await callerMe(ctx, req) })
   })
   r.post('/me/totp/disable', authed, async (req, res) => {
-    await disableTotp(ctx, adminId(req), adminOf(req).sessionId, totpDisableBody.parse(req.body), requestMeta(ctx, req))
+    const body = totpDisableBody.parse(req.body)
+    const meta = requestMeta(ctx, req)
+    await guardSecretCheck(ctx, who(req), meta, () => disableTotp(ctx, adminId(req), adminOf(req).sessionId, body, meta))
     res.json(await callerMe(ctx, req))
   })
   // "Not now" on the protect card; the third is the last (TOTP_REQUIRED from then on)

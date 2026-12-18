@@ -8,10 +8,14 @@
  *    it always holds every permission (permissions.ts);
  *  - a role can be given only permissions the editor holds, and only a super
  *    admin may put roles.manage, admins.manage or integrations.manage on one;
+ *  - a role is edited or archived only by someone holding every permission it
+ *    has now (or a super admin);
  *  - a role is archived only while no admin account (active or disabled)
  *    holds it; an archived role grants nothing and cannot be assigned;
  *  - assigning a role (create an admin, change one's role) needs every one of
- *    its permissions on the actor; super_admin is assigned by super admins only.
+ *    its permissions on the actor, checked again on the database row inside
+ *    the roles lock (assertCanAssignLocked); super_admin is assigned by super
+ *    admins only.
  * Every write runs under the adminRoles advisory lock, is audited with before
  * and after, raises the security event admin_role_changed, and clears the
  * permission cache so it applies on the next request.
@@ -22,6 +26,7 @@ import {
   PERMISSION_GROUPS,
   SUPER_ADMIN_ROLE,
   SUPER_ONLY_PERMISSIONS,
+  isAdminPermission,
   roleKeyFromName,
   type AdminPermission,
   type AdminRoleView,
@@ -36,7 +41,7 @@ import { LOCK_KEYS } from '../lib/locks'
 import { recordSecurityEvent } from '../lib/security-events'
 import type { Tx } from '../services/ledger'
 import { appendAudit } from './audit'
-import { invalidateRoles, isSuperRole, permissionList, roleEntry, type Permission, type PermissionCaller } from './permissions'
+import { freshRoleEntry, invalidateRoles, isSuperRole, permissionList, roleEntry, type Permission, type PermissionCaller } from './permissions'
 
 /** Who is acting: their admin id, role key and what that role holds */
 export interface RoleActor extends PermissionCaller {
@@ -87,6 +92,50 @@ export async function assertCanAssign(ctx: Pick<AppContext, 'db' | 'now'>, actor
     throw new HttpError('FORBIDDEN', `You cannot give the role "${entry.name}": it can do things you cannot (${missing.map(labelOf).join(', ')}).`, { role: 'Holds more than you' })
   }
   return entry.name
+}
+
+/**
+ * assertCanAssign again inside the transaction, under lockRoles, on the role
+ * as it is in the database now: the first check ran on a cached copy, and a
+ * role widened a moment ago on another process must not be handed out by
+ * someone who does not hold what it gained (ADM-5). Also refuses a role
+ * archived since. super_admin is decided by the actor's role alone.
+ */
+export async function assertCanAssignLocked(tx: Tx, actor: PermissionCaller, roleKey: string): Promise<void> {
+  if (roleKey === SUPER_ADMIN_ROLE) {
+    if (!isSuperRole(actor.role)) throw new HttpError('FORBIDDEN', 'Only a super admin can make someone a super admin.', { role: 'Super admins only' })
+    return
+  }
+  const entry = await freshRoleEntry(tx, roleKey)
+  if (!entry || !entry.live) throw new HttpError('INVALID_INPUT', 'That role is archived or no longer exists.', { role: 'Not available' })
+  const missing = [...entry.permissions].filter((p) => !actor.permissions.has(p))
+  if (missing.length) {
+    throw new HttpError('FORBIDDEN', `You cannot give the role "${entry.name}": it can do things you cannot (${missing.map(labelOf).join(', ')}).`, { role: 'Holds more than you' })
+  }
+}
+
+/**
+ * What a role holds now, read past the cache inside the caller's transaction:
+ * nothing for an archived or missing role, everything for super_admin.
+ */
+export async function lockedRolePermissions(tx: Tx, roleKey: string): Promise<ReadonlySet<Permission>> {
+  if (roleKey === SUPER_ADMIN_ROLE) return new Set(PERMISSION_CATALOGUE.map((p) => p.key as Permission))
+  const entry = await freshRoleEntry(tx, roleKey)
+  return entry?.live ? entry.permissions : new Set()
+}
+
+/**
+ * A non-super admin may edit or archive a role only if they hold every
+ * permission it has now (carry-forward 9): otherwise someone could strip
+ * powers from admins who outrank them, or retire a role they could never
+ * have made. checkGrant covers what is being added.
+ */
+function checkHoldsRole(actor: RoleActor, row: Pick<AdminRoleRow, 'name' | 'permissions'>, what: 'change' | 'archive'): void {
+  if (isSuperRole(actor.role)) return
+  const missing = row.permissions.filter((p) => isAdminPermission(p) && !actor.permissions.has(p))
+  if (missing.length) {
+    throw new HttpError('FORBIDDEN', `You cannot ${what} "${row.name}": it can do things you cannot (${missing.map(labelOf).join(', ')}).`, { permissions: 'Holds more than you' })
+  }
 }
 
 /** Active super admins other than `exceptId`, counted inside the caller's transaction (under lockRoles) */
@@ -192,6 +241,7 @@ export async function updateRole(ctx: AppContext, actor: RoleActor, key: string,
       if (!row) throw new HttpError('NOT_FOUND', 'No such role.')
       if (row.key === SUPER_ADMIN_ROLE || row.isSystem) throw new HttpError('FORBIDDEN', 'The super admin role holds everything and cannot be changed.')
       if (row.archivedAt) throw new HttpError('INVALID_INPUT', 'This role is archived and cannot be changed.')
+      checkHoldsRole(actor, row, 'change')
       checkGrant(actor, row.permissions, body.permissions)
       const [updated] = await tx
         .update(adminRoles)
@@ -220,6 +270,7 @@ export async function archiveRole(ctx: AppContext, actor: RoleActor, key: string
     if (!row) throw new HttpError('NOT_FOUND', 'No such role.')
     if (row.key === SUPER_ADMIN_ROLE || row.isSystem) throw new HttpError('FORBIDDEN', 'The super admin role cannot be archived.')
     if (row.archivedAt) throw new HttpError('INVALID_INPUT', 'This role is already archived.')
+    checkHoldsRole(actor, row, 'archive')
     const [held] = await tx.select({ n: sql<number>`count(*)::int` }).from(adminUsers).where(eq(adminUsers.role, key))
     const n = held?.n ?? 0
     if (n > 0) {
