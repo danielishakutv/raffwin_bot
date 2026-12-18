@@ -92,7 +92,7 @@ describe('migration 0028 in the database', () => {
 
     const [ev] = await db
       .insert(paymentEvents)
-      .values({ event: 'charge.success', reference: `rw_${randomBytes(16).toString('hex')}`, payloadHash: randomBytes(32).toString('hex'), payload: { a: 1 } })
+      .values({ event: 'charge.success', reference: `RAFF-${randomBytes(16).toString('hex').toUpperCase()}`, payloadHash: randomBytes(32).toString('hex'), payload: { a: 1 } })
       .returning()
     await pgError(db.update(paymentEvents).set({ event: 'changed' }).where(eq(paymentEvents.id, ev!.id)))
     await pgError(db.delete(paymentEvents).where(eq(paymentEvents.id, ev!.id)))

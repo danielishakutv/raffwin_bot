@@ -5,8 +5,12 @@
  *      timing-safe); bad: 401 and a security event
  *   2. parse; read the reference from data.reference, data.transaction_reference
  *      or data.transaction.reference
- *   3. not ours (^rw_[0-9a-f]{32}$): 200 and NOTHING stored. The Paystack
- *      account is shared with another business, whose events reach us too.
+ *   3. not ours: 200 and NOTHING stored. Ours is exactly ^RAFF-[0-9A-F]{32}$
+ *      (every new order) or ^rw_[0-9a-f]{32}$ (orders made before the RAFF-
+ *      prefix; never made again), as isTopupReference in @raffwin/shared
+ *      says. The Paystack account is shared with another business, and a
+ *      forwarder sends us every event on it: any other reference, in any
+ *      other case or length, is theirs.
  *   4. ours: the event is stored once (payment_events.payload_hash; a
  *      redelivery is not an error and does not skip the work), 200
  *   5. after the answer: charge.success -> settle; refund.processed,

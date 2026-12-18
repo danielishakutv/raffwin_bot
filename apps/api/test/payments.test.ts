@@ -75,6 +75,34 @@ describe('reading payments', () => {
     expect((await finance.get('/payments/not-a-uuid')).status).toBe(404)
   })
 
+  it('finds an order by its reference pasted in either case, in both reference forms', async () => {
+    const m = await webMember(h)
+    const t = await h.start(m, 1000)
+    expect(t.reference).toMatch(/^RAFF-[0-9A-F]{32}$/)
+    const mixed = `raff-${t.reference.slice(5, 20).toLowerCase()}${t.reference.slice(20)}`
+    for (const q of [t.reference, t.reference.toLowerCase(), mixed, `  ${t.reference.toLowerCase()}  `]) {
+      const found = await finance.get(`/payments?q=${encodeURIComponent(q)}`)
+      expect(found.status, q).toBe(200)
+      expect(found.body.items.map((p: { id: string }) => p.id), q).toEqual([t.order.id])
+    }
+
+    // An order made before the RAFF- prefix (rw_ and lower-case hex), pasted in capitals
+    const legacy = `rw_${randomUUID().replace(/-/g, '')}`
+    const [old] = await db
+      .insert(paymentOrders)
+      .values({ ...t.order, id: randomUUID(), reference: legacy, idempotencyKey: randomUUID() })
+      .returning({ id: paymentOrders.id })
+    for (const q of [legacy, legacy.toUpperCase()]) {
+      const found = await finance.get(`/payments?q=${encodeURIComponent(q)}`)
+      expect(found.body.items.map((p: { id: string }) => p.id), q).toEqual([old!.id])
+    }
+
+    // Another business's reference finds nothing
+    const other = await finance.get(`/payments?q=${encodeURIComponent(`OTHER-${t.reference.slice(5)}`)}`)
+    expect(other.status).toBe(200)
+    expect(other.body.items).toEqual([])
+  })
+
   it('pages with a cursor, newest first', async () => {
     const m = await webMember(h)
     for (let i = 0; i < 3; i++) await h.start(m, 1000)

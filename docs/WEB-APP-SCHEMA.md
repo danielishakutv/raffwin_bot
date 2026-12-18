@@ -5,7 +5,10 @@ What the foundation package put in place for the web app and PWA rebuild
 writing a route, a loop or a screen. Section numbers below refer to the spec.
 
 - Migration: `apps/api/drizzle/0028_m23_web_platform.sql` (one file, forward-only,
-  additive; nothing is dropped but the one index it replaces).
+  additive; nothing is dropped but the one index it replaces). Then
+  `0029_m24_raff_reference.sql`: top-up references become `RAFF-<32 upper-case hex>`,
+  and the CHECK `payment_orders_reference` takes that or the first form
+  `rw_<32 lower-case hex>` (see payment_orders below).
 - Schema: `apps/api/src/db/schema.ts` (row types exported for every new table).
 - Shared contract: `packages/shared/src/{web-auth,web-auth-core,topup,topup-math,messaging,sms,password,admin-web}.ts`.
 
@@ -144,7 +147,10 @@ Seeded: three switched-off rows.
 
 ### payment_orders (in-app top-up, spec 2 and 8.2)
 Settle-relevant columns: `reference` (unique `payment_orders_reference_key`,
-CHECK `^rw_[0-9a-f]{32}$`), `user_id`, `idempotency_key` (unique
+CHECK `^RAFF-[0-9A-F]{32}$` or `^rw_[0-9a-f]{32}$` since migration 0029: every
+new order is `RAFF-` and upper-case hex; `rw_` and lower-case hex is the first
+form, never made again, still settled, refunded, disputed and searched like the
+new one), `user_id`, `idempotency_key` (unique
 `payment_orders_idempotency_key (user_id, idempotency_key)`), `method`,
 `naira_kobo` (whole naira: `% 100 = 0`), `rate_id`, `naira_per_raff_kobo`,
 `base_raffs`, `bonus_raffs`, `bonus_percent` (0..15), `package_label`, `status`,
@@ -205,7 +211,7 @@ them): the five roles as `admin/permissions.ts` had them, plus `payments.read`,
 | `password.ts` | `validatePassword(password, identifier?)`: 8 to 200 characters, about 200 common passwords refused, not the sign-in name in any form |
 | `validation.ts` | `parseIdentifier`, `validateIdentifier`, `normalizeEmail`, `EMAIL_RE` and `emailProblem` (the one plain-form email rule), `maskPhone`, `maskEmail`, `maskIdentifier` |
 | `sms.ts` | `smsInfo` (GSM-7 160/153, UCS-2 70/67), `smsUnits`, `gsmSafe`, `SMS_MAX_CHARS` 459 |
-| `topup-math.ts` | `topupQuote`, `topupBaseRaffs`, `topupBonusRaffs`, `packageFor`, `TOPUP_REFERENCE_RE`, `topupOutcome`, `paystackChannelsFor`, statuses and flag reasons |
+| `topup-math.ts` | `topupQuote`, `topupBaseRaffs`, `topupBonusRaffs`, `packageFor`, `TOPUP_REFERENCE_RE` (new form `RAFF-<32 upper hex>`), `LEGACY_TOPUP_REFERENCE_RE` (first form `rw_<32 lower hex>`), `isTopupReference` (either form, exactly), `topupReferenceFrom` (a reference pasted in any case, as stored), `topupOutcome`, `paystackChannelsFor`, statuses and flag reasons |
 | `topup.ts` | `topupBody`, `topupReferenceParam`, `TopupOptions`, `TopupStarted`, `TopupStatus`, `TOPUP_MESSAGES` |
 | `messaging.ts` | channels, purposes, `ProviderErrorKind`, routing defaults, inbox types, integration config schemas and views, `isTermiiBaseUrl`, `ZEPTOMAIL_HOSTS`, `paystackKeyProblem`, `BroadcastPreview` |
 | `admin-web.ts` | admin second steps, TOTP and recovery bodies, admin email and reset bodies, `PERMISSION_CATALOGUE` (39), `DEFAULT_ROLES`, role bodies, alerts, payments, books, claim links |
