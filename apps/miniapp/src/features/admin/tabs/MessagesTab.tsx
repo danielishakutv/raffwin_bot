@@ -10,11 +10,12 @@ import type { AdminBroadcast, AdminNotification, NotificationKind } from '@raffw
 import { broadcastBody, type BroadcastBody } from '@raffwin/shared/admin-schemas'
 import { BROADCAST_CHANNELS, CHANNEL_LABELS, NOTIFICATION_CHANNELS, SMS_MAX_CHARS, SMS_MAX_PAGES, gsmSafe, smsInfo, type BroadcastChannel, type BroadcastPreview, type NotificationChannel } from '@raffwin/shared/messaging'
 import { errorMessage, isApiError } from '@/api/errors'
-import { adminCall } from '../adminSession'
+import { adminCall, useAdminSession } from '../adminSession'
 import { broadcasts as bcApi } from '../api'
 import { askConfirm } from '../ask'
 import { digits, fmt, problemsOf, useAction, useLoad, usePaged, when } from '../hooks'
 import { Badge, Bar, Button, Card, Check, Empty, Err, Field, Loading, Notice, Segmented, Select, TabHeading, TextArea, TextInput } from '../ui'
+import { findLostSend, testOutcome, type TestOutcome } from './broadcast-send'
 import { EngagementSettings } from './EngagementSettings'
 import { NotificationRow } from './PlayerCards'
 
@@ -196,7 +197,9 @@ function Broadcasts({ canSend }: { canSend: boolean }) {
   const action = useAction()
   const [d, setD] = useState<Draft>(blank)
   const [problems, setProblems] = useState<Record<string, string>>({})
-  const [done, setDone] = useState<string | null>(null)
+  const [done, setDoneState] = useState<TestOutcome | null>(null)
+  const setDone = (text: string | null) => setDoneState(text === null ? null : { tone: 'success', lines: [text] })
+  const me = useAdminSession((s) => s.me?.name ?? null)
   const preview = usePreview(d, canSend)
   const counts = preview.kind === 'ready' ? preview.p.recipients : null
   const sms = smsInfo(d.smsText)
@@ -241,10 +244,35 @@ function Broadcasts({ canSend }: { canSend: boolean }) {
       )
       if (!sure) return
     }
-    const b = await action.run(() => adminCall<AdminBroadcast>('POST', '/broadcasts', body))
-    if (!b) return
+    const pressedAt = Date.now()
+    let failure: unknown = null
+    const b = await action.run(() =>
+      adminCall<AdminBroadcast>('POST', '/broadcasts', body).catch((e: unknown) => {
+        failure = e
+        throw e
+      }),
+    )
+    if (!b) {
+      // The answer was lost (timeout, proxy error) after the server may have created it. Look before the
+      // admin presses Send again: a second press would send every SMS and email twice.
+      if (!test && isApiError(failure, 'SERVER_ERROR')) {
+        const list = await adminCall<AdminBroadcast[]>('GET', '/broadcasts').catch((e: unknown) => {
+          console.warn('[admin] could not check whether the announcement was created', e)
+          return null
+        })
+        const found = list ? findLostSend(list, body, me, pressedAt) : null
+        if (found) {
+          action.clearError()
+          setDone(`It went through after all: sending to ${found.audienceLabel}. Progress shows below. Do not send it again.`)
+          setD(blank)
+          history.reload()
+        }
+      }
+      return
+    }
     if (test) {
-      setDone(`Test queued, only to you, on: ${d.channels.map((c) => CHANNEL_LABELS[c]).join(', ')}. It arrives within a minute.`)
+      // The test was sent at once; say what each channel really did (a refused SMS must not read as fine)
+      setDoneState(testOutcome(b, d.channels))
     } else {
       setDone(`Sending to ${b.audienceLabel}. Progress shows below.`)
       setD(blank)
@@ -270,8 +298,12 @@ function Broadcasts({ canSend }: { canSend: boolean }) {
           {!canSend && <Notice className="mb-3">Your role can read messages but not send them.</Notice>}
           <Err message={action.error} />
           {done && (
-            <Notice tone="success" className="mb-3" onClose={() => setDone(null)}>
-              {done}
+            <Notice tone={done.tone} className="mb-3" onClose={() => setDone(null)}>
+              {done.lines.map((line) => (
+                <span key={line} className="block">
+                  {line}
+                </span>
+              ))}
             </Notice>
           )}
           <div className="grid gap-3">

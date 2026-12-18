@@ -199,16 +199,50 @@ export async function unlockFromUrl(): Promise<boolean> {
 
 /* Requests ------------------------------------------------------------------------- */
 
+/**
+ * How long an admin request may take before it is given up on, so a button
+ * never spins for ever (the player client does the same). Downloads and
+ * photo uploads move more bytes, so they get longer.
+ */
+const ADMIN_TIMEOUT_MS = 20_000
+const ADMIN_TRANSFER_TIMEOUT_MS = 120_000
+
+/**
+ * fetch, then `read` the answer, all within `ms`. A request that runs out of
+ * time says so in words, separately from one that never reached the server:
+ * after a timeout the server may still have done it, which matters for sends.
+ */
+async function timed<T>(path: string, init: RequestInit, ms: number, read: (res: Response) => Promise<T>): Promise<T> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), ms)
+  try {
+    let res: Response
+    try {
+      res = await fetch(`${env.apiUrl}/admin/v1${path}`, { ...init, signal: controller.signal })
+    } catch (error) {
+      if (controller.signal.aborted) throw timedOut(path)
+      console.warn('[admin] network error', path, error)
+      throw new ApiError('SERVER_ERROR', 'Could not reach Raffle Win. Check the connection and try again.')
+    }
+    try {
+      return await read(res)
+    } catch (error) {
+      if (controller.signal.aborted && !(error instanceof ApiError)) throw timedOut(path)
+      throw error
+    }
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
+function timedOut(path: string): ApiError {
+  console.warn('[admin] no answer in time', path)
+  return new ApiError('SERVER_ERROR', 'Raffle Win took too long to answer. It may still have done it: check before trying again.')
+}
+
 /** Unauthenticated POST (sign-in and reset steps): errors are thrown for the form, the session is not touched. */
 async function postOpen<T>(path: string, body: unknown): Promise<T> {
-  let res: Response
-  try {
-    res = await fetch(`${env.apiUrl}/admin/v1${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-  } catch (error) {
-    console.warn('[admin] network error', path, error)
-    throw new ApiError('SERVER_ERROR', 'Could not reach Raffle Win. Check the connection and try again.')
-  }
-  return parse<T>(res)
+  return timed(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, ADMIN_TIMEOUT_MS, (res) => parse<T>(res))
 }
 
 /**
@@ -258,6 +292,8 @@ async function parse<T>(res: Response): Promise<T> {
   try {
     body = await res.json()
   } catch (error) {
+    // Ran out of time while the body was arriving: not an answer at all (timed() reports it)
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
     // Not JSON (a proxy page, an empty body): classified below by the status
     if (res.ok) console.warn('[admin] the admin API answered without JSON', res.status, error)
   }
@@ -351,20 +387,14 @@ export async function adminDownload(path: string, filename: string): Promise<voi
 async function send<T>(method: string, path: string, body?: { type: string; data: BodyInit }, asBlob = false): Promise<T> {
   const { token } = useAdminSession.getState()
   if (!token) throw new ApiError('AUTH_INVALID', 'The admin is locked. Sign in again.')
-  let res: Response
+  const bulky = asBlob || (body !== undefined && body.type !== 'application/json')
   try {
-    res = await fetch(`${env.apiUrl}/admin/v1${path}`, {
-      method,
-      headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': body.type } : {}) },
-      body: body?.data,
-    })
-  } catch (error) {
-    console.warn('[admin] network error', path, error)
-    throw new ApiError('SERVER_ERROR', 'Could not reach Raffle Win. Check the connection and try again.')
-  }
-  try {
-    if (asBlob && res.ok) return (await res.blob()) as T
-    return await parse<T>(res)
+    return await timed(
+      path,
+      { method, headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': body.type } : {}) }, body: body?.data },
+      bulky ? ADMIN_TRANSFER_TIMEOUT_MS : ADMIN_TIMEOUT_MS,
+      async (res) => (asBlob && res.ok ? ((await res.blob()) as T) : parse<T>(res)),
+    )
   } catch (error) {
     if (error instanceof ApiError && error.code === 'AUTH_INVALID') useAdminSession.getState().clear(error.message)
     // The third "Not now" was used: only My account works until an authenticator is set up (spec 8.4.4)
