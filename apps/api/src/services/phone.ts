@@ -135,7 +135,8 @@ export async function flagSelfReferral(ctx: AppContext, user: UserRow, phone: st
 }
 
 /**
- * Stores a phone Telegram has verified as this player's own (E.164) and marks
+ * Stores a phone Telegram has verified as this player's own (normalised here
+ * to E.164, whatever form it came in) and marks
  * it verified, only on an account with no password (refuseIfPassword). A
  * number already on another account is PHONE_IN_USE (and a
  * self-referral is recorded when it is the referrer's). `meta` is absent for
@@ -144,12 +145,20 @@ export async function flagSelfReferral(ctx: AppContext, user: UserRow, phone: st
 export async function saveVerifiedPhone(
   ctx: AppContext,
   user: UserRow,
-  phone: string,
+  raw: string,
   source: 'app' | 'bot',
   meta?: RequestMeta,
 ): Promise<UserRow> {
   const context: RequestMeta = meta ?? { ipHash: null, userAgent: null, requestId: '', route: 'bot contact' }
   await refuseIfPassword(ctx, user, context)
+  // One stored form (+234XXXXXXXXXX) whatever the caller passed: users_phone_key compares the text,
+  // so 0803... next to +234803... would be one number on two accounts
+  const phone = normalizeNigerianPhone(raw)
+  if (!phone) {
+    throw new HttpError('INVALID_INPUT', 'Raffle Win delivers in Nigeria only, to a Nigerian number on your Telegram account.', {
+      phone: 'That is not a Nigerian mobile number.',
+    })
+  }
   try {
     const [row] = await ctx.db
       .update(users)
