@@ -6,9 +6,9 @@
 @layer base {
   :root {
     color-scheme: dark;
-    /* Telegram safe areas (set by the Telegram script on Bot API 8+; 0 elsewhere) */
-    --safe-top: calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px));
-    --safe-bottom: max(var(--tg-safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));
+    /* The phone's notch and home bar (viewport-fit=cover): an installed app on iOS draws under the status bar otherwise */
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
     --tabbar-height: 72px;
   }
 
@@ -62,6 +62,15 @@
   input::placeholder,
   textarea::placeholder {
     color: var(--color-haze);
+  }
+
+  /* Phones: 16px text in form fields, or iOS Safari zooms the page on every focus (pinch zoom stays allowed) */
+  @media (pointer: coarse) {
+    input,
+    select,
+    textarea {
+      font-size: max(16px, 1em);
+    }
   }
 
   :focus-visible {
@@ -245,4 +254,52 @@ html[data-lite] [data-orbs] > * {
   .admin-sheet {
     animation: none;
   }
+}
+
+/* Toasts and field messages: CSS entrances, so screens that use them need no animation library */
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-16px) scale(0.95);
+  }
+}
+@keyframes field-msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.toast-in {
+  animation: toast-in 280ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+.field-msg-in {
+  animation: field-msg-in 180ms ease-out both;
+}
+
+/* Splash: the mark lands and the wordmark letters rise, in CSS only (the splash is part of the first paint) */
+@keyframes splash-mark {
+  0% {
+    opacity: 0;
+    transform: scale(0.3) rotate(-30deg);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.15) rotate(6deg);
+  }
+  100% {
+    transform: scale(1) rotate(0);
+  }
+}
+@keyframes splash-letter {
+  from {
+    opacity: 0;
+    transform: translateY(30px) rotate(-8deg);
+  }
+}
+.splash-mark {
+  animation: splash-mark 900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.splash-letter {
+  display: inline-block;
+  animation: splash-letter 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
 }

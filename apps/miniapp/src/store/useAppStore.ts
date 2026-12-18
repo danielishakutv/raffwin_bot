@@ -1,13 +1,22 @@
 /**
  * Client state. Data comes from the API layer (src/api) and is cached here;
- * only user settings are persisted by the store itself. Replacing the mock
- * API with real endpoints does not change this file.
+ * only user settings are persisted by the store itself.
+ *
+ * Signing in (docs/WEB-APP-SPEC.md 5.1): `auth` is 'unknown' until boot has
+ * decided, then 'signed_in' or 'signed_out'. A visitor who never signed in
+ * (no raffwin.signed_in flag) is signed out at once, with no request. A
+ * refused refresh signs the player out (api/session.ts onSessionEnded); a
+ * network problem does not: boot keeps the session, shows the error and tries
+ * again with back-off.
  */
 import { useMemo } from 'react'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { defaultFeatures, FEATURE_KEYS, type FeatureMap } from '@raffwin/shared'
 import * as api from '@/api'
+import { ApiError } from '@/api/errors'
+import { isSignedOutError, onSessionEnded, refreshWorthTrying } from '@/api/session'
+import type { EnterRaffleResponse, RedeemVoucherResponse, SendRaffsRequest } from '@/api/types'
 import type {
   Bootstrap,
   LiveSnapshot,
@@ -22,11 +31,17 @@ import type {
   VerificationStatus,
   WinnerSlot,
 } from '@/data/types'
-import { bumpDemoRate, isRateValid, type RateQuote } from '@/services/rates'
+import { hasTelegramInitData, prepareLaunchUrl, takeTelegramInitData } from '@/services/launch'
+import { isRateValid, type RateQuote } from '@/services/rates'
 import { sound } from '@/services/sound'
 import { useToast } from '@/components/ui/toastStore'
 
 export type RateStatus = 'idle' | 'loading' | 'ready' | 'expired' | 'error'
+
+/** unknown: boot has not decided yet (the splash shows); then signed in or signed out */
+export type AuthStatus = 'unknown' | 'signed_in' | 'signed_out'
+/** Why the player is signed out: they pressed Sign out, or the server ended the session */
+export type SignOutReason = 'user' | 'expired'
 
 export interface Settings {
   muted: boolean
@@ -37,8 +52,19 @@ export interface Settings {
 }
 
 export interface AppState {
+  auth: AuthStatus
+  /** Set when the player became signed out during this visit; null on a fresh signed-out open */
+  signOutReason: SignOutReason | null
+  /**
+   * A sentence for the sign-in or sign-up screen from a refused Telegram
+   * sign-in (an unknown Telegram user, or an account that already has a
+   * password). The screen shows it once and clears it (clearAuthNotice).
+   */
+  authNotice: string | null
+  /** True once the signed-in player's data (bootstrap) is loaded */
   booted: boolean
   booting: boolean
+  /** Why boot could not finish (offline, server trouble); boot retries by itself */
   bootError: string | null
   /** Why live updates are paused (shown in the app), or null while they flow */
   liveError: string | null
@@ -57,8 +83,18 @@ export interface AppState {
   welcomeBack: { raffs: number } | null
   /** Daily streak (feature daily_streak); null until loaded */
   streak: StreakState | null
+  /** Unread inbox messages, from every live poll (0 until the API reports it) */
+  unreadInbox: number
 
+  /** Decides signed in or out and loads the player's data. Safe to call again (does nothing while running). */
   boot: () => Promise<void>
+  /** After a sign-in route opened a session (api/auth.ts adopted it): load the player's data */
+  afterSignIn: () => Promise<void>
+  /** The server ended the session (refresh refused): forget the player, go to sign-in */
+  sessionEnded: () => void
+  clearAuthNotice: () => void
+  /** The inbox screen read messages: the bell follows at once, without waiting for the next poll */
+  setUnreadInbox: (unread: number) => void
   /** Merges a polled snapshot; fetches full data only for what it shows has changed */
   applyLive: (live: LiveSnapshot) => Promise<void>
   /** Full reload of everything (used when the app comes back to the foreground) */
@@ -71,30 +107,38 @@ export interface AppState {
   refreshRate: () => Promise<void>
   /** Called every second by the rate lifecycle hook. */
   tickRate: (now: number) => void
-  /** Demo control: expire the current quote so a new one is fetched. */
+  /** Retiring (demo control): fetches the quote again */
   expireRateNow: () => void
   refreshRaffles: () => Promise<void>
   /** idempotencyKey: one per confirmation, reused on retry, so a lost reply never makes a second entry */
-  enterRaffle: (raffleId: string, qty: number, idempotencyKey: string, priceRaffs?: number) => Promise<api.EnterRaffleResponse>
+  enterRaffle: (raffleId: string, qty: number, idempotencyKey: string, priceRaffs?: number) => Promise<EnterRaffleResponse>
+  /** Retiring (demo only): draws run on the server */
   drawRaffle: (raffleId: string) => Promise<{ raffle: Raffle; youWon: boolean }>
   /** Wallet > Redeem a code */
-  redeemVoucher: (code: string) => Promise<api.RedeemVoucherResponse>
-  updateProfile: (patch: Partial<Pick<Profile, 'fullName' | 'phone' | 'email' | 'username'>>) => Promise<void>
+  redeemVoucher: (code: string) => Promise<RedeemVoucherResponse>
+  /** Name and username only; phone and email change through the code flow (api/account.ts) */
+  updateProfile: (patch: Partial<Pick<Profile, 'fullName' | 'username'>>) => Promise<void>
   updateContactPrefs: (prefs: ContactPrefs) => Promise<void>
-  /** Saves the phone from a Telegram contact share (demo: a typed number) */
+  /** Retiring: saves the phone from a Telegram contact share */
   savePhone: (contactProof: string) => Promise<Profile>
-  /** Re-reads the profile (after the player shared their phone in the bot chat) */
+  /** Re-reads the profile (after a contact change, a first password, and so on) */
   refreshProfile: () => Promise<Profile>
+  /** Puts a profile the API answered with into the store (e.g. api.verifyContactChange) */
+  setProfile: (profile: Profile) => void
   setReminders: (on: boolean) => Promise<void>
   loadStreak: () => Promise<StreakState>
   claimStreak: () => Promise<{ raffs: number; state: StreakState }>
   /** idempotencyKey: one per confirmation, reused on retry, so a lost reply never sends twice */
-  sendRaffs: (req: api.SendRaffsRequest) => Promise<TransferResult>
-  /** Demo control: what a super admin's feature switch does */
+  sendRaffs: (req: SendRaffsRequest) => Promise<TransferResult>
+  /** Retiring (demo control) */
   setDemoFeature: (key: keyof FeatureMap, on: boolean) => Promise<void>
+  /** Retiring (demo control) */
   submitVerification: (input: { idImage: string; selfieImage: string }) => Promise<void>
+  /** Retiring (demo control) */
   setVerificationStatus: (status: VerificationStatus) => Promise<void>
+  /** Retiring (demo control) */
   resetDemo: () => Promise<void>
+  /** Signs out on the server and here; the router then shows the landing page */
   signOut: () => Promise<void>
   setMuted: (muted: boolean) => void
   setMusic: (music: boolean) => void
@@ -131,9 +175,60 @@ function fromBootstrap(data: Bootstrap, current: AppState) {
 /** Raffle content versions from the previous live poll (null until the first one) */
 let liveVersions: Map<string, string> | null = null
 
+/** Boot retries after a network or server problem: 2 s, 4 s, 8 s ... up to a minute */
+const BOOT_RETRY_FIRST_MS = 2000
+const BOOT_RETRY_MAX_MS = 60_000
+let bootRetryTimer: number | undefined
+let bootFailures = 0
+/** Telegram's initData from the address, held until /auth/telegram has given a definite answer */
+let telegramInitData: string | null | undefined
+/** While the player's own sign-out runs, a refused refresh is not "the session ended" */
+let signingOut = false
+
+/**
+ * Signed out from the first render when there is nothing to try (no signed-in
+ * flag, not opened inside Telegram), so the landing page paints at once instead
+ * of a splash. The address is read first: the store can load before main.tsx runs.
+ */
+function initialAuth(): AuthStatus {
+  prepareLaunchUrl()
+  return hasTelegramInitData() || refreshWorthTrying() ? 'unknown' : 'signed_out'
+}
+
+function demoOnly(what: string): never {
+  throw new ApiError('NOT_READY', `${what} was part of the demo and is not available.`)
+}
+
+/** Everything a signed-out visitor must not see from the previous player */
+function signedOutData() {
+  liveVersions = null
+  return {
+    auth: 'signed_out' as AuthStatus,
+    booted: false,
+    booting: false,
+    bootError: null,
+    liveError: null,
+    profile: null,
+    onboardingComplete: false,
+    balance: 0,
+    raffles: [],
+    entries: [],
+    transactions: [],
+    rate: null,
+    rateStatus: 'idle' as RateStatus,
+    features: defaultFeatures(),
+    welcomeBack: null,
+    streak: null,
+    unreadInbox: 0,
+  }
+}
+
 export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
+      auth: initialAuth(),
+      signOutReason: null,
+      authNotice: null,
       booted: false,
       booting: false,
       bootError: null,
@@ -150,9 +245,11 @@ export const useAppStore = create<AppState>()(
       features: defaultFeatures(),
       welcomeBack: null,
       streak: null,
+      unreadInbox: 0,
 
       async applyLive(live) {
         const { raffles, balance, features } = get()
+        if (typeof live.unreadInbox === 'number' && live.unreadInbox !== get().unreadInbox) set({ unreadInbox: live.unreadInbox })
         // A feature switched on or off shows or hides its screens within seconds
         if (live.features && !sameFeatures(live.features, features)) {
           set({ features: live.features, ...(live.features.daily_streak ? {} : { streak: null }) })
@@ -226,13 +323,65 @@ export const useAppStore = create<AppState>()(
 
       async boot() {
         if (get().booting) return
+        window.clearTimeout(bootRetryTimer)
         set({ booting: true, bootError: null })
         try {
+          // Opened inside Telegram (#tgWebAppData): legacy accounts sign in with it (spec 1.5.3)
+          if (telegramInitData === undefined) telegramInitData = takeTelegramInitData()
+          if (telegramInitData) {
+            try {
+              await api.signInWithTelegram(telegramInitData)
+              telegramInitData = null
+            } catch (error) {
+              if (!(error instanceof ApiError) || error.code === 'SERVER_ERROR' || error.code === 'RATE_LIMITED') throw error
+              // A definite no (unknown Telegram user, or the account has a password): say why on the sign-in screens
+              telegramInitData = null
+              set({ authNotice: error.message })
+            }
+          }
+          // Never signed in on this browser: nothing to ask the server
+          if (!refreshWorthTrying()) {
+            set({ ...signedOutData(), signOutReason: get().signOutReason })
+            return
+          }
+          // call() refreshes the access token from the cookie first
           const data = await api.getBootstrap()
-          set({ ...fromBootstrap(data, get()), booted: true, booting: false })
+          bootFailures = 0
+          set({ ...fromBootstrap(data, get()), auth: 'signed_in', booted: true, booting: false, bootError: null })
         } catch (error) {
-          set({ booting: false, bootError: error instanceof Error ? error.message : 'Could not load the app.' })
+          if (isSignedOutError(error)) {
+            set({ ...signedOutData(), signOutReason: get().auth === 'signed_in' ? 'expired' : get().signOutReason })
+            return
+          }
+          // Offline, 429, 403 or 5xx: keep the session, say so, try again later (spec 8.1.4)
+          console.warn('[boot] could not load; retrying', error)
+          bootFailures += 1
+          const wait = Math.min(BOOT_RETRY_MAX_MS, BOOT_RETRY_FIRST_MS * 2 ** (bootFailures - 1))
+          set({ booting: false, bootError: error instanceof Error ? error.message : 'Could not load Raffle Win.' })
+          bootRetryTimer = window.setTimeout(() => void get().boot(), wait)
         }
+      },
+
+      async afterSignIn() {
+        set({ auth: 'signed_in', signOutReason: null, authNotice: null, booted: false })
+        bootFailures = 0
+        await get().boot()
+      },
+
+      sessionEnded() {
+        if (signingOut) return
+        const wasSignedIn = get().auth === 'signed_in'
+        window.clearTimeout(bootRetryTimer)
+        set({ ...signedOutData(), signOutReason: wasSignedIn ? 'expired' : get().signOutReason })
+        if (wasSignedIn) useToast.getState().show('You were signed out. Sign in again to carry on.', 'info')
+      },
+
+      clearAuthNotice() {
+        if (get().authNotice !== null) set({ authNotice: null })
+      },
+
+      setUnreadInbox(unread) {
+        set({ unreadInbox: Math.max(0, unread) })
       },
 
       async saveKyc(input) {
@@ -277,10 +426,6 @@ export const useAppStore = create<AppState>()(
       },
 
       expireRateNow() {
-        bumpDemoRate()
-        const { rate } = get()
-        if (rate) set({ rate: { ...rate, expiresAt: Date.now() } })
-        set({ rateStatus: 'expired' })
         void get().refreshRate()
       },
 
@@ -300,15 +445,8 @@ export const useAppStore = create<AppState>()(
         return res
       },
 
-      async drawRaffle(raffleId) {
-        const res = await api.drawRaffle(raffleId)
-        const transactions = await api.getTransactions()
-        set((s) => ({
-          balance: res.balance,
-          raffles: s.raffles.map((r) => (r.id === res.raffle.id ? res.raffle : r)),
-          transactions,
-        }))
-        return { raffle: res.raffle, youWon: res.youWon }
+      async drawRaffle() {
+        return demoOnly('Drawing in the app')
       },
 
       async redeemVoucher(code) {
@@ -323,6 +461,10 @@ export const useAppStore = create<AppState>()(
 
       async updateProfile(patch) {
         const profile = await api.updateProfile(patch)
+        set({ profile })
+      },
+
+      setProfile(profile) {
         set({ profile })
       },
 
@@ -384,30 +526,32 @@ export const useAppStore = create<AppState>()(
         return res
       },
 
-      async setDemoFeature(key, on) {
-        const features = await api.setDemoFeature(key, on)
-        set({ features, ...(features.daily_streak ? {} : { streak: null }) })
+      async setDemoFeature() {
+        return demoOnly('Switching features')
       },
 
-      async submitVerification(input) {
-        const profile = await api.submitVerification(input)
-        set({ profile })
+      async submitVerification() {
+        return demoOnly('Identity verification')
       },
 
-      async setVerificationStatus(status) {
-        const profile = await api.setVerificationStatus(status)
-        set({ profile })
+      async setVerificationStatus() {
+        return demoOnly('The verification switch')
       },
 
       async resetDemo() {
-        const data = await api.resetDemo()
-        set({ ...fromBootstrap(data, get()), streak: null, settings: { ...get().settings, swipeHintSeen: false } })
+        return demoOnly('Resetting demo data')
       },
 
       async signOut() {
-        await api.signOut()
-        const data = await api.getBootstrap()
-        set({ ...fromBootstrap(data, get()), streak: null, welcomeBack: null })
+        signingOut = true
+        window.clearTimeout(bootRetryTimer)
+        try {
+          // Never rejects: whatever the server says, this device is signed out
+          await api.signOut()
+        } finally {
+          signingOut = false
+          set({ ...signedOutData(), signOutReason: 'user', authNotice: null })
+        }
       },
 
       setMuted(muted) {
@@ -465,4 +609,15 @@ export function useMyWins(): Win[] {
   const raffles = useAppStore((s) => s.raffles)
   const username = useAppStore((s) => s.profile?.username ?? null)
   return useMemo(() => getMyWins(raffles, username), [raffles, username])
+}
+
+/* The server ended the session (a refused refresh, from any request): sign out here too */
+onSessionEnded(() => useAppStore.getState().sessionEnded())
+
+/* Back online while boot is waiting to retry: try at once instead of waiting out the back-off */
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    const { bootError, booting, boot } = useAppStore.getState()
+    if (bootError && !booting) void boot()
+  })
 }

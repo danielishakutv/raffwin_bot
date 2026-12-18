@@ -5,8 +5,7 @@
  * Visits are counted by the server when the app opens, not here.
  */
 import { SCREENS, type ClientEvent, type ScreenName } from '@raffwin/shared'
-import { usingRealApi } from '@/api'
-import { call } from '@/api/session'
+import { call, refreshWorthTrying } from '@/api/session'
 
 const FLUSH_MS = 8_000
 const FLUSH_AT = 20
@@ -47,7 +46,8 @@ function schedule() {
 }
 
 export function track(event: ClientEvent): void {
-  if (!usingRealApi) return
+  // Signed-out visitors are not tracked: the events route needs a session
+  if (!refreshWorthTrying()) return
   queue.push(event)
   if (queue.length > MAX_QUEUE) queue = queue.slice(-MAX_QUEUE)
   if (queue.length >= FLUSH_AT) void flush()
@@ -75,7 +75,7 @@ export function trackScreen(pathname: string): void {
 }
 
 if (typeof document !== 'undefined') {
-  // Send what is queued when the player leaves or Telegram hides the app
+  // Send what is queued when the player leaves or the app goes to the background
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') void flush()
   })

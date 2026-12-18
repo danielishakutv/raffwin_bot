@@ -2,7 +2,7 @@
   "name": "@raffwin/miniapp",
   "private": true,
   "version": "0.1.0",
-  "description": "Raffle Win - gamified raffle Telegram Mini App",
+  "description": "Raffle Win - the player web app (installable PWA) and the admin",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,13 +10,16 @@
     "build:staging": "tsc -b && vite build --mode staging",
     "preview": "vite preview",
     "typecheck": "tsc -b",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "size": "node scripts/size.mjs",
+    "icons": "node scripts/make-icons.mjs"
   },
   "dependencies": {
     "@raffwin/shared": "workspace:*",
     "canvas-confetti": "1.9.4",
     "framer-motion": "12.43.0",
     "lucide-react": "0.545.0",
+    "qrcode-generator": "2.0.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-router-dom": "7.18.4",
@@ -37,7 +40,9 @@
     "tailwindcss": "4.3.3",
     "typescript": "5.9.3",
     "typescript-eslint": "8.71.2",
-    "vite": "7.3.7"
+    "vite": "7.3.7",
+    "vite-plugin-pwa": "2.0.0",
+    "workbox-window": "7.4.1"
   },
   "engines": {
     "node": ">=22"

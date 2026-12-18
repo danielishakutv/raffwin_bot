@@ -1,8 +1,14 @@
 /**
- * Thin, typed wrapper around the Telegram Mini App bridge (window.Telegram.WebApp).
- * The bridge script is loaded in index.html. Everything here degrades to a
- * no-op outside Telegram so the dev bypass keeps working in a plain browser.
+ * RETIRING: a no-op shim. Raffle Win is a web app now; index.html loads no
+ * Telegram script, so there is never a Telegram bridge to talk to.
+ *
+ * It keeps the old exports (docs/WEB-APP-SPEC.md 8.6) only so screens that are
+ * not converted yet still compile: getWebApp() is always null,
+ * isInsideTelegram() always false, requestContact() always 'unsupported'.
+ * New code uses services/platform.ts. A page opened inside Telegram is
+ * recognised by its #tgWebAppData fragment instead (services/launch.ts).
  */
+import { openExternal as openExternalLink } from './platform'
 
 export interface TelegramThemeParams {
   bg_color?: string
@@ -23,20 +29,14 @@ export interface TelegramUser {
   photo_url?: string
 }
 
-interface HapticFeedback {
-  impactOccurred(style: 'light' | 'medium' | 'heavy' | 'rigid' | 'soft'): void
-  notificationOccurred(type: 'error' | 'success' | 'warning'): void
-  selectionChanged(): void
+/** Storage calls the admin client still names; never available in the web build */
+export interface SecureStorage {
+  setItem(key: string, value: string, callback?: (error: string | null, stored?: boolean) => void): void
+  getItem(key: string, callback: (error: string | null, value?: string | null, canRestore?: boolean) => void): void
+  removeItem(key: string, callback?: (error: string | null, removed?: boolean) => void): void
 }
 
-interface BackButton {
-  isVisible: boolean
-  show(): void
-  hide(): void
-  onClick(cb: () => void): void
-  offClick(cb: () => void): void
-}
-
+/** The shape the old code was written against. Nothing in the web build ever provides one. */
 export interface TelegramWebApp {
   initData: string
   initDataUnsafe: { user?: TelegramUser; start_param?: string }
@@ -44,122 +44,49 @@ export interface TelegramWebApp {
   platform: string
   colorScheme: 'light' | 'dark'
   themeParams: TelegramThemeParams
-  isExpanded: boolean
-  viewportHeight: number
-  viewportStableHeight: number
-  ready(): void
-  expand(): void
   close(): void
-  setHeaderColor(color: string): void
-  setBackgroundColor(color: string): void
-  setBottomBarColor?(color: string): void
-  enableClosingConfirmation(): void
-  disableVerticalSwipes?(): void
   openLink(url: string): void
   openTelegramLink(url: string): void
-  HapticFeedback?: HapticFeedback
-  BackButton?: BackButton
   isVersionAtLeast?(version: string): boolean
-  /** Bot API 6.9+. Asks the user to share their own phone number with the bot. */
-  requestContact?(callback: (shared: boolean, result?: RequestContactResult) => void): void
   SecureStorage?: SecureStorage
-  /** Bot API 9.0+: per-bot storage on the device, also in desktop apps (same calls as SecureStorage, not encrypted) */
   DeviceStorage?: SecureStorage
+  BackButton?: { show(): void; hide(): void; onClick(cb: () => void): void; offClick(cb: () => void): void }
+  HapticFeedback?: unknown
   onEvent(event: string, cb: () => void): void
   offEvent(event: string, cb: () => void): void
-}
-
-/**
- * Bot API 9.0+: per-bot storage in the phone's Keychain / Keystore. Clients
- * without it (older apps, some desktops) report an error in the callback.
- */
-export interface SecureStorage {
-  setItem(key: string, value: string, callback?: (error: string | null, stored?: boolean) => void): void
-  getItem(key: string, callback: (error: string | null, value?: string | null, canRestore?: boolean) => void): void
-  removeItem(key: string, callback?: (error: string | null, removed?: boolean) => void): void
-}
-
-interface RequestContactResult {
-  status: 'sent' | 'cancelled'
-  /** Signed query string (contact, auth_date, hash): what the API verifies */
-  response?: string
-  /** The same data, parsed but unverified: display only */
-  responseUnsafe?: { contact?: { phone_number?: string; user_id?: number } }
-}
-
-declare global {
-  interface Window {
-    Telegram?: { WebApp?: TelegramWebApp }
-  }
 }
 
 export type ContactShare =
   | { status: 'shared'; proof: string; phone: string }
   | { status: 'cancelled' }
-  /** The Telegram app is too old for requestContact, or we are outside Telegram */
+  /** Always the answer now: there is no Telegram to share a contact from */
   | { status: 'unsupported' }
-  /** Telegram said "sent" but returned no signed response */
   | { status: 'no_proof' }
 
-/** Asks Telegram for the user's own verified number. Never rejects. */
+/** Always 'unsupported': the web adds a phone with a code (api/account.ts startContactChange) */
 export function requestContact(): Promise<ContactShare> {
-  const wa = getWebApp()
-  if (!wa?.requestContact || !(wa.isVersionAtLeast?.('6.9') ?? false)) {
-    return Promise.resolve({ status: 'unsupported' })
-  }
-  return new Promise((resolve) => {
-    try {
-      wa.requestContact?.((shared, result) => {
-        if (!shared || result?.status !== 'sent') return resolve({ status: 'cancelled' })
-        if (!result.response) return resolve({ status: 'no_proof' })
-        resolve({ status: 'shared', proof: result.response, phone: result.responseUnsafe?.contact?.phone_number ?? '' })
-      })
-    } catch (error) {
-      console.warn('[telegram] requestContact failed', error)
-      resolve({ status: 'unsupported' })
-    }
-  })
+  return Promise.resolve({ status: 'unsupported' })
 }
 
+/** Always null in the web build */
 export function getWebApp(): TelegramWebApp | null {
-  return typeof window !== 'undefined' ? (window.Telegram?.WebApp ?? null) : null
+  return null
 }
 
-/** True only when the page was opened by a Telegram client (initData present). */
+/** Always false in the web build */
 export function isInsideTelegram(): boolean {
-  const wa = getWebApp()
-  return !!wa && typeof wa.initData === 'string' && wa.initData.length > 0
+  return false
 }
 
+/** Always null in the web build */
 export function getTelegramUser(): TelegramUser | null {
-  return getWebApp()?.initDataUnsafe?.user ?? null
+  return null
 }
 
-const BRAND_BG = '#140c33'
+/** Nothing to set up: the theme colour is in index.html and the web manifest */
+export function initTelegram(): void {}
 
-/** Call once on boot. Safe to call outside Telegram. */
-export function initTelegram(): void {
-  const wa = getWebApp()
-  if (!wa) return
-  try {
-    wa.ready()
-    wa.expand()
-    const atLeast = (v: string) => wa.isVersionAtLeast?.(v) ?? false
-    if (atLeast('6.1')) {
-      wa.setHeaderColor(BRAND_BG)
-      wa.setBackgroundColor(BRAND_BG)
-    }
-    if (atLeast('7.10')) wa.setBottomBarColor?.(BRAND_BG)
-    // Stops a vertical drag on the card deck from minimising the Mini App.
-    if (atLeast('7.7')) wa.disableVerticalSwipes?.()
-  } catch (error) {
-    console.warn('[telegram] init failed', error)
-  }
-}
-
+/** Opens a link in a new tab (services/platform.ts) */
 export function openExternal(url: string): void {
-  const wa = getWebApp()
-  if (wa && url.startsWith('https://t.me/')) wa.openTelegramLink(url)
-  else if (wa) wa.openLink(url)
-  else window.open(url, '_blank', 'noopener')
+  openExternalLink(url)
 }

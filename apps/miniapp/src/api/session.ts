@@ -1,70 +1,140 @@
 /**
- * Talks to the Raffle Win API with a session: the access token lives in
- * memory, the refresh token in localStorage so a reload inside Telegram does
- * not need fresh initData.
+ * The player's session on the web (docs/WEB-APP-SPEC.md 1.2, 5.1 and 8.1.4).
  *
- * On AUTH_EXPIRED the request is retried once after a refresh; if the refresh
- * fails the session is rebuilt from Telegram's initData. Refreshes are
- * single-flight: two parallel refreshes would look like token theft to the
- * server and revoke the session.
+ * - The access token (15 minutes) lives in memory only.
+ * - The refresh token lives in the httpOnly cookie rw_rt, which no script can
+ *   read. Refresh and logout send it with credentials 'same-origin' and the
+ *   header X-Raffwin: 1, which a cross-site form cannot set.
+ * - A localStorage flag (raffwin.signed_in) says whether a refresh is worth
+ *   trying, so a visitor who never signed in costs no request at all.
+ * - Refreshes are single-flight inside the tab, and across tabs (and an
+ *   installed PWA next to a browser tab) they queue on the Web Lock
+ *   'raffwin-refresh', so two tabs never present the same cookie at once.
+ *   Browsers without Web Locks fall back to the in-tab single flight; the
+ *   server's 30 second rotation grace covers the rare race that is left.
+ * - Only 401 AUTH_INVALID or AUTH_EXPIRED from refresh ends the session. A
+ *   network error, a 429, a 403 or a 5xx keeps the flag: the store shows the
+ *   offline banner and retries with back-off.
  */
-import { isApiErrorCode, type ApiErrorBody } from '@raffwin/shared'
+import { CSRF_HEADER, CSRF_HEADER_VALUE, isApiErrorCode, SIGNED_IN_FLAG, type ApiErrorBody, type AuthSession } from '@raffwin/shared'
 import { env } from '@/services/env'
-import { getWebApp } from '@/services/telegram'
 import { ApiError } from './errors'
 
-interface Tokens {
-  accessToken: string
-  accessTokenExpiresAt: number
-  refreshToken: string
-  refreshTokenExpiresAt: number
+/** A request that has not answered in this long is given up on, so a button never spins for ever */
+const REQUEST_TIMEOUT_MS = 20_000
+/** Renew an access token this long before it runs out */
+const RENEW_MARGIN_MS = 15_000
+const REFRESH_LOCK = 'raffwin-refresh'
+
+let access: { token: string; expiresAt: number } | null = null
+let renewing: Promise<string> | null = null
+
+/* Session ended (refresh refused) ----------------------------------------------- */
+
+const endedListeners = new Set<() => void>()
+
+/**
+ * Called when the server refuses the session (refresh answered AUTH_INVALID or
+ * AUTH_EXPIRED). The store listens and goes to the signed-out state. Not called
+ * for a sign-out the player asked for.
+ */
+export function onSessionEnded(listener: () => void): () => void {
+  endedListeners.add(listener)
+  return () => endedListeners.delete(listener)
 }
 
-const STORE_KEY = 'raffwin.session.v1'
-let access: { token: string; expiresAt: number } | null = null
-let renewing: Promise<void> | null = null
+function sessionEnded(): void {
+  clearSession()
+  for (const listener of endedListeners) {
+    try {
+      listener()
+    } catch (error) {
+      console.error('[session] a session-ended listener failed', error)
+    }
+  }
+}
 
-function readRefresh(): { token: string; expiresAt: number } | null {
+/* The signed-in flag ------------------------------------------------------------- */
+
+/** true or false from storage; null when storage cannot be read (blocked cookies or private mode) */
+function readFlag(): boolean | null {
   try {
-    const raw = localStorage.getItem(STORE_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as { token?: unknown; expiresAt?: unknown }
-    if (typeof parsed.token !== 'string' || typeof parsed.expiresAt !== 'number') return null
-    return parsed.expiresAt > Date.now() ? { token: parsed.token, expiresAt: parsed.expiresAt } : null
+    return localStorage.getItem(SIGNED_IN_FLAG) === '1'
   } catch (error) {
-    console.warn('[session] stored session unreadable, starting a new one', error)
+    console.warn('[session] cannot read the signed-in flag; a refresh will be tried', error)
     return null
   }
 }
 
-function store(tokens: Tokens): void {
-  access = { token: tokens.accessToken, expiresAt: tokens.accessTokenExpiresAt }
+function writeFlag(on: boolean): void {
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ token: tokens.refreshToken, expiresAt: tokens.refreshTokenExpiresAt }))
+    if (on) localStorage.setItem(SIGNED_IN_FLAG, '1')
+    else localStorage.removeItem(SIGNED_IN_FLAG)
   } catch (error) {
-    // Storage blocked: the session still works until the app is closed
-    console.warn('[session] could not persist the refresh token', error)
+    // Storage blocked: this tab still works; a reload will simply try a refresh
+    console.warn('[session] cannot store the signed-in flag', error)
   }
 }
 
+/** Whether a refresh is worth trying: the flag is set, or storage could not say. */
+export function refreshWorthTrying(): boolean {
+  return access !== null || readFlag() !== false
+}
+
+/** True while this tab holds an access token (it may still need renewing) */
+export function hasAccessToken(): boolean {
+  return access !== null
+}
+
+/** Takes the session a sign-in route answered with. The refresh token came in the same response's Set-Cookie. */
+export function adoptSession(session: AuthSession): void {
+  access = { token: session.accessToken, expiresAt: session.accessTokenExpiresAt }
+  writeFlag(true)
+}
+
+/** Forgets the session in this browser (the cookie itself can only be cleared by the server) */
 export function clearSession(): void {
   access = null
-  try {
-    localStorage.removeItem(STORE_KEY)
-  } catch (error) {
-    console.warn('[session] could not clear the stored session', error)
-  }
+  writeFlag(false)
 }
 
-async function send(path: string, init: RequestInit & { token?: string } = {}): Promise<Response> {
-  const headers = new Headers(init.headers)
+/** The refusals that mean "this session is over", from refresh or from any authed route */
+export function isSignedOutError(error: unknown): error is ApiError {
+  return error instanceof ApiError && (error.code === 'AUTH_INVALID' || error.code === 'AUTH_EXPIRED')
+}
+
+/* Transport ---------------------------------------------------------------------- */
+
+interface SendInit {
+  method: string
+  body?: unknown
+  token?: string
+}
+
+async function send(path: string, init: SendInit): Promise<Response> {
+  const headers = new Headers({ [CSRF_HEADER]: CSRF_HEADER_VALUE })
   if (init.body !== undefined) headers.set('content-type', 'application/json')
   if (init.token) headers.set('authorization', `Bearer ${init.token}`)
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
   try {
-    return await fetch(`${env.apiUrl}${path}`, { ...init, headers })
+    return await fetch(`${env.apiUrl}${path}`, {
+      method: init.method,
+      headers,
+      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      // The refresh cookie travels on our own origin only (the API is under /api on the same host)
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
   } catch (error) {
+    if (controller.signal.aborted) {
+      console.warn('[api] no answer in time', path)
+      throw new ApiError('SERVER_ERROR', 'Raffle Win is taking too long to answer. Check your connection and try again.')
+    }
     console.warn('[api] network error', path, error)
     throw new ApiError('SERVER_ERROR', 'Could not reach Raffle Win. Check your connection and try again.')
+  } finally {
+    window.clearTimeout(timer)
   }
 }
 
@@ -74,8 +144,9 @@ async function parse<T>(res: Response): Promise<T> {
   let body: unknown = null
   try {
     body = text ? JSON.parse(text) : null
-  } catch {
-    throw new ApiError('SERVER_ERROR', `Raffle Win sent an unreadable reply (HTTP ${res.status}).`)
+  } catch (error) {
+    console.warn('[api] unreadable reply', res.status, error)
+    throw new ApiError('SERVER_ERROR', `Raffle Win sent an unreadable reply (HTTP ${res.status}). Please try again.`)
   }
   if (res.ok) return body as T
   const err = (body as Partial<ApiErrorBody> | null)?.error
@@ -85,52 +156,91 @@ async function parse<T>(res: Response): Promise<T> {
   throw new ApiError('SERVER_ERROR', `Raffle Win had a problem (HTTP ${res.status}). Please try again.`)
 }
 
-async function loginWithInitData(): Promise<void> {
-  const initData = getWebApp()?.initData
-  if (!initData) {
-    throw new ApiError('AUTH_INVALID', 'Open Raffle Win from the Telegram bot to sign in.')
-  }
-  store(await parse<Tokens>(await send('/v1/auth/telegram', { method: 'POST', body: JSON.stringify({ initData }) })))
-}
+/* Refresh ------------------------------------------------------------------------ */
 
-async function refreshOrLogin(): Promise<void> {
-  const refresh = readRefresh()
-  if (refresh) {
-    try {
-      const res = await send('/v1/auth/refresh', { method: 'POST', body: JSON.stringify({ refreshToken: refresh.token }) })
-      store(await parse<Tokens>(res))
-      return
-    } catch (error) {
-      if (!(error instanceof ApiError) || !['AUTH_INVALID', 'AUTH_EXPIRED'].includes(error.code)) throw error
-      console.info('[session] refresh refused, signing in again with Telegram', error.code)
-      clearSession()
+async function refreshNow(): Promise<string> {
+  const run = async (): Promise<string> => {
+    const session = await parse<AuthSession>(await send('/v1/auth/refresh', { method: 'POST' }))
+    adoptSession(session)
+    return session.accessToken
+  }
+  try {
+    // Across tabs: one refresh at a time, each with the cookie the previous one left
+    if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+      return await navigator.locks.request(REFRESH_LOCK, run)
     }
+    return await run()
+  } catch (error) {
+    if (isSignedOutError(error)) {
+      console.info('[session] refresh refused; signed out', error.code)
+      sessionEnded()
+    }
+    throw error
   }
-  await loginWithInitData()
 }
 
-/** Makes sure a usable access token exists, renewing at most once at a time. */
-async function ensureAccess(force = false): Promise<string> {
-  if (!force && access && access.expiresAt - Date.now() > 15_000) return access.token
+/** Renews the access token now (single flight in this tab). Throws ApiError; AUTH_* means signed out. */
+export function refreshSession(): Promise<string> {
   if (!renewing) {
-    renewing = refreshOrLogin().finally(() => {
+    renewing = refreshNow().finally(() => {
       renewing = null
     })
   }
-  await renewing
-  if (!access) throw new ApiError('AUTH_INVALID', 'Could not sign in. Close Raffle Win and open it again.')
-  return access.token
+  return renewing
 }
 
-/** An authenticated JSON request. */
+/** A usable access token, renewing it first when it is close to running out. */
+async function ensureAccess(): Promise<string> {
+  if (access && access.expiresAt - Date.now() > RENEW_MARGIN_MS) return access.token
+  if (!refreshWorthTrying()) throw new ApiError('AUTH_INVALID', 'Sign in to continue.')
+  return refreshSession()
+}
+
+/* Requests ----------------------------------------------------------------------- */
+
+/** An authenticated JSON request. A refused token is renewed once and the request retried once. */
 export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const init = { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }
   const token = await ensureAccess()
   try {
-    return await parse<T>(await send(path, { ...init, token }))
+    return await parse<T>(await send(path, { method, body, token }))
   } catch (error) {
-    // Expired, or revoked server-side: renew once (refresh, else initData) and retry once
-    if (!(error instanceof ApiError) || (error.code !== 'AUTH_EXPIRED' && error.code !== 'AUTH_INVALID')) throw error
-    return parse<T>(await send(path, { ...init, token: await ensureAccess(true) }))
+    if (!isSignedOutError(error)) throw error
+    // Another request in this tab may already have renewed it; only refresh when ours is still the current one
+    const next = access && access.token !== token ? access.token : await refreshSession()
+    try {
+      return await parse<T>(await send(path, { method, body, token: next }))
+    } catch (retryError) {
+      // A brand-new token refused again: the account itself is no longer allowed in
+      if (isSignedOutError(retryError)) sessionEnded()
+      throw retryError
+    }
+  }
+}
+
+/**
+ * A request without the access token: sign-up, sign-in, codes, reset, claim and
+ * the public routes. A sign-in route's Set-Cookie still lands, because the
+ * request is same-origin.
+ */
+export async function publicCall<T>(method: string, path: string, body?: unknown): Promise<T> {
+  return parse<T>(await send(path, { method, body }))
+}
+
+/**
+ * Signs out on the server (the cookie is revoked and cleared there), then
+ * forgets the session here whatever the answer, so the player is never left
+ * signed in on this device after pressing Sign out.
+ */
+export async function endSession(): Promise<void> {
+  try {
+    const token = access && access.expiresAt > Date.now() ? access.token : await refreshSession().catch((error: unknown) => {
+      console.warn('[session] could not renew before signing out; signing out on this device only', error)
+      return undefined
+    })
+    if (token) await parse<void>(await send('/v1/auth/logout', { method: 'POST', token }))
+  } catch (error) {
+    console.warn('[session] the server did not confirm the sign-out; signed out on this device', error)
+  } finally {
+    clearSession()
   }
 }

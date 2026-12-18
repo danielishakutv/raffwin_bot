@@ -1,7 +1,11 @@
 /**
- * Real API client. Same signatures as mock.ts, so the store cannot tell them
- * apart. Endpoints that arrive in later milestones refuse with NOT_READY and
- * say so, rather than pretending to work.
+ * The player routes that existed before the web build (bootstrap, raffles,
+ * wallet, profile, streak, transfers, referrals). The web-only routes are in
+ * auth.ts, account.ts, public.ts, topup.ts and inbox.ts.
+ *
+ * A few functions are kept only so screens not yet converted to the web still
+ * compile (marked "Retiring"); they refuse with NOT_READY and say so, rather
+ * than pretending to work.
  */
 import type {
   Bootstrap,
@@ -25,10 +29,8 @@ import type {
 import type { FeatureMap } from '@raffwin/shared'
 import type { RateQuote } from '@/services/rates'
 import { ApiError } from './errors'
-import type { EnterRaffleRequest, EnterRaffleResponse, RedeemVoucherResponse, SendRaffsRequest } from './mock'
-import { call, clearSession } from './session'
-
-export type { EnterRaffleRequest, EnterRaffleResponse, RedeemVoucherResponse, SendRaffsRequest }
+import { call, endSession } from './session'
+import type { EnterRaffleRequest, EnterRaffleResponse, RedeemVoucherResponse, SendRaffsRequest } from './types'
 
 function notYet(what: string): never {
   throw new ApiError('NOT_READY', `${what} is not switched on yet. It arrives with the next release.`)
@@ -40,16 +42,14 @@ export function getBootstrap(): Promise<Bootstrap> {
   return call<Bootstrap>('GET', '/v1/bootstrap')
 }
 
+/** Retiring: the demo build is gone. Kept so Profile's demo controls compile until they are removed. */
 export async function resetDemo(): Promise<Bootstrap> {
   return notYet('Resetting demo data')
 }
 
-export async function signOut(): Promise<void> {
-  try {
-    await call<void>('POST', '/v1/auth/logout')
-  } finally {
-    clearSession()
-  }
+/** Signs out on the server and forgets the session on this device (see session.ts endSession) */
+export function signOut(): Promise<void> {
+  return endSession()
 }
 
 /* Auth / profile ------------------------------------------------------------ */
@@ -58,7 +58,7 @@ export function checkUsername(username: string): Promise<{ available: boolean }>
   return call('GET', `/v1/username-available?username=${encodeURIComponent(username.trim().toLowerCase())}`)
 }
 
-/** KYC: name, Telegram-verified phone and the nearest motor park (never a house address). */
+/** KYC: name and the nearest motor park (never a house address). The phone is the verified one on the account. */
 export function saveKyc(input: KycInput): Promise<Profile> {
   return call<Profile>('PUT', '/v1/kyc', {
     fullName: input.fullName,
@@ -77,36 +77,39 @@ export function getProfile(): Promise<Profile> {
   return call('GET', '/v1/profile')
 }
 
-export function updateProfile(patch: Partial<Pick<Profile, 'fullName' | 'phone' | 'email' | 'username'>>): Promise<Profile> {
-  if (patch.phone !== undefined) {
-    throw new ApiError('INVALID_INPUT', 'Your phone number is verified by Telegram and cannot be edited here.')
-  }
-  return call('PATCH', '/v1/profile', patch)
+/**
+ * Name and username only. Phone and email change through the code flow in
+ * account.ts (startContactChange, verifyContactChange); the API refuses them here.
+ */
+export function updateProfile(patch: Partial<Pick<Profile, 'fullName' | 'username'>>): Promise<Profile> {
+  return call('PATCH', '/v1/profile', { fullName: patch.fullName, username: patch.username })
 }
 
 export function updateContactPrefs(prefs: ContactPrefs): Promise<Profile> {
   return call('PUT', '/v1/profile/contact-prefs', prefs)
 }
 
-/** The phone alone, from Telegram's signed contact share (the sign-up step, or later). */
+/** Retiring: the phone from Telegram's signed contact share. The web adds a phone with account.ts startContactChange. */
 export function savePhone(contactProof: string): Promise<Profile> {
   return call<Profile>('PUT', '/v1/phone', { contactProof })
 }
 
-/** Whether the bot may send this player reminders and come-back offers. */
+/** Whether this player gets reminders and come-back offers. */
 export function setReminders(on: boolean): Promise<Profile> {
   return call<Profile>('PUT', '/v1/profile/reminders', { on })
 }
 
+/** Retiring: demo-only */
 export async function submitVerification(): Promise<Profile> {
   return notYet('Identity verification')
 }
 
+/** Retiring: demo-only */
 export async function setVerificationStatus(): Promise<Profile> {
   return notYet('The verification demo switch')
 }
 
-/** Demo-only switch; in the real app a super admin switches features in the admin. */
+/** Retiring: demo-only; a super admin switches features in the admin. */
 export async function setDemoFeature(): Promise<FeatureMap> {
   return notYet('The feature demo switch')
 }
@@ -119,12 +122,12 @@ export function getRate(): Promise<RateQuote> {
 
 /* Raffles -------------------------------------------------------------------- */
 
-/** The small snapshot polled every few seconds (counts, balance, raffle states). */
-/** Admin card button: the bot asks this account for the master password in the chat. */
+/** Retiring: the old Admin card asked the bot to start an admin sign-in. The admin lives on its own host now. */
 export function startAdminSignIn(): Promise<{ ok: boolean }> {
   return call('POST', '/v1/admin-signin')
 }
 
+/** The small snapshot polled every few seconds (counts, balance, raffle states, unread inbox). */
 export function getLive(): Promise<LiveSnapshot> {
   return call<LiveSnapshot>('GET', '/v1/live')
 }
@@ -141,6 +144,7 @@ export function enterRaffle(req: EnterRaffleRequest): Promise<EnterRaffleRespons
   return call<EnterRaffleResponse>('POST', '/v1/entries', req)
 }
 
+/** Retiring: draws run on the server; the demo drew in the browser. */
 export async function drawRaffle(): Promise<{ raffle: Raffle; balance: number; youWon: boolean }> {
   return notYet('Draws')
 }
