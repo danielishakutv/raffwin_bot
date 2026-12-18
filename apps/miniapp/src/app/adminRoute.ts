@@ -10,7 +10,7 @@
  * only wraps them; this file is the one place the rule lives.
  */
 import { env } from '@/services/env'
-import { prepareLaunchUrl } from '@/services/launch'
+import { hasLinkToken, prepareLaunchUrl, takeLinkToken } from '@/services/launch'
 
 /** The admin host's origin, or '' when the build names none (or names it wrongly) */
 const adminOrigin: string = (() => {
@@ -44,4 +44,29 @@ export function opensAdmin(): boolean {
 /** The admin host to forward to from the player host, or null when the admin renders in place */
 export function adminHostUrl(): string | null {
   return adminOrigin && !isAdminHost() ? `${adminOrigin}/` : null
+}
+
+/**
+ * Where /admin on the player host forwards to (spec 8.5.1), worked out
+ * without touching the page. A reset link that landed on the player host
+ * (/admin/reset#t=..., made by an API whose ADMIN_APP_URL is unset) keeps
+ * its page and its token: launch.ts already took the token into memory, and
+ * it goes back into a fragment on the admin host, so it never reaches a
+ * server or a log. Anything else goes to the admin's home.
+ */
+export function adminForwardTarget(adminHost: string, pathname: string, linkToken: string | null): string {
+  const home = `${adminHost.replace(/\/+$/, '')}/`
+  // Without a token the reset page still opens there, and says the link is incomplete
+  if (/^\/admin\/reset\/?$/.test(pathname)) return linkToken ? `${home}reset#t=${encodeURIComponent(linkToken)}` : `${home}reset`
+  return home
+}
+
+/**
+ * The address to leave for at once, before any admin code downloads, or null
+ * when this page load renders the admin itself. Uses up the held #t= token.
+ */
+export function adminForwardUrl(): string | null {
+  const host = adminHostUrl()
+  if (!host || !isAdminPath(window.location.pathname)) return null
+  return adminForwardTarget(host, window.location.pathname, hasLinkToken() ? takeLinkToken() : null)
 }
