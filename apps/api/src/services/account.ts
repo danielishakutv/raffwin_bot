@@ -175,9 +175,11 @@ export async function savePhone(ctx: AppContext, user: UserRow, contactProof: st
  */
 export async function saveKyc(ctx: AppContext, user: UserRow, body: KycBody, meta: RequestMeta): Promise<Profile> {
   requireAccount(user)
-  let phone = user.phone
-  if (body.contactProof) phone = await verifyContactProof(ctx, user, body.contactProof, meta)
-  else await requirePhone(ctx, user)
+  // Only a contact share writes the phone. Without one the phone on the row is left as it is: writing
+  // back the copy read at the start of this request would undo a contact change made meanwhile (an
+  // old number back on the account, or the new one wiped)
+  const phone = body.contactProof ? await verifyContactProof(ctx, user, body.contactProof, meta) : null
+  if (!body.contactProof) await requirePhone(ctx, user)
 
   const now = new Date(ctx.now())
   try {
@@ -186,8 +188,7 @@ export async function saveKyc(ctx: AppContext, user: UserRow, body: KycBody, met
         .update(users)
         .set({
           fullName: body.fullName,
-          phone,
-          phoneVerifiedAt: body.contactProof ? now : user.phoneVerifiedAt,
+          ...(phone ? { phone, phoneVerifiedAt: now } : {}),
           kycCompletedAt: sql`coalesce(${users.kycCompletedAt}, ${now})`,
           updatedAt: sql`now()`,
         })
