@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { isChallenge, validateEmail, validatePassword, validatePhone, type Challenge, type ClaimCheck } from '@raffwin/shared'
 import { checkClaim, completeClaim, verifySignup } from '@/api/auth'
+import { BootProblem } from '@/components/ui/BootProblem'
 import { BouncyButton } from '@/components/ui/BouncyButton'
 import { RaffsCoin } from '@/components/ui/RaffsCoin'
 import { Spinner } from '@/components/ui/Spinner'
@@ -44,6 +45,7 @@ type View =
 export function ClaimPage() {
   const [view, setView] = useState<View>({ kind: 'loading' })
   const auth = useAppStore((s) => s.auth)
+  const bootError = useAppStore((s) => s.bootError)
 
   const load = useCallback(async () => {
     const token = claimToken()
@@ -74,7 +76,8 @@ export function ClaimPage() {
     return (
       <AuthFrame title="Your Raffle Win account" intro="Checking your link...">
         <div className="flex justify-center py-10">
-          <Spinner className="h-8 w-8 text-grape-2" />
+          {/* Boot could not reach the server: say why, with its retry, instead of spinning with no end */}
+          {view.kind !== 'loading' && bootError ? <BootProblem message={bootError} /> : <Spinner className="h-8 w-8 text-grape-2" />}
         </div>
       </AuthFrame>
     )
