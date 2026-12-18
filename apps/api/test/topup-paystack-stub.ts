@@ -53,6 +53,10 @@ export class PaystackStub {
   failInitialize: (number | 'hang')[] = []
   /** Verify answers 500 for these references */
   readonly verifyDown = new Set<string>()
+  /** Verify answers this HTTP status for a reference (401 as after a rolled key, 400 as for an unknown reference) */
+  readonly verifyFails = new Map<string, number>()
+  /** Runs before verify answers: lets a test change the database while a verify is in flight */
+  beforeVerify: ((reference: string) => Promise<void>) | null = null
   private server: Server | null = null
   private seq = 1000
 
@@ -136,7 +140,10 @@ export class PaystackStub {
     if (req.method === 'GET' && verify) {
       const reference = decodeURIComponent(verify[1]!)
       this.verifyCalls.set(reference, this.verifyCount(reference) + 1)
+      if (this.beforeVerify) await this.beforeVerify(reference)
       if (this.verifyDown.has(reference)) return { status: 500, body: { status: false, message: 'Down' } }
+      const fails = this.verifyFails.get(reference)
+      if (fails) return { status: fails, body: { status: false, message: 'Refused' } }
       const tx = this.transactions.get(reference)
       if (tx) return { status: 200, body: { status: true, message: 'Verification successful', data: tx } }
       const init = this.initialized.get(reference)

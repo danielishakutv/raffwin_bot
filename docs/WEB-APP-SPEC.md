@@ -603,12 +603,17 @@ reports it instead of making it, unless its brief says otherwise.
    `failed` (initialize failed), `abandoned`. The order row is inserted and **committed** as
    `pending` (with rate id, price, base, bonus, kobo and `credit_until = created_at + 2 h`)
    **before** Paystack is called. A verify answer of failed or abandoned never changes the
-   order; only the 24 h rule sets `abandoned`. Settle acts on any order that is `pending`,
+   order; only the 24 h rule sets `abandoned`, and only once Paystack answered about the
+   payment after the 24th hour (a transaction status, or 400/404; never a timeout, 5xx, 429,
+   401/403 or an unreadable answer), or after 7 days whatever it said; with Paystack not set
+   up nothing is abandoned. Settle acts on any order that is `pending`,
    `failed` or `abandoned`; it re-reads the status under the row lock and returns `already`
    for the rest; a unique violation on `purchases_reference_key` is also `already`. Verify
    must return the same reference. A player who is not `active` at settle is flagged
-   `account_suspended`. Paystack's `paid_at` later than `credit_until`, or success on an
-   `abandoned` order, is flagged `late_payment`. Amount or currency mismatch is flagged
+   `account_suspended`. Paystack's `paid_at` later than `credit_until` is flagged
+   `late_payment`; success on an `abandoned` order paid inside `credit_until` was paid on
+   time and is credited on the order's terms. A refund or dispute already noted on the order
+   (read under the row lock) is flagged `refunded_or_disputed`. Amount or currency mismatch is flagged
    `amount_mismatch`. A verified `rw_` success with no order raises alert `unmatched_payment`.
 5. **Quote.** Options returns `rate: { id, nairaPerRaffKobo, validUntil }`. `POST /v1/topup`
    body gains `rateId`; when it is not the current hour's quote: 409 `RATE_EXPIRED`
@@ -636,7 +641,8 @@ reports it instead of making it, unless its brief says otherwise.
    automatically.
 8. **Resolve** works only on a `flagged` order, under its row lock, in one transaction with
    an audit row and a reason of at least 10 characters. `credit`: verify with Paystack again;
-   refuse (`NOT_READY`, saying why) unless still success, NGN, not refunded or reversed and
+   refuse (`NOT_READY`, saying why) unless still success, NGN, not refunded, disputed or
+   reversed (refund and dispute checked again on the locked row) and
    (production) domain live; base = floor(verified kobo / this hour's price), bonus 0,
    through the same insert as settle; above `sales.max_naira` only for a super admin.
    `refunded`: records the reason, credits nothing. A second resolve: `ALREADY_CLAIMED`.

@@ -4,11 +4,18 @@
  *
  *   1. verify, through settle, up to 20 orders that have been pending for over
  *      60 s and were not checked in the last 30 s: orders past their 24 hours
- *      first (they get one last check), then the oldest check first
+ *      that have not had their last check yet first, then the oldest check first
  *   2. mark abandoned every order pending for 24 h whose last check came after
- *      its 24th hour and got an answer from Paystack (so no order is abandoned
- *      unchecked, or while Paystack is down). Without Paystack set up nothing
- *      can be checked, and 24 hours is enough on its own.
+ *      its 24th hour and got a real answer from Paystack about the payment:
+ *      a transaction status, or 400/404 (no such payment). An error that says
+ *      nothing about the payment (no answer, 5xx, 429, 401/403 after a key was
+ *      rolled, an answer we cannot read) never closes an order: abandoned means
+ *      "24 h without payment" and that needs Paystack to have said so.
+ *   3. Without Paystack set up nothing is checked and nothing is abandoned: the
+ *      orders wait, and are checked once a key is back. An order still pending
+ *      after 7 days with Paystack set up is closed anyway, so orders Paystack
+ *      keeps failing on cannot fill every batch for ever; if it was paid on
+ *      time after all, settle still credits it on its own terms (settle.ts).
  *
  * No money logic lives here: settle() decides everything. services/worker.ts
  * runs reconcileOnce every 60 s under the advisory lock
@@ -28,6 +35,14 @@ export const RECONCILE_MIN_AGE_MS = 60_000
 /** Not re-checked sooner than this (the status poll may have just done it) */
 export const RECONCILE_RECHECK_MS = 30_000
 export const ABANDON_AFTER_MS = 24 * 3_600_000
+/** Closed with or without an answer, Paystack set up: see 3 above */
+export const ABANDON_ANYWAY_AFTER_MS = 7 * 24 * 3_600_000
+
+/**
+ * last_verify_status values that are Paystack's answer about the payment
+ * (settle.ts verifyErrorStatus writes failures as 'error:<kind>[:<http status>]')
+ */
+const ANSWERED_ABOUT_PAYMENT = sql`(${paymentOrders.lastVerifyStatus} not like 'error:%' or ${paymentOrders.lastVerifyStatus} in ('error:rejected:400', 'error:rejected:404'))`
 
 export async function reconcileOnce(ctx: AppContext): Promise<ReconcileCounts> {
   const counts: ReconcileCounts = {}
@@ -49,7 +64,12 @@ export async function reconcileOnce(ctx: AppContext): Promise<ReconcileCounts> {
           or(isNull(paymentOrders.lastCheckedAt), lt(paymentOrders.lastCheckedAt, new Date(now - RECONCILE_RECHECK_MS))),
         ),
       )
-      .orderBy(sql`(${paymentOrders.createdAt} < ${overdue.toISOString()}::timestamptz) desc`, sql`${paymentOrders.lastCheckedAt} asc nulls first`, asc(paymentOrders.createdAt))
+      // Only an order still owed its last check jumps the queue; once checked after hour 24 it waits its turn
+      .orderBy(
+        sql`(${paymentOrders.createdAt} < ${overdue.toISOString()}::timestamptz and (${paymentOrders.lastCheckedAt} is null or ${paymentOrders.lastCheckedAt} < ${paymentOrders.createdAt} + interval '24 hours')) desc`,
+        sql`${paymentOrders.lastCheckedAt} asc nulls first`,
+        asc(paymentOrders.createdAt),
+      )
       .limit(RECONCILE_BATCH)
     for (const order of due) {
       const outcome = await settle(ctx, order.reference, 'reconcile')
@@ -59,6 +79,9 @@ export async function reconcileOnce(ctx: AppContext): Promise<ReconcileCounts> {
     }
   }
 
+  // Nothing can be checked, so nothing is closed
+  if (!configured) return counts
+
   const abandoned = await ctx.db
     .update(paymentOrders)
     .set({ status: 'abandoned', updatedAt: new Date(now) })
@@ -66,9 +89,10 @@ export async function reconcileOnce(ctx: AppContext): Promise<ReconcileCounts> {
       and(
         eq(paymentOrders.status, 'pending'),
         lt(paymentOrders.createdAt, overdue),
-        configured
-          ? sql`${paymentOrders.lastCheckedAt} >= ${paymentOrders.createdAt} + interval '24 hours' and coalesce(${paymentOrders.lastVerifyStatus}, '') not in ('error:unreachable', 'error:rate_limited')`
-          : undefined,
+        or(
+          sql`${paymentOrders.lastCheckedAt} >= ${paymentOrders.createdAt} + interval '24 hours' and ${ANSWERED_ABOUT_PAYMENT}`,
+          lt(paymentOrders.createdAt, new Date(now - ABANDON_ANYWAY_AFTER_MS)),
+        ),
       ),
     )
     .returning({ id: paymentOrders.id })

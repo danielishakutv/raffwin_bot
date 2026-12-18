@@ -38,7 +38,7 @@ export const TOPUP_ORDER_STATUSES = ['pending', 'paid', 'flagged', 'resolved_cre
 export type TopupOrderStatus = (typeof TOPUP_ORDER_STATUSES)[number]
 
 /** Why money that arrived was not credited by itself */
-export const PAYMENT_FLAG_REASONS = ['late_payment', 'amount_mismatch', 'test_payment', 'account_suspended', 'details_mismatch'] as const
+export const PAYMENT_FLAG_REASONS = ['late_payment', 'amount_mismatch', 'test_payment', 'account_suspended', 'details_mismatch', 'refunded_or_disputed'] as const
 export type PaymentFlagReason = (typeof PAYMENT_FLAG_REASONS)[number]
 
 export const PAYMENT_FLAG_LABELS: Record<PaymentFlagReason, string> = {
@@ -47,6 +47,7 @@ export const PAYMENT_FLAG_LABELS: Record<PaymentFlagReason, string> = {
   test_payment: 'A test payment on the live site',
   account_suspended: 'The account was not active when the payment arrived',
   details_mismatch: 'The payment names a different order or player',
+  refunded_or_disputed: 'Paystack reported a refund or a dispute on this payment',
 }
 
 /** What the "payment done" screen shows for an order status */
