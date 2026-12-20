@@ -205,6 +205,16 @@ describe('ZeptoMail', () => {
     reply = (_req, res) => json(res, 429, {})
     expect((await failure(zeptoMailSend(zepto, mail, { origin }))).kind).toBe('rate_limited')
 
+    reply = (_req, res) => json(res, 429, { error: { code: 'TM_3601', message: 'Too many requests' } })
+    expect((await failure(zeptoMailSend(zepto, mail, { origin }))).message).toBe('ZeptoMail asked us to slow down (429): Too many requests')
+
+    // What live got on 20 Dec 2026: no credit left, which no wait will fix
+    reply = (_req, res) =>
+      json(res, 429, { error: { code: 'TM_5001', details: [{ code: 'LE_102', message: 'Credit exhausted' }], message: 'Resource Limit Exhausted.', request_id: 'r1' } })
+    const noCredit = await failure(zeptoMailSend(zepto, mail, { origin }))
+    expect(noCredit.kind).toBe('rejected')
+    expect(noCredit.message).toMatch(/no email credit left.*Credit exhausted.*Buy email credits/)
+
     reply = (_req, res) => json(res, 500, {})
     expect((await failure(zeptoMailSend(zepto, mail, { origin }))).kind).toBe('unreachable')
 
